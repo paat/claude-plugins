@@ -597,7 +597,7 @@ contains "$T/hook.err" 'deleted test file: tests/dev-old.test.js' 'base_branch s
 # belongs to origin/sub and must not strip origin/ to match origin's branch sub/develop.
 SUBREM="$T/bares/custombase-sub.git"
 git init -q --bare "$SUBREM"
-git -C "$REPO" remote add origin/sub "$SUBREM"
+git -C "$REPO" config remote.origin/sub.url "$SUBREM"
 git -C "$REPO" push -q origin develop:sub/develop
 write_cfg 'base_branch: origin/sub/develop'
 hook 2 'git push origin feat/dev' "$REPO"
