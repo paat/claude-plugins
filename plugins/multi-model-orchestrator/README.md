@@ -461,12 +461,13 @@ marked as anecdotal and is used only as an operational signal.
 ```yaml
 ---
 push_check: "<bash -c command; absent allows, non-zero blocks>"
+base_branch: "<optional remote base branch for new branches, e.g. staging>"
 test_path_regex: "<optional ERE; default matches common test layouts>"
 live_recheck: true
 ---
 ```
 
-On `git push` and `git -C <dir> push` (not a delete-ref push), `push_check` runs in the repo. A deleted test path blocks; a rename (`-M`) does not. Net removal of `def test_`, `func Test`, `it(`, or `test(` on test paths blocks. A commit in the push range may carry `Push-Gate: skip — <reason>` or `Test-Deletion: justified — <reason>`. `live_recheck: true` blocks `gh issue close` unless the close comment (`-c`/`--comment`) or an existing comment contains `VERIFIED LIVE:` plus a hex SHA, or `Live-Recheck: no-live-surface — <reason>`. Without that key, close is not checked. A `gh` read failure warns and allows. `gh pr merge` is not this hook.
+On `git push` and `git -C <dir> push` (not a delete-ref push), `push_check` runs in the repo. For a new remote branch, the push range starts at the closest merge-base among trusted integration refs on the target remote (`base_branch`, `<remote>/staging`, and `<remote>/<default>`), and waiver trailers only match commits unreachable from those bases. A deleted test path blocks; a rename (`-M`) does not. Net removal of `def test_`, `func Test`, `it(`, or `test(` on test paths blocks. A commit in the push range may carry `Push-Gate: skip — <reason>` or `Test-Deletion: justified — <reason>`. `live_recheck: true` blocks `gh issue close` unless the close comment (`-c`/`--comment`) or an existing comment contains `VERIFIED LIVE:` plus a hex SHA, or `Live-Recheck: no-live-surface — <reason>`. Without that key, close is not checked. A `gh` read failure warns and allows. `gh pr merge` is not this hook.
 
 ## Installation
 
