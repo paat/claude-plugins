@@ -27,6 +27,7 @@ grep -q '"timeout": 300' "$PLUGIN_ROOT/hooks/hooks.json" || fail 'ship-gates tim
 grep -q 'CODEX_PLUGIN_ROOT' "$PLUGIN_ROOT/hooks/hooks.json" || fail 'hooks.json omits the Codex plugin root'
 grep -q 'CLAUDE_PLUGIN_ROOT:-' "$PLUGIN_ROOT/hooks/hooks.json" || fail 'hooks.json root fallback is not ${VAR:-}'
 grep -q 'push_check' "$PLUGIN_ROOT/README.md" || fail 'README omits push_check'
+grep -q 'base_branch' "$PLUGIN_ROOT/README.md" || fail 'README omits base_branch'
 grep -q 'test_path_regex' "$PLUGIN_ROOT/README.md" || fail 'README omits test_path_regex'
 grep -q 'live_recheck' "$PLUGIN_ROOT/README.md" || fail 'README omits live_recheck'
 grep -q 'MMO_ALLOW_DIRTY' "$PLUGIN_ROOT/README.md" || fail 'README omits MMO_ALLOW_DIRTY'
@@ -435,6 +436,173 @@ commit_repo 'topic addition'
 hook 0 'git push origin topic' "$REPO"
 absent "$T/hook.err" 'deleted test file' 'a test added on the default branch after the fork is not deleted by the topic'
 pass 'a new branch is attributed from the merge base'
+
+# Two-branch gitflow: staging ahead of main with an already-merged test deletion (no trailer).
+make_repo stagingflow
+mkdir -p "$REPO/tests"
+printf 'it("old", () => {})\n' > "$REPO/tests/old.test.js"
+printf 'it("keep", () => {})\n' > "$REPO/tests/keep.test.js"
+commit_repo 'add tests'
+publish
+git -C "$REPO" checkout -q -b staging
+rm "$REPO/tests/old.test.js"
+commit_repo 'replace old widget on staging'
+git -C "$REPO" push -q origin staging
+# New branch tracking origin/staging with an unrelated change must pass.
+git -C "$REPO" checkout -q -b feat/tracked origin/staging
+printf 'tweak\n' >> "$REPO/README.md"
+commit_repo 'style tweak'
+hook 0 'git push -u origin feat/tracked' "$REPO"
+absent "$T/hook.err" 'deleted test file' 'a new branch off origin/staging is not blamed for deletions already on staging'
+# New branch off staging with no upstream must also pass via origin/staging.
+git -C "$REPO" checkout -q --no-track -b feat/untracked origin/staging
+printf 'tweak2\n' >> "$REPO/README.md"
+commit_repo 'style tweak 2'
+hook 0 'git push -u origin feat/untracked' "$REPO"
+absent "$T/hook.err" 'deleted test file' 'an untracked branch off staging still resolves base to origin/staging'
+# Deleting another test on a branch off staging must STILL block.
+git -C "$REPO" checkout -q -b feat/bad origin/staging
+rm "$REPO/tests/keep.test.js"
+commit_repo 'drop keep test'
+hook 2 'git push -u origin feat/bad' "$REPO"
+contains "$T/hook.err" 'deleted test file: tests/keep.test.js' 'a new deletion on a staging branch still blocks'
+# A hotfix off main deleting old.test.js must still block against origin/main.
+git -C "$REPO" checkout -q -b hotfix/main-del origin/main
+rm "$REPO/tests/old.test.js"
+commit_repo 'drop old test on hotfix'
+hook 2 'git push -u origin hotfix/main-del' "$REPO"
+contains "$T/hook.err" 'deleted test file: tests/old.test.js' 'a branch off main still diffs against origin/main'
+# Arbitrary remote-tracking @{upstream} (e.g. an unmerged topic) must NOT hide a deletion.
+git -C "$REPO" checkout -q -b topic/already-deleted origin/main
+rm "$REPO/tests/keep.test.js"
+commit_repo 'topic deleted keep'
+git -C "$REPO" push -q origin topic/already-deleted
+git -C "$REPO" checkout -q -b feat/spoof origin/topic/already-deleted
+printf 'spoof\n' >> "$REPO/README.md"
+commit_repo 'spoof commit'
+hook 2 'git push -u origin feat/spoof' "$REPO"
+contains "$T/hook.err" 'deleted test file: tests/keep.test.js' 'an arbitrary remote topic upstream cannot bypass the deletion gate'
+# Ref-name collision: a local tag named origin/main or refs/remotes/origin/staging must not hijack base verification.
+git -C "$REPO" checkout -q -b feat/tag-collide origin/main
+rm "$REPO/tests/keep.test.js"
+commit_repo 'drop keep with colliding tag'
+git -C "$REPO" tag 'origin/main' HEAD
+hook 2 'git push -u origin feat/tag-collide' "$REPO"
+contains "$T/hook.err" 'deleted test file: tests/keep.test.js' 'a tag named origin/main cannot hijack base lookup'
+git -C "$REPO" tag -d 'origin/main' >/dev/null
+# Pushing by filesystem path or file:// URL matching origin push URL still resolves origin and blocks.
+hook 2 "git push $T/bares/stagingflow.git feat/tag-collide" "$REPO"
+contains "$T/hook.err" 'deleted test file: tests/keep.test.js' 'pushing by filesystem path matching origin still enforces deletion gate'
+hook 2 "git push file://$T/bares/stagingflow.git feat/tag-collide" "$REPO"
+contains "$T/hook.err" 'deleted test file: tests/keep.test.js' 'pushing by positional file:// URL still enforces deletion gate'
+# Diverged main (adding main-only.test.js and a new declaration to keep.test.js) and staging carrying old waivers:
+git -C "$REPO" checkout -q main
+printf 'it("main-only", () => {})\n' > "$REPO/tests/main-only.test.js"
+printf 'it("keep", () => {})\nit("main-added", () => {})\n' > "$REPO/tests/keep.test.js"
+commit_repo $'main hotfix\n\nPush-Gate: skip — old main\nTest-Deletion: justified — old main'
+publish
+git -C "$REPO" checkout -q staging
+printf 'stg-div\n' > "$REPO/stg-div.txt"
+commit_repo $'staging prep\n\nPush-Gate: skip — old staging\nTest-Deletion: justified — old staging'
+git -C "$REPO" push -q origin staging
+# Promoting staging to existing main honors staging's Test-Deletion trailer (not excluded by staging ref).
+hook 0 'git push origin staging:main' "$REPO"
+absent "$T/hook.err" 'deleted test file' 'promoting staging to existing main honors staging Test-Deletion waiver'
+# Clean merge of diverged main + staging keeps main-only.test.js, main-added decl, and staging's deletion of old.test.js.
+git -C "$REPO" checkout -q -b feat/merge-clean origin/staging
+git -C "$REPO" merge -q --no-edit origin/main
+hook 0 'git push -u origin feat/merge-clean' "$REPO"
+absent "$T/hook.err" 'deleted test file' 'clean merge of diverged main and staging passes without blaming staging deletion'
+# Dropping main-only.test.js (present on main, absent on staging) after merging must STILL block.
+git -C "$REPO" checkout -q -b feat/merge-drop-main feat/merge-clean
+rm "$REPO/tests/main-only.test.js"
+commit_repo 'drop main-only test after merge'
+hook 2 'git push -u origin feat/merge-drop-main' "$REPO"
+contains "$T/hook.err" 'deleted test file: tests/main-only.test.js' 'dropping a test introduced on diverged main still blocks after merge'
+# Reverting keep.test.js back to staging's blob (silently dropping main's new declaration) must STILL block.
+git -C "$REPO" checkout -q -b feat/merge-drop-decl feat/merge-clean
+git -C "$REPO" checkout origin/staging -- tests/keep.test.js
+commit_repo 'revert keep.test.js to staging version'
+hook 2 'git push -u origin feat/merge-drop-decl' "$REPO"
+contains "$T/hook.err" 'removed test declarations' 'reverting a test file to staging blob cannot drop a declaration added on diverged main'
+# Dropping keep.test.js + failing push_check on merge branch must not inherit old waivers from main or staging.
+git -C "$REPO" checkout -q -b feat/merge feat/merge-clean
+rm "$REPO/tests/keep.test.js"
+commit_repo 'fresh deletion after merging main and staging'
+write_cfg 'push_check: exit 7'
+hook 2 'git push -u origin feat/merge' "$REPO"
+contains "$T/hook.err" 'push_check exited 7' 'old Push-Gate trailers on diverged main/staging do not leak into a merge branch'
+rm -f "$REPO/.claude/multi-model-orchestrator.local.md"
+hook 2 'git push -u origin feat/merge' "$REPO"
+contains "$T/hook.err" 'deleted test file: tests/keep.test.js' 'old Test-Deletion trailers on diverged main/staging do not leak into a merge branch'
+pass 'new branches off staging resolve the closest trusted base without leaking waivers'
+
+# Custom base_branch with its own distinct deletion (no staging ref, no trailer: negative-controlled).
+make_repo custombase
+mkdir -p "$REPO/tests"
+printf 'it("dev-old", () => {})\n' > "$REPO/tests/dev-old.test.js"
+printf 'it("keep", () => {})\n' > "$REPO/tests/keep.test.js"
+commit_repo 'add tests'
+publish
+git -C "$REPO" checkout -q -b develop origin/main
+rm "$REPO/tests/dev-old.test.js"
+commit_repo 'remove dev-old on develop'
+git -C "$REPO" push -q origin develop
+git -C "$REPO" checkout -q --no-track -b feat/dev origin/develop
+printf 'dev edit\n' >> "$REPO/README.md"
+commit_repo 'dev edit'
+# Negative control: without base_branch, origin/main sees dev-old.test.js deleted and blocks.
+hook 2 'git push -u origin feat/dev' "$REPO"
+contains "$T/hook.err" 'deleted test file: tests/dev-old.test.js' 'negative control: without base_branch, custom branch falls back to origin/main and blocks'
+# A local tag named refs/remotes/origin/staging when origin/staging does not exist must not hijack base lookup.
+git -C "$REPO" tag 'refs/remotes/origin/staging' HEAD
+hook 2 'git push -u origin feat/dev' "$REPO"
+contains "$T/hook.err" 'deleted test file: tests/dev-old.test.js' 'a full-path local tag cannot spoof a missing remote staging ref'
+git -C "$REPO" tag -d 'refs/remotes/origin/staging' >/dev/null
+# With base_branch: develop, clean push passes while push_check and fresh deletions still block.
+write_cfg 'base_branch: develop'
+hook 0 'git push -u origin feat/dev' "$REPO"
+absent "$T/hook.err" 'deleted test file' 'configured base_branch allows clean new branch off develop'
+# Detached HEAD push off develop honors base_branch too.
+git -C "$REPO" checkout -q --detach feat/dev
+hook 0 'git push origin HEAD:refs/heads/feat/dev-detached' "$REPO"
+absent "$T/hook.err" 'deleted test file' 'detached HEAD push honors configured base_branch'
+write_cfg $'base_branch: develop\npush_check: exit 11'
+hook 2 'git push -u origin feat/dev' "$REPO"
+contains "$T/hook.err" 'push_check exited 11' 'push_check still blocks under configured base_branch'
+write_cfg 'base_branch: develop'
+git -C "$REPO" checkout -q -b feat/dev-bad origin/develop
+rm "$REPO/tests/keep.test.js"
+commit_repo 'drop keep on develop feature'
+hook 2 'git push -u origin feat/dev-bad' "$REPO"
+contains "$T/hook.err" 'deleted test file: tests/keep.test.js' 'fresh deletion still blocks under configured base_branch'
+# Non-origin remote scoping: base_branch pointing to another remote (including one containing '/')
+# must not cross-apply to fork, even if fork literally has a branch of that name.
+FORK2="$T/bares/custombase-fork.git"
+git init -q --bare "$FORK2"
+git -C "$REPO" remote add fork "$FORK2"
+git -C "$REPO" push -q fork main
+git -C "$REPO" push -q fork develop:origin/develop
+write_cfg 'base_branch: origin/develop'
+hook 2 'git push fork feat/dev' "$REPO"
+contains "$T/hook.err" 'deleted test file: tests/dev-old.test.js' 'base_branch scoped to origin does not match fork/origin/develop'
+TEAMREM="$T/bares/custombase-team.git"
+git init -q --bare "$TEAMREM"
+git -C "$REPO" remote add team/upstream "$TEAMREM"
+git -C "$REPO" push -q fork develop:team/upstream/develop
+write_cfg 'base_branch: team/upstream/develop'
+hook 2 'git push fork feat/dev' "$REPO"
+contains "$T/hook.err" 'deleted test file: tests/dev-old.test.js' 'base_branch scoped to a slash-named remote does not match fork/team/upstream/develop'
+# Longest-remote-prefix check: when both origin and origin/sub exist, base_branch: origin/sub/develop
+# belongs to origin/sub and must not strip origin/ to match origin's branch sub/develop.
+SUBREM="$T/bares/custombase-sub.git"
+git init -q --bare "$SUBREM"
+git -C "$REPO" config remote.origin/sub.url "$SUBREM"
+git -C "$REPO" push -q origin develop:sub/develop
+write_cfg 'base_branch: origin/sub/develop'
+hook 2 'git push origin feat/dev' "$REPO"
+contains "$T/hook.err" 'deleted test file: tests/dev-old.test.js' 'longest remote prefix origin/sub is not stripped as origin'
+pass 'configured base_branch works for custom bases, detached HEAD, and respects target-remote scoping'
 
 # Live recheck is opt-in.
 make_repo live

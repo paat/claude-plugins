@@ -8,6 +8,7 @@
 #
 # Target repo: .claude/multi-model-orchestrator.local.md YAML frontmatter.
 #   push_check: <bash -c command>   absent → allow; non-zero or timeout → block
+#   base_branch: <branch>           optional remote base branch (e.g. staging)
 #   test_path_regex: <ERE>          deleted test paths, and net removal of
 #                                   def test_ / func Test / it( / test( on them
 #   live_recheck: true              gh issue close needs VERIFIED LIVE: <sha>
@@ -21,8 +22,10 @@
 # push.default). --no-verify keeps that lookup from running a local pre-push
 # hook. `git push --repo=<remote>` is that same remote; a positional remote
 # wins when both are present. A failed dry-run falls back to @{push} and keeps
-# the remote. A new branch is attributed from
-# merge-base(tip, origin/<default>).
+# the remote. A new branch is attributed from the closest merge-base among
+# trusted integration refs on the target remote: configured base_branch,
+# <remote>/staging, and <remote>/<default>. Trailer lookups exclude commits
+# reachable from any of those trusted bases.
 # push_check runs for every non-delete push even when HEAD or the range
 # cannot be resolved. A Push-Gate skip trailer in a resolved range skips it.
 # A live marker and its SHA share one line. The SHA is a standalone 7-40 hex token.
@@ -213,8 +216,8 @@ classify_git() {
     [ -n "$repo_opt" ] && gate_remote="$repo_opt"
     return 0
   fi
-  # First positional is the remote unless it is a refspec (colon or HEAD).
-  if [[ "${pos[0]}" != *:* && "${pos[0]}" != HEAD && "${pos[0]#+}" != HEAD ]]; then
+  # First positional is the remote unless it is a refspec (colon without ://, or HEAD).
+  if [[ "${pos[0]}" == *://* ]] || [[ "${pos[0]}" != *:* && "${pos[0]}" != HEAD && "${pos[0]#+}" != HEAD ]]; then
     gate_remote="${pos[0]}"
     pos=("${pos[@]:1}")
   fi
@@ -383,38 +386,139 @@ plain_push_dest() { # plain_push_dest REPO  -> "remote<TAB>branch" or nothing
   printf '%s\t%s\n' "$best" "${rest#"$best"/}"
 }
 
-origin_default() { # origin_default REPO -> origin/<default>, or nothing
-  local repo="$1" sym=""
-  sym="$(git -C "$repo" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
-  if [ -n "$sym" ] && git -C "$repo" rev-parse --verify -q "$sym" >/dev/null; then
-    printf '%s\n' "$sym"
-    return 0
-  fi
-  if git -C "$repo" rev-parse --verify -q origin/main >/dev/null; then
-    printf '%s\n' origin/main
-    return 0
-  fi
-  if git -C "$repo" rev-parse --verify -q origin/master >/dev/null; then
-    printf '%s\n' origin/master
-    return 0
-  fi
+# Resolve a remote-tracking ref on REMOTE to its verified commit SHA, or nothing.
+# Uses show-ref --verify so a missing remote ref can never fall back to refs/tags/.
+verify_remote_commit() { # verify_remote_commit REPO REMOTE BRANCH -> commit sha or nothing
+  local repo="$1" rem="$2" br="$3" oid=""
+  [ -n "$rem" ] && [ -n "$br" ] || return 1
+  case "$br" in
+    /*|*..*|*@{*) return 1 ;;
+  esac
+  oid="$(git -C "$repo" show-ref --verify --hash "refs/remotes/$rem/$br" 2>/dev/null || true)"
+  [ -n "$oid" ] || return 1
+  git -C "$repo" rev-parse --verify -q "${oid}^{commit}" 2>/dev/null
+}
+
+remote_default_commit() { # remote_default_commit REPO REMOTE -> commit sha or nothing
+  local repo="$1" rem="$2" sym="" oid="" sha=""
+  [ -n "$rem" ] || return 1
+  sym="$(git -C "$repo" symbolic-ref -q "refs/remotes/$rem/HEAD" 2>/dev/null || true)"
+  case "$sym" in
+    "refs/remotes/$rem/"*)
+      oid="$(git -C "$repo" show-ref --verify --hash "$sym" 2>/dev/null || true)"
+      if [ -n "$oid" ]; then
+        sha="$(git -C "$repo" rev-parse --verify -q "${oid}^{commit}" 2>/dev/null || true)"
+        if [ -n "$sha" ]; then
+          printf '%s\n' "$sha"
+          return 0
+        fi
+      fi
+      ;;
+  esac
+  for sym in main master; do
+    sha="$(verify_remote_commit "$repo" "$rem" "$sym" || true)"
+    if [ -n "$sha" ]; then
+      printf '%s\n' "$sha"
+      return 0
+    fi
+  done
   return 1
 }
 
-range_has_trailer() { # range_has_trailer REPO BASE TIP KEY ERE
-  local vals=""
-  vals="$(git -C "$1" log --format="%(trailers:key=$4,valueonly)" "$2..$3" 2>/dev/null || true)"
-  printf '%s\n' "$vals" | grep -Eq "$5"
+# Populate trusted_bases with verified commit SHAs of trusted integration refs
+# on REMOTE: configured base_branch, REMOTE/staging, and REMOTE/<default>.
+collect_trusted_bases() { # collect_trusted_bases REPO REMOTE
+  local repo="$1" rem="$2" br="" sha="" seen="" rname="" best_rem=""
+  trusted_bases=()
+  if [ -n "${cfg_base:-}" ]; then
+    br="$cfg_base"
+    case "$br" in
+      "refs/remotes/$rem/"*) br="${br#refs/remotes/$rem/}" ;;
+      refs/heads/*) br="${br#refs/heads/}" ;;
+      refs/*) br="" ;;
+      */*)
+        while IFS= read -r rname; do
+          [ -n "$rname" ] || continue
+          case "$br" in
+            "$rname/"*) [ "${#rname}" -gt "${#best_rem}" ] && best_rem="$rname" ;;
+          esac
+        done < <(git -C "$repo" remote 2>/dev/null || true)
+        if [ -n "$best_rem" ]; then
+          if [ "$best_rem" = "$rem" ]; then
+            br="${br#$rem/}"
+          else
+            br=""
+          fi
+        fi
+        ;;
+    esac
+    sha="$(verify_remote_commit "$repo" "$rem" "$br" || true)"
+    if [ -n "$sha" ]; then
+      trusted_bases+=("$sha")
+      seen=" $sha "
+    fi
+  fi
+  sha="$(verify_remote_commit "$repo" "$rem" staging || true)"
+  if [ -n "$sha" ] && [[ "$seen" != *" $sha "* ]]; then
+    trusted_bases+=("$sha")
+    seen+="$sha "
+  fi
+  sha="$(remote_default_commit "$repo" "$rem" || true)"
+  if [ -n "$sha" ] && [[ "$seen" != *" $sha "* ]]; then
+    trusted_bases+=("$sha")
+    seen+="$sha "
+  fi
+}
+
+# Populate diff_bases with the maximal (non-ancestor) merge-bases of TIP_SHA
+# across trusted_bases. Linear ancestry collapses to one closest base; a merge
+# of diverged integration branches (including criss-cross merges via --all)
+# keeps each maximal base.
+collect_new_branch_bases() { # collect_new_branch_bases REPO TIP_SHA
+  local repo="$1" tip_sha="$2"
+  local cand="" mb="" existing="" dominated=0
+  local -a kept=()
+  diff_bases=()
+  for cand in ${trusted_bases[@]+"${trusted_bases[@]}"}; do
+    while IFS= read -r mb; do
+      [ -n "$mb" ] || continue
+      dominated=0
+      kept=()
+      for existing in ${diff_bases[@]+"${diff_bases[@]}"}; do
+        if [ "$mb" = "$existing" ] || git -C "$repo" merge-base --is-ancestor "$mb" "$existing" 2>/dev/null; then
+          dominated=1
+          break
+        fi
+        if ! git -C "$repo" merge-base --is-ancestor "$existing" "$mb" 2>/dev/null; then
+          kept+=("$existing")
+        fi
+      done
+      if [ "$dominated" -eq 0 ]; then
+        diff_bases=(${kept[@]+"${kept[@]}"} "$mb")
+      fi
+    done < <(git -C "$repo" merge-base --all "$tip_sha" "$cand" 2>/dev/null || true)
+  done
+}
+
+range_has_trailer() { # range_has_trailer REPO TIP_SHA KEY ERE EXCLUDE_SHA...
+  local repo="$1" tip_sha="$2" key="$3" ere="$4" vals=""
+  shift 4
+  [ "$#" -gt 0 ] || return 1
+  vals="$(git -C "$repo" log --format="%(trailers:key=$key,valueonly)" "$tip_sha" --not "$@" 2>/dev/null || true)"
+  printf '%s\n' "$vals" | grep -Eq "$ere"
 }
 
 load_repo_config() {
   local file="$1/.claude/multi-model-orchestrator.local.md" raw
   cfg_push=""
+  cfg_base=""
   cfg_test="$DEFAULT_TEST_RE"
   cfg_live=0
   [ -f "$file" ] || return 0
   raw="$(config_value "$file" push_check)"
   cfg_push="$(normalize_val "$raw")"
+  raw="$(config_value "$file" base_branch)"
+  cfg_base="$(normalize_val "$raw")"
   raw="$(config_value "$file" test_path_regex)"
   raw="$(normalize_val "$raw")"
   [ -z "$raw" ] || cfg_test="$raw"
@@ -426,23 +530,41 @@ load_repo_config() {
 # Remote whose push URL equals the dry-run "To" line. Relative paths are
 # resolved from the checkout. Nothing is printed when none match.
 match_push_remote() { # match_push_remote REPO URL
-  local repo="$1" url="$2" name="" pushurl="" a="" b=""
+  local repo="$1" url="$2" name="" pushurl="" pu="" uu="" a="" b=""
   [ -n "$url" ] || return 0
+  uu="${url#file://}"
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    pushurl="$(git -C "$repo" remote get-url --push "$name" 2>/dev/null || true)"
-    [ -n "$pushurl" ] || continue
-    if [ "$pushurl" = "$url" ]; then
-      printf '%s\n' "$name"
-      return 0
-    fi
-    a="$(cd "$repo" && cd "$pushurl" 2>/dev/null && pwd -P || true)"
-    b="$(cd "$url" 2>/dev/null && pwd -P || true)"
-    if [ -n "$a" ] && [ "$a" = "$b" ]; then
-      printf '%s\n' "$name"
-      return 0
-    fi
+    while IFS= read -r pushurl; do
+      [ -n "$pushurl" ] || continue
+      if [ "$pushurl" = "$url" ]; then
+        printf '%s\n' "$name"
+        return 0
+      fi
+      pu="${pushurl#file://}"
+      a="$(cd "$repo" && cd "$pu" 2>/dev/null && pwd -P || true)"
+      b="$(cd "$repo" && cd "$uu" 2>/dev/null && pwd -P || true)"
+      if [ -n "$a" ] && [ "$a" = "$b" ]; then
+        printf '%s\n' "$name"
+        return 0
+      fi
+    done < <(git -C "$repo" remote get-url --push --all "$name" 2>/dev/null || true)
   done < <(git -C "$repo" remote 2>/dev/null || true)
+}
+
+resolve_remote_name() { # resolve_remote_name REPO REMOTE -> configured remote name or original
+  local repo="$1" rem="$2" matched=""
+  [ -n "$rem" ] || { printf '%s\n' origin; return 0; }
+  if git -C "$repo" remote get-url "$rem" >/dev/null 2>&1; then
+    printf '%s\n' "$rem"
+    return 0
+  fi
+  matched="$(match_push_remote "$repo" "$rem")"
+  if [ -n "$matched" ]; then
+    printf '%s\n' "$matched"
+  else
+    printf '%s\n' "$rem"
+  fi
 }
 
 # "@remote<TAB>name" when the dry-run names one, then "src<TAB>dst" per
@@ -512,21 +634,42 @@ normalize_push_endpoint() {
 }
 
 resolve_push_base() {
-  tip="$src"
+  tip=""
   base=""
-  if [ -n "$tip" ] && git -C "$top" rev-parse --verify -q "$tip" >/dev/null; then
-    if [ -n "$dst" ] && git -C "$top" rev-parse --verify -q "$remote/$dst" >/dev/null; then
-      base="$remote/$dst"
+  diff_bases=()
+  trailer_excludes=()
+  remote="$(resolve_remote_name "$top" "$remote")"
+  if [ -n "$src" ]; then
+    local src_oid=""
+    src_oid="$(git -C "$top" show-ref --verify --hash "refs/heads/$src" 2>/dev/null || true)"
+    if [ -n "$src_oid" ]; then
+      tip="$(git -C "$top" rev-parse --verify -q "${src_oid}^{commit}" 2>/dev/null || true)"
     else
-      local def=""
-      def="$(origin_default "$top" || true)"
-      if [ -n "$def" ]; then
-        base="$(git -C "$top" merge-base "$tip" "$def" 2>/dev/null || true)"
+      tip="$(git -C "$top" rev-parse --verify -q "${src}^{commit}" 2>/dev/null || true)"
+    fi
+  fi
+  if [ -n "$tip" ]; then
+    local dst_sha=""
+    local -a trusted_bases=()
+    collect_trusted_bases "$top" "$remote"
+    dst_sha="$(verify_remote_commit "$top" "$remote" "$dst" || true)"
+    if [ -n "$dst_sha" ]; then
+      base="$dst_sha"
+      diff_bases=("$dst_sha")
+      trailer_excludes=("$dst_sha")
+    else
+      collect_new_branch_bases "$top" "$tip"
+      [ "${#diff_bases[@]}" -gt 0 ] && base="${diff_bases[0]}"
+      if [ "${#trusted_bases[@]}" -gt 0 ]; then
+        trailer_excludes=("${trusted_bases[@]}")
+      elif [ "${#diff_bases[@]}" -gt 0 ]; then
+        trailer_excludes=("${diff_bases[@]}")
       fi
     fi
   fi
   skip_push=0
-  if [ -n "$base" ] && [ -n "$tip" ] && range_has_trailer "$top" "$base" "$tip" Push-Gate "$PUSH_SKIP_RE"; then
+  if [ "${#diff_bases[@]}" -gt 0 ] && [ -n "$tip" ] && [ "${#trailer_excludes[@]}" -gt 0 ] \
+     && range_has_trailer "$top" "$tip" Push-Gate "$PUSH_SKIP_RE" "${trailer_excludes[@]}"; then
     skip_push=1
   fi
 }
@@ -548,78 +691,134 @@ run_push_check() {
   fi
 }
 
+# True when PATH existed in merge-base(BASE_A, other) and was already absent in
+# another maximal base, so BASE_A->tip did not introduce that deletion.
+deletion_inherited_from_other_base() { # deletion_inherited_from_other_base REPO BASE_A PATH
+  local repo="$1" ba="$2" p="$3" b2="" common=""
+  [ "${#diff_bases[@]}" -gt 1 ] || return 1
+  for b2 in "${diff_bases[@]}"; do
+    [ "$b2" = "$ba" ] && continue
+    if ! git -C "$repo" cat-file -e "${b2}:${p}" 2>/dev/null; then
+      common="$(git -C "$repo" merge-base "$ba" "$b2" 2>/dev/null || true)"
+      if [ -n "$common" ] && git -C "$repo" cat-file -e "${common}:${p}" 2>/dev/null; then
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
+# True when TIP keeps another maximal base's exact blob for PATH unchanged AND
+# BASE_A itself did not modify PATH relative to merge-base(BASE_A, other).
+file_unchanged_from_other_base() { # file_unchanged_from_other_base REPO BASE_A TIP PATH
+  local repo="$1" ba="$2" tip_sha="$3" p="$4" tip_blob="" ba_blob="" b2="" b2_blob="" common="" c_blob=""
+  [ "${#diff_bases[@]}" -gt 1 ] || return 1
+  tip_blob="$(git -C "$repo" rev-parse --verify -q "${tip_sha}:${p}" 2>/dev/null || true)"
+  [ -n "$tip_blob" ] || return 1
+  ba_blob="$(git -C "$repo" rev-parse --verify -q "${ba}:${p}" 2>/dev/null || true)"
+  for b2 in "${diff_bases[@]}"; do
+    [ "$b2" = "$ba" ] && continue
+    b2_blob="$(git -C "$repo" rev-parse --verify -q "${b2}:${p}" 2>/dev/null || true)"
+    [ "$b2_blob" = "$tip_blob" ] || continue
+    common="$(git -C "$repo" merge-base "$ba" "$b2" 2>/dev/null || true)"
+    [ -n "$common" ] || continue
+    c_blob="$(git -C "$repo" rev-parse --verify -q "${common}:${p}" 2>/dev/null || true)"
+    [ "$ba_blob" = "$c_blob" ] && return 0
+  done
+  return 1
+}
+
 run_deletion_gate() {
-  if [ -z "$base" ]; then
+  if [ "${#diff_bases[@]}" -eq 0 ]; then
     warn "cannot resolve the push range; allowing"
     return 0
   fi
-  range_has_trailer "$top" "$base" "$tip" Test-Deletion "$TEST_JUST_RE" && return 0
+  if [ "${#trailer_excludes[@]}" -gt 0 ]; then
+    range_has_trailer "$top" "$tip" Test-Deletion "$TEST_JUST_RE" "${trailer_excludes[@]}" && return 0
+  else
+    range_has_trailer "$top" "$tip" Test-Deletion "$TEST_JUST_RE" "${diff_bases[@]}" && return 0
+  fi
   greprc=0
   printf 'x\n' | grep -Eq "$cfg_test" >/dev/null 2>&1 || greprc=$?
   if [ "$greprc" -gt 1 ]; then
     warn "invalid test_path_regex; skipping the test-deletion gate"
     return 0
   fi
-  deleted="$(git -C "$top" diff -M --diff-filter=D --name-only "$base" "$tip" 2>/dev/null || true)"
-  while IFS= read -r path; do
-    [ -n "$path" ] || continue
-    if printf '%s\n' "$path" | grep -Eq "$cfg_test"; then
-      block "deleted test file: $path"
+  local db=""
+  for db in "${diff_bases[@]}"; do
+    deleted="$(git -C "$top" diff -M --diff-filter=D --name-only "$db" "$tip" 2>/dev/null || true)"
+    while IFS= read -r path; do
+      [ -n "$path" ] || continue
+      if printf '%s\n' "$path" | grep -Eq "$cfg_test"; then
+        deletion_inherited_from_other_base "$top" "$db" "$path" && continue
+        block "deleted test file: $path"
+      fi
+    done <<< "$deleted"
+    diff_text="$(git -C "$top" diff -M -U0 --no-color "$db" "$tip" 2>/dev/null || true)"
+    removed=0
+    added=0
+    file_match=0
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        '--- a/'*)
+          path="${line#--- a/}"
+          path="${path%%$'\t'*}"
+          ;;
+        '+++ b/'*)
+          path="${line#+++ b/}"
+          path="${path%%$'\t'*}"
+          path="${path#\"}"
+          path="${path%\"}"
+          if printf '%s\n' "$path" | grep -Eq "$cfg_test" \
+             && ! file_unchanged_from_other_base "$top" "$db" "$tip" "$path"; then
+            file_match=1
+          else
+            file_match=0
+          fi
+          ;;
+        '+++ /dev/null'*)
+          path="${path#\"}"
+          path="${path%\"}"
+          if printf '%s\n' "$path" | grep -Eq "$cfg_test" \
+             && ! deletion_inherited_from_other_base "$top" "$db" "$path"; then
+            file_match=1
+          else
+            file_match=0
+          fi
+          ;;
+        'diff --git '*|'@@'*|'index '*|'rename '*|'similarity '*|'new file '*|'deleted file '*|'old mode '*|'new mode '*|'Binary '*)
+          ;;
+        +*)
+          [ "$file_match" -eq 1 ] || continue
+          content="${line:1}"
+          printf '%s\n' "$content" | grep -Eq "$DECL_RE" && added=$((added + 1))
+          ;;
+        -*)
+          [ "$file_match" -eq 1 ] || continue
+          content="${line:1}"
+          printf '%s\n' "$content" | grep -Eq "$DECL_RE" && removed=$((removed + 1))
+          ;;
+      esac
+    done <<< "$diff_text"
+    if [ "$removed" -gt "$added" ]; then
+      block "removed test declarations ($removed removed, $added added)"
     fi
-  done <<< "$deleted"
-  diff_text="$(git -C "$top" diff -M -U0 --no-color "$base" "$tip" 2>/dev/null || true)"
-  removed=0
-  added=0
-  file_match=0
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in
-      '--- a/'*)
-        path="${line#--- a/}"
-        path="${path%%$'\t'*}"
-        ;;
-      '+++ b/'*)
-        path="${line#+++ b/}"
-        path="${path%%$'\t'*}"
-        path="${path#\"}"
-        path="${path%\"}"
-        if printf '%s\n' "$path" | grep -Eq "$cfg_test"; then file_match=1; else file_match=0; fi
-        ;;
-      '+++ /dev/null'*)
-        path="${path#\"}"
-        path="${path%\"}"
-        if printf '%s\n' "$path" | grep -Eq "$cfg_test"; then file_match=1; else file_match=0; fi
-        ;;
-      'diff --git '*|'@@'*|'index '*|'rename '*|'similarity '*|'new file '*|'deleted file '*|'old mode '*|'new mode '*|'Binary '*)
-        ;;
-      +*)
-        [ "$file_match" -eq 1 ] || continue
-        content="${line:1}"
-        printf '%s\n' "$content" | grep -Eq "$DECL_RE" && added=$((added + 1))
-        ;;
-      -*)
-        [ "$file_match" -eq 1 ] || continue
-        content="${line:1}"
-        printf '%s\n' "$content" | grep -Eq "$DECL_RE" && removed=$((removed + 1))
-        ;;
-    esac
-  done <<< "$diff_text"
-  if [ "$removed" -gt "$added" ]; then
-    block "removed test declarations ($removed removed, $added added)"
-  fi
+  done
 }
 
 # Every non-delete pair from one dry-run. push_check runs once.
 push_many_pairs() {
   local i need=0
-  local -a bases=() tips=()
-  [ -n "$remote" ] || remote=origin
+  local -a base_lists=() tips=() excl_lists=()
+  remote="$(resolve_remote_name "$top" "$remote")"
   for i in "${!pair_srcs[@]}"; do
     src="${pair_srcs[$i]}"
     dst="${pair_dsts[$i]}"
     normalize_push_endpoint
     resolve_push_base
-    bases+=("$base")
+    base_lists+=("${diff_bases[*]}")
     tips+=("$tip")
+    excl_lists+=("${trailer_excludes[*]}")
     [ "$skip_push" -eq 0 ] && need=1
   done
   if [ "$need" -eq 1 ]; then
@@ -628,9 +827,16 @@ push_many_pairs() {
     skip_push=1
   fi
   run_push_check
-  for i in "${!bases[@]}"; do
-    base="${bases[$i]}"
+  for i in "${!base_lists[@]}"; do
+    diff_bases=()
+    if [ -n "${base_lists[$i]}" ]; then
+      read -r -a diff_bases <<< "${base_lists[$i]}"
+    fi
     tip="${tips[$i]}"
+    trailer_excludes=()
+    if [ -n "${excl_lists[$i]}" ]; then
+      read -r -a trailer_excludes <<< "${excl_lists[$i]}"
+    fi
     run_deletion_gate
   done
 }
@@ -638,6 +844,7 @@ push_many_pairs() {
 push_gate() { # push_gate INDEX
   local i="$1" repo remote src dst top base tip bodies deleted path removed added content file_match=0 counting=0
   local check_rc greprc skip_tests=0 diff_text line skip_push=0
+  local -a diff_bases=() trailer_excludes=()
   [ "${deletes[$i]}" = 1 ] && return 0
   if ! command -v git >/dev/null 2>&1; then
     warn "git not found; allowing push"
