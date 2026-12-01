@@ -7,6 +7,9 @@ mmo_ensure_agy_stub
 out="$(printf 'make f say two\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 2>"$AG/err")" || fail "run-agy implement succeeds: $(cat "$AG/err")"
 contains "$AG/calls/call.0.args" '--dangerously-skip-permissions' 'agy implement runs YOLO'
 exact_line "$AG/calls/call.0.args" 'gemini-4-hydrogen-medium' 'agy encodes the effort in the model id'
+# The default must be a catalog model: retired Flash as a default fails every direct call.
+rc=0; printf 'x\n' | "${agy_env[@]}" MMO_AGY_MODEL=gemini-3.8-flash bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 >/dev/null 2>"$AG/flash-err" || rc=$?
+[ "$rc" -eq 2 ] && grep -qF 'unsupported model gemini-3.8-flash' "$AG/flash-err" || fail "retired Flash default is rejected (rc=$rc): $(cat "$AG/flash-err")"
 exact_line "$AG/calls/call.0.cwd" "$AR" 'agy implement runs in the repository'
 [ "$(jq -r '.event' "$AG/calls/call.0.stdin")" = user ] || fail 'agy prompt arrives as a stream-json user event'
 jq -r '.message.content' "$AG/calls/call.0.stdin" | grep -qF 'make f say two' || fail 'agy prompt carries the task packet'
