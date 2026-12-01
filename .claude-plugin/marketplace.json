@@ -130,7 +130,7 @@
     {
       "name": "multi-model-orchestrator",
       "description": "Route software tasks across Claude, Codex, Grok, Muse, Antigravity Gemini, Mistral Vibe, and local models by task fit, reasoning effort, plan-limit headroom, and availability, with independent review",
-      "version": "0.32.15",
+      "version": "0.32.16",
       "author": {
         "name": "Andre Paat"
       },
