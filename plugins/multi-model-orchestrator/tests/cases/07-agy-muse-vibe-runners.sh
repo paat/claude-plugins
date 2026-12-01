@@ -6,7 +6,10 @@ mmo_ensure_agy_stub
 
 out="$(printf 'make f say two\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 2>"$AG/err")" || fail "run-agy implement succeeds: $(cat "$AG/err")"
 contains "$AG/calls/call.0.args" '--dangerously-skip-permissions' 'agy implement runs YOLO'
-exact_line "$AG/calls/call.0.args" 'gemini-3.8-flash-medium' 'agy encodes the effort in the model id'
+exact_line "$AG/calls/call.0.args" 'gemini-4-hydrogen-medium' 'agy encodes the effort in the model id'
+# The default must be a catalog model: retired Flash as a default fails every direct call.
+rc=0; printf 'x\n' | "${agy_env[@]}" MMO_AGY_MODEL=gemini-3.8-flash bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 >/dev/null 2>"$AG/flash-err" || rc=$?
+[ "$rc" -eq 2 ] && grep -qF 'unsupported model gemini-3.8-flash' "$AG/flash-err" || fail "retired Flash default is rejected (rc=$rc): $(cat "$AG/flash-err")"
 exact_line "$AG/calls/call.0.cwd" "$AR" 'agy implement runs in the repository'
 [ "$(jq -r '.event' "$AG/calls/call.0.stdin")" = user ] || fail 'agy prompt arrives as a stream-json user event'
 jq -r '.message.content' "$AG/calls/call.0.stdin" | grep -qF 'make f say two' || fail 'agy prompt carries the task packet'
@@ -25,7 +28,7 @@ rc=0; printf 'review it\n' | "${agy_env[@]}" STUB_AGY_TOUCH="$AR/f.txt" bash "$A
 printf 'two\n' > "$AR/f.txt"
 rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_RESPONSE='looks fine' bash "$AGY_RUN" --mode review --repo "$AR" --base HEAD --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
 [ "$rc" -eq 6 ] || fail "an agy review without a verdict exits 6 (got $rc)"
-rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-3.8-flash-medium bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
+rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-4-hydrogen-medium bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
 [ "$rc" -eq 75 ] || fail "an agy quota error exits 75 (got $rc)"
 contains "$AG/err" 'failure=limit' 'agy quota error is reported as a plan limit'
 for bad in '--mode review' '--mode implement --base HEAD' '--mode implement --effort xhigh' '--mode implement --model gemini-3.1-pro' '--mode review --base --output=x'; do
@@ -41,13 +44,13 @@ case "$out" in *done*) ;; *) fail "run-agy --out /dev/stdout puts the body on st
 pass 'run-agy: --out /dev/stdout exits 0 with the body on stdout'
 
 for level in low medium high; do
-  argon_n="$(find "$AG/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
-  printf 'bounded task\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --model gemini-4-argon --effort "$level" --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" \
-    || fail "run-agy accepts Argon at $level: $(cat "$AG/err")"
-  exact_line "$AG/calls/call.${argon_n}.args" "gemini-4-argon-$level" 'Argon model and selected effort reach the CLI'
+  levels_n="$(find "$AG/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
+  printf 'bounded task\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --model gemini-4-neon --effort "$level" --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" \
+    || fail "run-agy accepts Neon at $level: $(cat "$AG/err")"
+  exact_line "$AG/calls/call.${levels_n}.args" "gemini-4-neon-$level" 'Neon model and selected effort reach the CLI'
 done
-rc=0; printf 'x\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --model gemini-4-argon --effort xhigh --repo "$AR" >/dev/null 2>&1 || rc=$?
-[ "$rc" -eq 2 ] || fail "Argon rejects unsupported xhigh effort (got $rc)"
+rc=0; printf 'x\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --model gemini-4-carbon --effort xhigh --repo "$AR" >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] || fail "Carbon rejects unsupported xhigh effort (got $rc)"
 pass 'run-agy: Argon forwards each supported effort and rejects unsupported effort'
 hydrogen_n="$(find "$AG/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
 printf 'bounded task\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --model gemini-4-hydrogen --effort high --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" \
@@ -76,14 +79,14 @@ rc=0; printf 'x\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --model no
 contains "$AG/err" 'claude-opus-5-5' 'the catalog error lists the agy Claude models'
 pass 'run-agy: Claude models reach agy with the effort suffix; unknown models exit 2'
 
-missing_argon='invalid model selection (--model "gemini-4-argon-high" --effort ""): model gemini-4-argon-high is not recognized as a known model or custom model in settings'
-for failure in "$missing_argon" 'unexpected task execution failure'; do
-  rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-4-argon STUB_AGY_FAIL_MESSAGE="$failure" bash "$AGY_RUN" --mode implement --model gemini-4-argon --repo "$AR" >/dev/null 2>"$AG/err" || rc=$?
-  expected_rc=1; [ "$failure" != "$missing_argon" ] || expected_rc=75
+missing_model='invalid model selection (--model "gemini-4-neon-high" --effort ""): model gemini-4-neon-high is not recognized as a known model or custom model in settings'
+for failure in "$missing_model" 'unexpected task execution failure'; do
+  rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-4-neon STUB_AGY_FAIL_MESSAGE="$failure" bash "$AGY_RUN" --mode implement --model gemini-4-neon --repo "$AR" >/dev/null 2>"$AG/err" || rc=$?
+  expected_rc=1; [ "$failure" != "$missing_model" ] || expected_rc=75
   [ "$rc" -eq "$expected_rc" ] || fail "agy distinguishes unavailable model from task failure (got $rc, expected $expected_rc)"
 done
 printf 'two\n' > "$AR/f.txt"
-rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-4-argon STUB_AGY_FAIL_MESSAGE="$missing_argon" STUB_AGY_TOUCH="$AR/f.txt" bash "$AGY_RUN" --mode review --base HEAD --model gemini-4-argon --repo "$AR" >/dev/null 2>"$AG/err" || rc=$?
+rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-4-neon STUB_AGY_FAIL_MESSAGE="$missing_model" STUB_AGY_TOUCH="$AR/f.txt" bash "$AGY_RUN" --mode review --base HEAD --model gemini-4-neon --repo "$AR" >/dev/null 2>"$AG/err" || rc=$?
 [ "$rc" -eq 7 ] || fail "unavailable model never hides a review write (got $rc)"
 git -C "$AR" checkout -q -- f.txt
 pass 'run-agy: unavailable model allows fallback without hiding task failures or writes'
@@ -93,7 +96,7 @@ for failure in 'Individual quota reached. Please upgrade your subscription to in
   expected_rc=1; expected_failure=''
   case "$failure" in Individual*) expected_rc=75; expected_failure=limit ;; 401*) expected_rc=77; expected_failure=auth ;; esac
   rc=0
-  printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-3.8-flash-medium STUB_AGY_EXIT=3 STUB_AGY_FAIL_MESSAGE="$failure" \
+  printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-4-hydrogen-medium STUB_AGY_EXIT=3 STUB_AGY_FAIL_MESSAGE="$failure" \
     bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
   [ "$rc" -eq "$expected_rc" ] || fail "agy exit 3 with '$failure': got $rc, expected $expected_rc"
   contains "$AG/err" "run-agy: exit=$expected_rc" 'agy reports the classified exit'

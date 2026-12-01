@@ -710,7 +710,7 @@ case "$command" in
     ;;
   grok) printf '  - grok-4.7\n' ;;
   agy)
-    printf 'gemini-3.8-flash\tGemini\n'
+    printf 'gemini-4-hydrogen\tGemini\n'
     [[ ! -f "$HOME/extra-agy-models" ]] || cat "$HOME/extra-agy-models"
     ;;
   opencode)
@@ -732,7 +732,7 @@ esac
         (self.state / "catalog.txt").write_text(
             "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\n"
             "## grok (grok models)\ngrok-4.7\n"
-            "## agy (agy models)\ngemini-3.8-flash\n"
+            "## agy (agy models)\ngemini-4-hydrogen\n"
             "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n"
         )
 
@@ -893,14 +893,14 @@ esac
         # A live agy model already in the last catalog (seen before, left unrouted): no trigger.
         (self.temp / "home/extra-agy-models").write_text("gemini-9-test-high\tGemini\n")
         catalog = self.state / "catalog.txt"
-        catalog.write_text(catalog.read_text().replace("gemini-3.8-flash\n", "gemini-3.8-flash\ngemini-9-test\n"))
+        catalog.write_text(catalog.read_text().replace("gemini-4-hydrogen\n", "gemini-4-hydrogen\ngemini-9-test\n"))
         for _ in range(2):
             result, calls = self.main_script()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("no material model change; zero model calls", result.stdout)
             unrouted = (self.state / "unrouted-models.txt").read_text().splitlines()
             self.assertIn("unrouted_cli_model\tgemini-9-test", unrouted)
-            self.assertNotIn("unrouted_cli_model\tgemini-3.8-flash", unrouted)
+            self.assertNotIn("unrouted_cli_model\tgemini-4-hydrogen", unrouted)
             self.assertNotIn("unrouted_cli_model\tgrok-4.7", unrouted)
             self.assertRegex(result.stdout, r"unrouted CLI models: .*gemini-9-test")
             self.assertNotIn("claude", calls)
@@ -972,7 +972,7 @@ esac
             "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\n"
             "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n"
             "## grok (grok models)\ngrok-4.7\n"
-            "## agy (agy models)\ngemini-3.8-flash\n"
+            "## agy (agy models)\ngemini-4-hydrogen\n"
         )
         (self.temp / "home/.local/bin/opencode").unlink()
         result, calls = self.main_script()
@@ -984,14 +984,14 @@ esac
         self.assertEqual(catalog.count("## grok (grok models)\n"), 1)
         self.assertEqual(catalog.count("grok-4.7\n"), 1)
         self.assertEqual(catalog.count("## agy (agy models)\n"), 1)
-        self.assertEqual(catalog.count("gemini-3.8-flash\n"), 1)
+        self.assertEqual(catalog.count("gemini-4-hydrogen\n"), 1)
 
     def test_main_first_opencode_sight_seeds_state_without_trigger(self):
         self.prepare_main()
         (self.state / "catalog.txt").write_text(
             "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\n"
             "## grok (grok models)\ngrok-4.7\n"
-            "## agy (agy models)\ngemini-3.8-flash\n"
+            "## agy (agy models)\ngemini-4-hydrogen\n"
         )
         result, calls = self.main_script()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1002,7 +1002,7 @@ esac
         self.assertEqual((self.state / "catalog.txt").read_text(),
                          "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\n"
                          "## grok (grok models)\ngrok-4.7\n"
-                         "## agy (agy models)\ngemini-3.8-flash\n"
+                         "## agy (agy models)\ngemini-4-hydrogen\n"
                          "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n")
         result, _ = self.main_script()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1507,7 +1507,7 @@ exec bash -s -- "$@"
         (self.state / "catalog.txt").write_text(
             "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\n"
             "## grok (grok models)\ngrok-4.7\n"
-            "## agy (agy models)\nclaude-opus-5-5-high\nclaude-opus-5-5-low\ngemini-3.8-flash\n"
+            "## agy (agy models)\nclaude-opus-5-5-high\nclaude-opus-5-5-low\ngemini-4-hydrogen\n"
             "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n")
         (self.temp / "home/extra-agy-models").write_text("claude-opus-5-5-high\tOpus\nclaude-opus-5-5-low\tOpus\n")
         self.set_codex_levels(["low", "medium"])
@@ -1518,7 +1518,7 @@ exec bash -s -- "$@"
         self.assertIn("seeded effort levels catalog", result.stdout)
         self.assertIn("no material model change; zero model calls", result.stdout)
         catalog = (self.state / "catalog.txt").read_text()
-        self.assertIn("## agy (agy models)\nclaude-opus-5-5\ngemini-3.8-flash\n", catalog)
+        self.assertIn("## agy (agy models)\nclaude-opus-5-5\ngemini-4-hydrogen\n", catalog)
         self.assertIn("effort agy claude-opus-5-5 high\n", catalog)
         self.assertIn("effort codex gpt-6-astra medium\n", catalog)
         # A new level on each CLI, one removed, and one outside the pool families.

@@ -29,10 +29,10 @@ grok_list="$(mmo_catalog_list grok ' ')"
   && pass 'grok catalog combines pool-tiers.tsv + model-catalog.tsv' \
   || fail "unexpected grok catalog: $grok_list"
 
-for m in gemini-3.8-flash gemini-4-neon gemini-4-argon gemini-4-hydrogen gemini-4-carbon claude-opus-5-5 claude-sonnet-5-5; do
+for m in gemini-4-neon gemini-4-hydrogen gemini-4-carbon claude-opus-5-5 claude-sonnet-5-5; do
   mmo_catalog_has_model agy "$m" || fail "agy catalog missing $m"
 done
-pass 'agy catalog derives all 7 pool models from pool-tiers.tsv'
+pass 'agy catalog derives all 5 pool models from pool-tiers.tsv'
 
 for m in gpt-6.2-astra gpt-6.2-sol gpt-6-astra gpt-6.1-sol gpt-6-sol gpt-6-luna gpt-6.1-terra gpt-5.6-terra gpt-5.6-luna; do
   mmo_catalog_has_model codex "$m" || fail "codex catalog missing $m"
@@ -169,7 +169,7 @@ printf 'task\n' | "${custom_env[@]}" STUB_OUT="$WORK/agy.args" bash "$SCRIPTS/ru
   || fail "run-agy failed on custom pool model: $(cat "$WORK/agy.err")"
 
 if printf 'task\n' | "${custom_env[@]}" STUB_OUT="$WORK/agy.args" bash "$SCRIPTS/run-agy.sh" \
-  --mode implement --repo "$REPO" --model gemini-3.8-flash --effort high --timeout 10 >/dev/null 2>"$WORK/agy-shipped.err"; then
+  --mode implement --repo "$REPO" --model gemini-4-hydrogen --effort high --timeout 10 >/dev/null 2>"$WORK/agy-shipped.err"; then
   pass 'MMO_POOL_TIERS subset extends shipped pool-tiers.tsv without revoking defaults'
 else
   fail "MMO_POOL_TIERS unexpectedly revoked shipped agy default: $(cat "$WORK/agy-shipped.err")"
@@ -178,15 +178,15 @@ fi
 # Retiring a model from pool-tiers.tsv (simulated in a standalone scripts copy) removes it from the runner.
 RET_SCRIPTS="$WORK/retired-scripts"
 cp -R "$SCRIPTS" "$RET_SCRIPTS"
-grep -v 'gemini-4-argon' "$SCRIPTS/pool-tiers.tsv" > "$RET_SCRIPTS/pool-tiers.tsv"
+grep -v 'gemini-4-carbon' "$SCRIPTS/pool-tiers.tsv" > "$RET_SCRIPTS/pool-tiers.tsv"
 if printf 'task\n' | env PATH="$BIN:/usr/bin:/bin" HOME="$WORK/home" MMO_LEG_ENV=STUB_OUT \
   MMO_OUTCOMES_FILE="$WORK/outcomes.tsv" STUB_OUT="$WORK/agy-ret.args" \
-  bash "$RET_SCRIPTS/run-agy.sh" --mode implement --repo "$REPO" --model gemini-4-argon --effort high --timeout 10 >/dev/null 2>"$WORK/agy-rej.err"; then
+  bash "$RET_SCRIPTS/run-agy.sh" --mode implement --repo "$REPO" --model gemini-4-carbon --effort high --timeout 10 >/dev/null 2>"$WORK/agy-rej.err"; then
   fail 'run-agy accepted model removed from pool-tiers.tsv'
 else
   err_text="$(cat "$WORK/agy-rej.err")"
-  grep -Fq 'unsupported model gemini-4-argon' "$WORK/agy-rej.err" \
-    && ! grep -Fq 'gemini-4-argon' <<< "${err_text#*(current catalog:}" \
+  grep -Fq 'unsupported model gemini-4-carbon' "$WORK/agy-rej.err" \
+    && ! grep -Fq 'gemini-4-carbon' <<< "${err_text#*(current catalog:}" \
     && pass 'retiring a model from pool-tiers.tsv immediately removes it from run-agy' \
     || fail "run-agy retired-model error unexpected: $err_text"
 fi
