@@ -5,7 +5,6 @@
 # Older-generation rows stay behind the current ones as fallbacks; public evidence, overridden by contradicting local records, sets the order.
 # tier	provider	model	effort
 T1	qwen	default	n/a
-T1	agy	gemini-3.8-flash	low
 T1	codex	gpt-6-luna	low
 T1	codex	gpt-5.6-luna	low
 T2	claude	claude-sonnet-5-5	medium
@@ -14,7 +13,6 @@ T2	agy	claude-sonnet-5-5	medium
 T2	codex	gpt-6.2-sol	medium
 T2	grok	grok-4.7	medium
 T2	agy	gemini-4-hydrogen	medium
-T2	agy	gemini-3.8-flash	high
 T2	codex	gpt-6.1-sol	medium
 T2	muse	muse-spark-1.3	medium
 T2	vibe	mistral-large-4	medium
@@ -25,7 +23,6 @@ T3	agy	claude-opus-5-5	high
 T3	muse	muse-wonder-full-1.0	high
 T3	codex	gpt-6.2-sol	high
 T3	agy	gemini-4-neon	high
-T3	agy	gemini-4-argon	high
 T3	agy	gemini-4-hydrogen	high
 T3	agy	gemini-4-carbon	high
 T3	codex	gpt-6-astra	high
