@@ -151,8 +151,9 @@ OpenRouter, Arena WebDev/Agent (CC-BY-4.0), and Terminal-Bench 4.0 feed one date
 `evals.tsv`, joined to catalog IDs through `scripts/model-eval-aliases.tsv` (blank
 IDs remain unmapped). Public evidence may change tier defaults when a change is more likely
 better than worse; local `outcomes.tsv` and `leg-checks.tsv` records override it. Terminal-Bench's endpoint is undocumented
-and its data licence is **UNKNOWN**. Failed/incomplete feeds preserve the whole
-last good table while catalog detection continues. Pending trigger rows survive
+and its data licence is **UNKNOWN**. On initial seed, any failed feed aborts without writing
+a partial table; once seeded, a failed feed preserves its own last good rows while healthy
+feeds still update `evals.tsv` and catalog detection continues. Pending trigger rows survive
 an open PR or failed pass; repeated unchanged feeds add none. Run
 `XDG_STATE_HOME=$(mktemp -d) bash scripts/refresh-model-versions.sh --feeds-only`
 for an isolated live fetch/build with no model calls.

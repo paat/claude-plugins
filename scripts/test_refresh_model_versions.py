@@ -259,6 +259,13 @@ eval_get() {
         self.assertEqual(opus[0][4], "61")
         self.assertEqual(opus[0][13], "2026-11-10")
 
+    def test_bug_hunt_harness_comparison_rows_ignored(self):
+        good = (FIXTURES / "bug-hunt.csv").read_text()
+        hc = good.replace(",superseded,", ",harness_comparison,", 1)
+        rows = self.bug_rows(hc)
+        self.assertEqual(rows, self.bug_rows(good))
+        self.parse("bug-hunt", good.replace(",superseded,", ",retired,", 1), success=False)
+
     def test_bug_hunt_quoted_comma_field_and_model_id_mapping(self):
         rows = {r[1]: r for r in self.bug_rows()}
         pro = rows["DeepSeek V4-Pro"]
@@ -598,6 +605,72 @@ eval_get() {
         before = self.seed_good()
         self.assert_kept(before, self.shell(fail="terminal"))
 
+    def test_single_feed_failure_updates_healthy_feeds_and_preserves_failed(self):
+        self.seed_good()
+        self.catalog.write_text(CATALOG + "gpt-6.2-sol\n")
+        or_data = fixture("openrouter")
+        or_data["data"].append({
+            "id": "openai/gpt-6.2-sol",
+            "canonical_slug": "openai/gpt-6.2-sol-20261120",
+            "name": "OpenAI: GPT-6.2 Sol",
+            "created": 1791000000,
+        })
+        or_data["total_count"] = len(or_data["data"])
+        self.write_fixture("openrouter", or_data)
+        result = self.shell(fail="bug-hunt")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        tsv = (self.state / "evals.tsv").read_text()
+        self.assertIn("gpt-6.2-sol\topenai/gpt-6.2-sol", tsv)
+        self.assertIn("GPT-6.1 Sol\topenai\tfixed_of_105\t49.67", tsv)
+        self.assertIn("new_model\tgpt-6.2-sol\t", (self.state / "eval-pending.txt").read_text())
+        self.assertEqual((self.state / "stale-feeds.txt").read_text(), "bug-hunt\n")
+
+    def test_comparison_failure_resets_stale_feeds_after_partial_outage(self):
+        self.seed_good()
+        r1 = self.shell(fail="terminal")
+        self.assertEqual(r1.returncode, 1)
+        self.assertEqual((self.state / "stale-feeds.txt").read_text(), "terminal\n")
+        # Force model-eval-changes.jq to fail on non-numeric CI in evals.tsv when rank shifts.
+        evals = (self.state / "evals.tsv").read_text()
+        self.assertIn("1797.0047852622824", evals)
+        (self.state / "evals.tsv").write_text(evals.replace("1797.0047852622824", "notnum", 1))
+        data = fixture("arena-webdev")
+        data["rows"][0]["row"]["rank"] = 99
+        self.write_fixture("arena-webdev", data)
+        r2 = self.shell()
+        self.assertEqual(r2.returncode, 1)
+        self.assertIn("FAIL: eval comparison; keeping last good evals.tsv", r2.stdout)
+        self.assertEqual(
+            (self.state / "stale-feeds.txt").read_text().splitlines(),
+            ["openrouter", "arena-webdev", "arena-agent", "terminal", "bug-hunt"],
+        )
+
+    def test_unreadable_catalog_preserves_evals_and_pending(self):
+        self.seed_good()
+        (self.state / "eval-pending.txt").write_text("existing\tpending\n")
+        before = ((self.state / "evals.tsv").read_bytes(),
+                  (self.state / "eval-pending.txt").read_bytes())
+        self.catalog.unlink()
+        result = self.shell()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.state / "evals.tsv").read_bytes(), before[0])
+        self.assertEqual((self.state / "eval-pending.txt").read_bytes(), before[1])
+        self.assertEqual(
+            (self.state / "stale-feeds.txt").read_text().splitlines(),
+            ["openrouter", "arena-webdev", "arena-agent", "terminal", "bug-hunt"],
+        )
+
+    def test_unwritable_stale_feeds_marker_fails_loudly_on_healthy_run(self):
+        self.seed_good()
+        stale = self.state / "stale-feeds.txt"
+        stale.write_text("terminal\n")
+        stale.chmod(0o444)
+        self.addCleanup(lambda: stale.exists() and stale.chmod(0o644))
+        result = self.shell()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FAIL: could not clear stale-feeds marker", result.stdout)
+        self.assertEqual(stale.read_text(), "terminal\n")
+
     def test_missing_key_keeps_last_good(self):
         before = self.seed_good()
         data = fixture("arena-agent")
@@ -688,7 +761,7 @@ eval_get() {
         binaries.mkdir(parents=True)
         (home / ".codex").mkdir()
         (home / ".codex/models_cache.json").write_text(json.dumps({
-            "models": [{"slug": "gpt-6-astra"}, {"slug": "gpt-6.1-sol"}]
+            "models": [{"slug": "gpt-6-astra"}, {"slug": "gpt-6.1-sol"}, {"slug": "gpt-6.2-astra"}]
         }))
         self.stub = r'''#!/usr/bin/env bash
 set -euo pipefail
@@ -730,7 +803,7 @@ esac
             path.write_text(self.stub)
             path.chmod(0o755)
         (self.state / "catalog.txt").write_text(
-            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\n"
+            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
             "## grok (grok models)\ngrok-4.7\n"
             "## agy (agy models)\ngemini-4-hydrogen\n"
             "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n"
@@ -969,7 +1042,7 @@ esac
     def test_main_carried_opencode_block_stops_at_next_header(self):
         self.prepare_main()
         (self.state / "catalog.txt").write_text(
-            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\n"
+            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
             "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n"
             "## grok (grok models)\ngrok-4.7\n"
             "## agy (agy models)\ngemini-4-hydrogen\n"
@@ -989,7 +1062,7 @@ esac
     def test_main_first_opencode_sight_seeds_state_without_trigger(self):
         self.prepare_main()
         (self.state / "catalog.txt").write_text(
-            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\n"
+            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
             "## grok (grok models)\ngrok-4.7\n"
             "## agy (agy models)\ngemini-4-hydrogen\n"
         )
@@ -1000,7 +1073,7 @@ esac
         self.assertEqual((self.state / "catalog-changes.txt").read_text(), "")
         self.assertEqual(calls.count("opencode"), 1)
         self.assertEqual((self.state / "catalog.txt").read_text(),
-                         "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\n"
+                         "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
                          "## grok (grok models)\ngrok-4.7\n"
                          "## agy (agy models)\ngemini-4-hydrogen\n"
                          "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n")
@@ -1022,7 +1095,8 @@ esac
         self.main_baseline()
         result, calls = self.main_script(fail="terminal")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("stale eval feeds: openrouter, arena-webdev, arena-agent, terminal", result.stdout)
+        self.assertIn("stale eval feeds: terminal; zero model calls", result.stdout)
+        self.assertNotIn("stale eval feeds: openrouter", result.stdout)
         self.assertNotIn("no material model change", result.stdout)
         self.assertEqual(set(calls), {"curl", "grok", "agy", "opencode"})
 
@@ -1031,7 +1105,7 @@ esac
         table_before = (self.state / "evals.tsv").read_bytes()
         result, calls = self.main_script("--feeds-only", fail="terminal")
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(calls, ["curl"] * 4)
+        self.assertEqual(calls, ["curl"] * 5)
         self.assertEqual((self.state / "evals.tsv").read_bytes(), table_before)
 
     # --- Gates, friction, effort drift and fleet: every external tool is a stub. ---
@@ -1057,7 +1131,7 @@ case "$1 $2" in
     if [[ $* == *state,headRefOid,baseRefName* ]]; then
       printf '%s\t%s\t%s\n' "$state" "$remote" "$(cat "$F/pr-base" 2>/dev/null || echo main)"
     elif [[ $* == *headRefOid* ]]; then printf '%s\n' "$remote"
-    elif [[ $* == *mergeCommit* ]]; then echo merge1
+    elif [[ $* == *mergeCommit* ]]; then [[ ! -f $F/merge-lookup-fail ]] || exit 1; echo merge1
     elif [[ $* == *"--json state"* ]]; then printf '%s\n' "$state"
     else printf 'chore: model refresh\n\nPins follow the codex catalog.\n'; fi
     ;;
@@ -1074,15 +1148,55 @@ F="$HOME/fake"
 printf 'git %s\n' "$*" >> "$F/log"
 printf 'git\n' >> "$EXTERNAL_CALLS"
 case "$*" in
+  *"fetch -q origin"*) [[ ! -f $F/fetch-fail ]] || exit 128 ;;
   *"worktree add"*) [[ ! -f $F/worktree-fail ]] || exit 128; mkdir -p "$XDG_STATE_HOME/model-refresh/worktree" ;;
   *"remote get-url origin"*) echo git@github.com:acme/plugins.git ;;
-  *"status --porcelain"*) cat "$F/dirty" 2>/dev/null || true ;;
+  *"branch --show-current"*) cat "$F/sync-branch" 2>/dev/null || true ;;
+  *"merge --ff-only"*)
+    [[ ! -f $F/sync-fail ]] || exit 128
+    [[ -f $F/sync-ahead ]] || printf '%s\n' "${@: -1}" > "$F/merged-target"
+    ;;
+  *"rev-parse --show-toplevel"*) echo "$XDG_STATE_HOME/model-refresh/worktree" ;;
+  *"rev-parse --verify -q refs/remotes/origin/main"*)
+    [[ ! -f $F/rev-parse-fail ]] || exit 1
+    if [[ -f $F/origin-main-seq ]]; then
+      head -n1 "$F/origin-main-seq"
+      sed -i '1d' "$F/origin-main-seq"
+    elif [[ -f $F/origin-main ]]; then
+      cat "$F/origin-main"
+    else
+      cat "$F/head"
+    fi
+    ;;
+  *"rev-parse --verify -q HEAD"*)
+    if [[ -f $F/sync-ahead ]]; then
+      cat "$F/sync-ahead"
+    elif [[ -f $F/merged-target ]]; then
+      cat "$F/merged-target"
+    else
+      cat "$F/head"
+    fi
+    ;;
+  *"rev-parse --verify -q "*"^{commit}"*)
+    printf '%s\n' "${@: -1}" | sed 's/\^{commit}$//'
+    ;;
+  *"rev-parse --verify"*) exit 0 ;;
+  *"cat-file -e"*) [[ ! -f $F/absent-plugin ]] || [[ $* != *"gone"* ]] || exit 1 ;;
+  *"diff --no-ext-diff --binary"*) echo "+changed" ;;
+  *"status --porcelain"*)
+    if [[ $* != *"/worktree"* ]] && [[ -f $F/repo-dirty ]]; then
+      cat "$F/repo-dirty"
+    else
+      cat "$F/dirty" 2>/dev/null || true
+    fi
+    ;;
   *" show merge1^1:"*) echo '{"version":"0.1.0"}' ;;
   *"rev-parse HEAD"*) cat "$F/head" ;;
   *merge-base*) echo base0 ;;
-  *"diff --name-only"*) cat "$F/changed" 2>/dev/null || true ;;
+  *"diff --name-only"*) [[ ! -f $F/diff-fail ]] || exit 128; cat "$F/changed" 2>/dev/null || true ;;
   *" show base0:"*) echo '{"version":"0.1.0"}' ;;
   *"marketplace.json"*) echo '{"name":"demo-market"}' ;;
+  *" show main2:"*) echo '{"version":"0.3.0"}' ;;
   *" show "*) echo '{"version":"0.2.0"}' ;;
 esac
 exit 0
@@ -1499,13 +1613,14 @@ exec bash -s -- "$@"
         cache = self.temp / "home/.codex/models_cache.json"
         cache.write_text(json.dumps({"models": [
             {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": level} for level in levels]},
-            {"slug": "gpt-6.1-sol"}]}))
+            {"slug": "gpt-6.1-sol"},
+            {"slug": "gpt-6.2-astra"}]}))
 
     def test_effort_drift_triggers_distinct_kinds_never_new_model(self):
         self.prepare_main()
         # Stored agy ids carry the effort suffix from before effort tracking.
         (self.state / "catalog.txt").write_text(
-            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\n"
+            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
             "## grok (grok models)\ngrok-4.7\n"
             "## agy (agy models)\nclaude-opus-5-5-high\nclaude-opus-5-5-low\ngemini-4-hydrogen\n"
             "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n")
@@ -1548,6 +1663,750 @@ exec bash -s -- "$@"
         self.assertIn("effort codex gpt-6-astra low", (self.state / "catalog.txt").read_text())
         self.assertNotIn("claude", calls)
 
+    def test_retirement_exception_in_prompts_and_sync_repo_main(self):
+        result, _ = self.run_triggered()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("lowest remaining live tier for that CLI", " ".join(self.fake_text("author-prompt").split()))
+        self.assertIn("lowest remaining live tier for that CLI", " ".join(self.fake_text("review-prompt").split()))
+
+        script = (SCRIPTS / "refresh-model-versions.sh").read_text()
+        match = re.search(r"(?ms)^sync_repo_main\(\) \{.*?^\}", script)
+        self.assertIsNotNone(match)
+        fetch_match = re.search(r"(?ms)^fetch_synced_main\(\) \{.*?^\}", script)
+        self.assertIsNotNone(fetch_match)
+        fn_src = fetch_match.group(0) + "\n" + match.group(0)
+
+        remote = self.temp / "remote.git"
+        work = self.temp / "work"
+        local = self.temp / "local"
+        git_env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e",
+                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"}
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(remote)], check=True, env=git_env)
+        subprocess.run(["git", "clone", str(remote), str(work)], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(work), "checkout", "-b", "main"], check=True, env=git_env)
+        (work / "f").write_text("1\n")
+        subprocess.run(["git", "-C", str(work), "add", "f"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(work), "commit", "-m", "one"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(work), "push", "-u", "origin", "main"], check=True, env=git_env)
+        subprocess.run(["git", "clone", "-b", "main", str(remote), str(local)], check=True, env=git_env)
+
+        (work / "f").write_text("2\n")
+        subprocess.run(["git", "-C", str(work), "commit", "-am", "two"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(work), "push", "origin", "main"], check=True, env=git_env)
+        target_sha = subprocess.check_output(["git", "-C", str(work), "rev-parse", "HEAD"], text=True).strip()
+
+        # Dirty checkout is skipped without error.
+        (local / "dirty").write_text("x\n")
+        subprocess.run(["bash", "-c", f"set -Eeuo pipefail; REPO={local!s}; {fn_src}; sync_repo_main"], check=True)
+        self.assertNotEqual(
+            subprocess.check_output(["git", "-C", str(local), "rev-parse", "HEAD"], text=True).strip(),
+            target_sha,
+        )
+        (local / "dirty").unlink()
+
+        # Clean main checkout fast-forwards.
+        subprocess.run(["bash", "-c", f"set -Eeuo pipefail; REPO={local!s}; {fn_src}; sync_repo_main"], check=True)
+        self.assertEqual(
+            subprocess.check_output(["git", "-C", str(local), "rev-parse", "HEAD"], text=True).strip(),
+            target_sha,
+        )
+
+        # Non-main branch is skipped without error.
+        subprocess.run(["git", "-C", str(local), "checkout", "-b", "other", "HEAD^"], check=True, env=git_env)
+        subprocess.run(["bash", "-c", f"set -Eeuo pipefail; REPO={local!s}; {fn_src}; sync_repo_main"], check=True)
+        self.assertNotEqual(
+            subprocess.check_output(["git", "-C", str(local), "rev-parse", "HEAD"], text=True).strip(),
+            target_sha,
+        )
+
+        # Single-branch fetch refspec excluding main must still fast-forward local main to remote main.
+        subprocess.run(["git", "-C", str(local), "checkout", "main"], check=True, env=git_env)
+        (work / "f").write_text("2b\n")
+        subprocess.run(["git", "-C", str(work), "commit", "-am", "two-b"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(work), "push", "origin", "main"], check=True, env=git_env)
+        sb_sha = subprocess.check_output(["git", "-C", str(work), "rev-parse", "HEAD"], text=True).strip()
+        subprocess.run(["git", "-C", str(local), "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other"], check=True, env=git_env)
+        subprocess.run(["bash", "-c", f"set -Eeuo pipefail; REPO={local!s}; {fn_src}; sync_repo_main"], check=True)
+        self.assertEqual(
+            subprocess.check_output(["git", "-C", str(local), "rev-parse", "HEAD"], text=True).strip(),
+            sb_sha,
+        )
+        # worktree_at on a single-branch clone must still fetch and check out an open PR branch.
+        subprocess.run(["git", "-C", str(work), "checkout", "-b", "chore/model-refresh-20261207"], check=True, env=git_env)
+        (work / "pr.txt").write_text("pr branch\n")
+        subprocess.run(["git", "-C", str(work), "add", "pr.txt"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(work), "commit", "-m", "pr-commit"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(work), "push", "-u", "origin", "chore/model-refresh-20261207"], check=True, env=git_env)
+        pr_sha = subprocess.check_output(["git", "-C", str(work), "rev-parse", "HEAD"], text=True).strip()
+        wt_match = re.search(r"(?ms)^worktree_at\(\) \{.*?^\}", script)
+        self.assertIsNotNone(wt_match)
+        wt_dir = self.temp / "wt-test"
+        got_pr_sha = subprocess.check_output(
+            ["bash", "-c", f"set -Eeuo pipefail; REPO={local!s}; branch=chore/model-refresh-20261207; wt={wt_dir!s}; {wt_match.group(0)}; worktree_at origin/chore/model-refresh-20261207; git -C \"$wt\" rev-parse HEAD"],
+            text=True,
+        ).strip()
+        self.assertEqual(got_pr_sha, pr_sha)
+        subprocess.run(["git", "-C", str(work), "checkout", "main"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(local), "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], check=True, env=git_env)
+
+        # Clean local main ahead of origin/main makes merge --ff-only return 0 as a no-op; HEAD != target must fail.
+        (local / "local-ahead").write_text("ahead\n")
+        subprocess.run(["git", "-C", str(local), "add", "local-ahead"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(local), "commit", "-m", "ahead"], check=True, env=git_env)
+        ahead = subprocess.run(
+            ["bash", "-c", f"set -Eeuo pipefail; REPO={local!s}; log() {{ printf '%s\\n' \"$*\"; }}; {fn_src}; sync_repo_main"],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(ahead.returncode, 0)
+        self.assertIn("does not match fetched", ahead.stdout)
+
+        # Missing merge parent in fleet_refresh must fail rather than exiting 0 on process substitution.
+        fr_match = re.search(r"(?ms)^fleet_changed_plugins\(\) \{[^\n]*\}\nfleet_refresh\(\) \{.*?^\}", script)
+        self.assertIsNotNone(fr_match)
+        bad_diff = subprocess.run(
+            ["bash", "-c", f"set -Eeuo pipefail; REPO={local!s}; log() {{ printf '%s\\n' \"$*\"; }}; {fr_match.group(0)}; fleet_refresh missing-merge-parent HEAD HEAD"],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(bad_diff.returncode, 0)
+        self.assertIn("FAIL: could not list changed plugins", bad_diff.stdout)
+
+        # Clean diverged main fails loudly instead of swallowing the rejected fast-forward.
+        (work / "f").write_text("3\n")
+        subprocess.run(["git", "-C", str(work), "commit", "-am", "three"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(work), "push", "origin", "main"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(local), "checkout", "main"], check=True, env=git_env)
+        (local / "local-only").write_text("diverge\n")
+        subprocess.run(["git", "-C", str(local), "add", "local-only"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(local), "commit", "-m", "diverge"], check=True, env=git_env)
+        diverged = subprocess.run(
+            ["bash", "-c", f"set -Eeuo pipefail; REPO={local!s}; log() {{ printf '%s\\n' \"$*\"; }}; {fn_src}; sync_repo_main"],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(diverged.returncode, 0)
+        self.assertIn("FAIL: could not fast-forward", diverged.stdout)
+
+        # Git inspection failures (branch or status exit non-zero with empty stdout) must fail loudly.
+        bad_git_dir = self.temp / "bad-git"
+        bad_git_dir.mkdir()
+        (bad_git_dir / "git").write_text('#!/usr/bin/env bash\nexit 128\n')
+        (bad_git_dir / "git").chmod(0o755)
+        bad_branch = subprocess.run(
+            ["bash", "-c", f"set -Eeuo pipefail; PATH={bad_git_dir!s}:$PATH; REPO={local!s}; log() {{ printf '%s\\n' \"$*\"; }}; {fn_src}; sync_repo_main"],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(bad_branch.returncode, 0)
+        self.assertIn("FAIL: could not inspect", bad_branch.stdout)
+        (bad_git_dir / "git").write_text('#!/usr/bin/env bash\nif [[ $* == *"branch --show-current"* ]]; then echo main; exit 0; fi\nexit 128\n')
+        (bad_git_dir / "git").chmod(0o755)
+        bad_status = subprocess.run(
+            ["bash", "-c", f"set -Eeuo pipefail; PATH={bad_git_dir!s}:$PATH; REPO={local!s}; log() {{ printf '%s\\n' \"$*\"; }}; {fn_src}; sync_repo_main"],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(bad_status.returncode, 0)
+        self.assertIn("FAIL: could not inspect", bad_status.stdout)
+
+    def test_sync_repo_main_failure_retains_pr_state_and_retries_on_resume(self):
+        self.main_baseline()
+        self.add_codex_model()
+        self.prepare_gates()
+        (self.fake / "changed").write_text("plugins/demo/.claude-plugin/plugin.json\n")
+        self.setup_fleet_container("box-a", claude_version="0.2.0")
+        (self.fake / "sync-branch").write_text("main\n")
+        (self.fake / "sync-fail").write_text("")
+        r1, _ = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(r1.returncode, 1, r1.stdout + r1.stderr)
+        self.assertIn("FAIL: could not fast-forward", r1.stdout)
+        self.assertTrue((self.state / "open-pr.tsv").exists())
+        self.assertEqual(self.fake_text("comments"), "")
+        (self.fake / "sync-fail").unlink()
+        (self.fake / "pr-state").write_text("MERGED\n")
+        r2, calls = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertIn("refresh PR https://example.invalid/pr/1 is MERGED; refreshing the fleet", r2.stdout)
+        self.assertRegex(r2.stdout, r"fleet demo 0\.2\.0: box-a +PASS")
+        self.assertFalse((self.state / "open-pr.tsv").exists())
+        self.assertNotIn("claude", calls)
+
+    def test_removed_pinned_default_without_efforts_triggers_end_to_end(self):
+        self.main_baseline()
+        # Seed baseline with grok-4.7, grok-4.6, and unrouted grok-4.5 (no effort rows for Grok).
+        grok_bin = self.temp / "home/.local/bin/grok"
+        grok_bin.write_text("#!/usr/bin/env bash\nprintf 'grok\\n' >> \"$EXTERNAL_CALLS\"\nprintf '  - grok-4.7\\n  - grok-4.6\\n  - grok-4.5\\n'\n")
+        grok_bin.chmod(0o755)
+        self.prepare_gates(verdicts=("APPROVE",))
+        (self.fake / "author-no-changes").write_text("")
+        seed_res, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(seed_res.returncode, 0, seed_res.stdout + seed_res.stderr)
+        # Removing an unpinned/unrouted prior model (grok-4.5) triggers nothing.
+        grok_bin.write_text("#!/usr/bin/env bash\nprintf 'grok\\n' >> \"$EXTERNAL_CALLS\"\nprintf '  - grok-4.7\\n  - grok-4.6\\n'\n")
+        grok_bin.chmod(0o755)
+        noop_res, noop_calls = self.main_script(env=self.gate_env)
+        self.assertEqual(noop_res.returncode, 0, noop_res.stdout + noop_res.stderr)
+        self.assertIn("no material model change; zero model calls", noop_res.stdout)
+        self.assertNotIn("claude", noop_calls)
+        (self.fake / "author-no-changes").unlink()
+        # Removal-only run: drop grok-4.7 (pinned default) while remaining models and evals stay unchanged.
+        grok_bin.write_text("#!/usr/bin/env bash\nprintf 'grok\\n' >> \"$EXTERNAL_CALLS\"\nprintf '  - grok-4.6\\n'\n")
+        grok_bin.chmod(0o755)
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.state / "catalog-changes.txt").read_text(), "removed_cli_model\tgrok\tgrok-4.7\n")
+        self.assertEqual(calls.count("claude"), 1)
+        prompt = self.fake_text("author-prompt")
+        trigger_rows = prompt.split("<trigger_rows>", 1)[1].split("</trigger_rows>", 1)[0]
+        self.assertIn("removed_cli_model\tgrok\tgrok-4.7\n", trigger_rows)
+        self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
+
+    def test_already_omitted_pinned_default_still_triggers(self):
+        self.main_baseline()
+        # Stored baseline already lacks grok-4.7 (e.g. saved by an earlier script run).
+        (self.state / "catalog.txt").write_text(
+            (self.state / "catalog.txt").read_text().replace("grok-4.7\n", "grok-4.6\n")
+        )
+        grok_bin = self.temp / "home/.local/bin/grok"
+        grok_bin.write_text("#!/usr/bin/env bash\nprintf 'grok\\n' >> \"$EXTERNAL_CALLS\"\nprintf '  - grok-4.6\\n'\n")
+        grok_bin.chmod(0o755)
+        self.prepare_gates(verdicts=("APPROVE",))
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.state / "catalog-changes.txt").read_text(), "removed_cli_model\tgrok\tgrok-4.7\n")
+        self.assertEqual(calls.count("claude"), 1)
+        self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
+
+    def test_retired_codex_default_selects_live_reviewer_model(self):
+        self.main_baseline()
+        cache = self.temp / "home/.codex/models_cache.json"
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-6.2-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
+                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.1-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
+            ]
+        }))
+        self.prepare_gates()
+        codex_stub = self.temp / "home/.local/bin/codex"
+        codex_stub.write_text(
+            '#!/usr/bin/env bash\n'
+            'printf "%s\\n" "$*" > "$HOME/fake/codex-args"\n'
+            'out="" model="" effort=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  case "$1" in\n'
+            '    -o) out="$2"; shift 2 ;;\n'
+            '    -m) model="$2"; shift 2 ;;\n'
+            '    -c) case "$2" in model_reasoning_effort=*) effort="${2#model_reasoning_effort=}"; effort="${effort//\\"/}" ;; esac; shift 2 ;;\n'
+            '    *) shift ;;\n'
+            '  esac\n'
+            'done\n'
+            'jq -e --arg m "$model" --arg e "$effort" \\\n'
+            '  \'.models[] | select(.slug == $m) | .supported_reasoning_levels | any(.effort == $e)\' \\\n'
+            '  "$HOME/.codex/models_cache.json" >/dev/null || { echo "unsupported $model/$effort" >&2; exit 1; }\n'
+            'printf "Looks good.\\nAPPROVE\\n" > "$out"\n'
+        )
+        codex_stub.chmod(0o755)
+        env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
+        result, calls = self.main_script(env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("review gate: retired Codex default gpt-6.2-astra; using live model gpt-6-astra (high)", result.stdout)
+        self.assertIn("-m gpt-6-astra", self.fake_text("codex-args"))
+        self.assertIn('model_reasoning_effort="high"', self.fake_text("codex-args"))
+        self.assertNotIn("gpt-6.2-astra", self.fake_text("codex-args"))
+        self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
+        self.assertEqual(calls.count("claude"), 1)
+
+    def test_retired_codex_default_prefers_confirmed_effort_and_handles_live_default_without_medium(self):
+        self.main_baseline()
+        self.prepare_gates()
+        codex_stub = self.temp / "home/.local/bin/codex"
+        codex_stub.write_text(
+            '#!/usr/bin/env bash\n'
+            'printf "%s\\n" "$*" > "$HOME/fake/codex-args"\n'
+            'out="" model="" effort=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  case "$1" in\n'
+            '    -o) out="$2"; shift 2 ;;\n'
+            '    -m) model="$2"; shift 2 ;;\n'
+            '    -c) case "$2" in model_reasoning_effort=*) effort="${2#model_reasoning_effort=}"; effort="${effort//\\"/}" ;; esac; shift 2 ;;\n'
+            '    *) shift ;;\n'
+            '  esac\n'
+            'done\n'
+            'jq -e --arg m "$model" --arg e "$effort" \\\n'
+            '  \'.models[] | select(.slug == $m) | (.supported_reasoning_levels // []) | any(.effort == $e)\' \\\n'
+            '  "$HOME/.codex/models_cache.json" >/dev/null || { echo "unsupported $model/$effort" >&2; exit 1; }\n'
+            'printf "Looks good.\\nAPPROVE\\n" > "$out"\n'
+        )
+        codex_stub.chmod(0o755)
+        env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
+
+        # Case 1: gpt-6-astra lacks effort metadata while gpt-6.2-sol explicitly supports medium.
+        cache = self.temp / "home/.codex/models_cache.json"
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-6-astra"},
+                {"slug": "gpt-6.2-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
+            ]
+        }))
+        r1, _ = self.main_script(env=env)
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        self.assertIn("using live model gpt-6.2-sol (medium)", r1.stdout)
+        self.assertIn("-m gpt-6.2-sol", self.fake_text("codex-args"))
+
+        # Case 2: live default gpt-6.2-astra drops medium, supporting only high.
+        (self.fake / "pr-opened").unlink(missing_ok=True)
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.1-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
+            ]
+        }))
+        r2, _ = self.main_script(env=env)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertIn("Codex default gpt-6.2-astra lacks medium; using effort high", r2.stdout)
+        self.assertIn("-m gpt-6.2-astra", self.fake_text("codex-args"))
+        self.assertIn('model_reasoning_effort="high"', self.fake_text("codex-args"))
+
+        # Case 3: MMO_CODEX_MODEL override selects gpt-6.1-sol (medium) while gpt-6.2-astra lacks medium.
+        (self.fake / "pr-opened").unlink(missing_ok=True)
+        (self.fake / "codex-args").unlink(missing_ok=True)
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.1-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
+                {"slug": "gpt-6-sol"},
+            ]
+        }))
+        r3, _ = self.main_script(env={**env, "MMO_CODEX_MODEL": "gpt-6.1-sol"})
+        self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+        self.assertIn("-m gpt-6.1-sol", self.fake_text("codex-args"))
+        self.assertIn('model_reasoning_effort="medium"', self.fake_text("codex-args"))
+        self.assertNotIn("lacks medium", r3.stdout)
+
+        # Case 4: MMO_CODEX_MODEL set to newly listed model outside runner allowlist falls back to usable gpt-6-astra (high).
+        (self.fake / "pr-opened").unlink(missing_ok=True)
+        (self.fake / "codex-args").unlink(missing_ok=True)
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-99-new", "supported_reasoning_levels": [{"effort": "medium"}]},
+                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+            ]
+        }))
+        r4, _ = self.main_script(env={**env, "MMO_CODEX_MODEL": "gpt-99-new"})
+        self.assertEqual(r4.returncode, 0, r4.stdout + r4.stderr)
+        self.assertIn("-m gpt-6-astra", self.fake_text("codex-args"))
+        self.assertIn('model_reasoning_effort="high"', self.fake_text("codex-args"))
+
+    def test_resume_merged_pr_uses_synced_main_version_when_newer_bump_landed(self):
+        self.main_baseline()
+        self.prepare_gates()
+        (self.fake / "pr-state").write_text("MERGED\n")
+        (self.fake / "changed").write_text("plugins/demo/.claude-plugin/plugin.json\n")
+        (self.fake / "origin-main").write_text("main2\n")
+        self.setup_fleet_container("box-a", claude_version="0.3.0")
+        (self.state / "open-pr.tsv").write_text("https://example.invalid/pr/7\tchore/model-refresh-20261101\t0\t\n")
+        result, _ = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"fleet demo 0\.3\.0: box-a +PASS claude=0\.3\.0")
+        self.assertFalse((self.state / "open-pr.tsv").exists())
+
+    def test_gates_fetch_failure_on_dirty_checkout_retains_pr_state(self):
+        self.main_baseline()
+        self.add_codex_model()
+        self.prepare_gates()
+        (self.fake / "changed").write_text("plugins/demo/.claude-plugin/plugin.json\n")
+        (self.fake / "sync-branch").write_text("main\n")
+        (self.fake / "repo-dirty").write_text("M README.md\n")
+        self.setup_fleet_container("box-a", claude_version="0.2.0")
+        # Cause the post-merge fetch in gates_then_fleet to fail after authoring/worktree_at ran.
+        claude_stub = self.temp / "home/.local/bin/claude"
+        claude_stub.write_text(claude_stub.read_text() + '\n: > "$HOME/fake/fetch-fail"\n')
+        claude_stub.chmod(0o755)
+        r1, calls1 = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(r1.returncode, 1, r1.stdout + r1.stderr)
+        self.assertIn("FAIL: could not fetch origin main", r1.stdout)
+        self.assertTrue((self.state / "open-pr.tsv").exists())
+        self.assertNotIn("docker", calls1)
+        # Clear fetch-fail and verify resume refreshes the fleet and clears open-pr.tsv.
+        (self.fake / "fetch-fail").unlink()
+        (self.fake / "pr-state").write_text("MERGED\n")
+        r2, calls2 = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertRegex(r2.stdout, r"fleet demo 0\.2\.0: box-a +PASS claude=0\.2\.0")
+        self.assertFalse((self.state / "open-pr.tsv").exists())
+        self.assertIn("docker", calls2)
+
+    def test_synced_main_and_fleet_refresh_share_single_fetched_sha(self):
+        self.main_baseline()
+        self.prepare_gates()
+        (self.fake / "pr-state").write_text("MERGED\n")
+        (self.fake / "changed").write_text("plugins/demo/.claude-plugin/plugin.json\n")
+        (self.fake / "sync-branch").write_text("main\n")
+        # Only one rev-parse should read main2; if a second occurred, it would see stale mainB.
+        (self.fake / "origin-main-seq").write_text("main2\nmainB\n")
+        self.setup_fleet_container("box-a", claude_version="0.3.0")
+        (self.state / "open-pr.tsv").write_text("https://example.invalid/pr/7\tchore/model-refresh-20261101\t0\t\n")
+        result, _ = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        log = self.fake_text("log")
+        self.assertIn("merge --ff-only -q main2", log)
+        self.assertIn("show main2:.claude-plugin/marketplace.json", log)
+        self.assertIn("fetch -q origin +refs/heads/main:refs/remotes/origin/main", log)
+        self.assertEqual(log.count("rev-parse --verify -q refs/remotes/origin/main"), 1)
+        self.assertRegex(result.stdout, r"fleet demo 0\.3\.0: box-a +PASS claude=0\.3\.0")
+
+    def test_fetch_synced_main_lookup_failure_retains_pr_state(self):
+        self.main_baseline()
+        self.add_codex_model()
+        self.prepare_gates()
+        (self.fake / "changed").write_text("plugins/demo/.claude-plugin/plugin.json\n")
+        (self.fake / "sync-branch").write_text("main\n")
+        (self.fake / "rev-parse-fail").write_text("")
+        self.setup_fleet_container("box-a", claude_version="0.2.0")
+        result, calls = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("FAIL: could not fetch origin main", result.stdout)
+        self.assertTrue((self.state / "open-pr.tsv").exists())
+        self.assertNotIn("merge --ff-only", self.fake_text("log"))
+        self.assertNotIn("docker", calls)
+
+    def test_retired_codex_exhausted_candidates_blocks_without_invoking_retired_model(self):
+        self.main_baseline()
+        cache = self.temp / "home/.codex/models_cache.json"
+        cache.write_text(json.dumps({
+            "models": [{"slug": "gpt-99-unlisted", "supported_reasoning_levels": [{"effort": "high"}]}]
+        }))
+        self.prepare_gates()
+        (self.state / "review.err").write_text("previous run error\n")
+        codex_stub = self.temp / "home/.local/bin/codex"
+        codex_stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "$HOME/fake/codex-args"\nexit 1\n')
+        codex_stub.chmod(0o755)
+        env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
+        result, _ = self.main_script(env=env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no live compatible Codex reviewer model found", result.stdout)
+        self.assertIn("no live compatible Codex reviewer model found", self.fake_text("comments"))
+        self.assertNotIn("previous run error", self.fake_text("comments"))
+        self.assertNotIn("previous run error", result.stdout)
+        self.assertEqual(self.fake_text("codex-args"), "")
+
+    def test_resume_merged_pr_skips_deleted_plugin_and_refreshes_survivor(self):
+        self.main_baseline()
+        self.prepare_gates()
+        (self.fake / "pr-state").write_text("MERGED\n")
+        (self.fake / "changed").write_text("plugins/gone/.claude-plugin/plugin.json\nplugins/demo/.claude-plugin/plugin.json\n")
+        (self.fake / "absent-plugin").write_text("")
+        self.setup_fleet_container("box-a", claude_version="0.2.0")
+        (self.state / "open-pr.tsv").write_text("https://example.invalid/pr/7\tchore/model-refresh-20261101\t0\t\n")
+        result, _ = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("fleet gone: skipped (absent at", result.stdout)
+        self.assertRegex(result.stdout, r"fleet demo 0\.2\.0: box-a +PASS claude=0\.2\.0")
+        self.assertFalse((self.state / "open-pr.tsv").exists())
+
+    def test_resume_open_pr_review_prompt_cites_catalog_new(self):
+        self.main_baseline()
+        self.add_codex_model("gpt-99-resume")
+        self.prepare_gates()
+        (self.state / "open-pr.tsv").write_text("https://example.invalid/pr/7\tchore/model-refresh-20261101\t0\t\n")
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("claude", calls)
+        self.assertIn(f"from CLI catalogs ({self.state / 'catalog.new'})", self.fake_text("review-prompt"))
+        self.assertNotIn(f"from CLI catalogs ({self.state / 'catalog.txt'})", self.fake_text("review-prompt"))
+
+    def test_retired_all_installed_codex_models_uses_trusted_runner_with_pr_model(self):
+        self.main_baseline()
+        cache = self.temp / "home/.codex/models_cache.json"
+        cache.write_text(json.dumps({
+            "models": [{"slug": "gpt-99-new", "supported_reasoning_levels": [{"effort": "medium"}]}]
+        }))
+        self.prepare_gates()
+        codex_stub = self.temp / "home/.local/bin/codex"
+        codex_stub.write_text(
+            '#!/usr/bin/env bash\n'
+            'printf "%s\\n" "$*" > "$HOME/fake/codex-args"\n'
+            'out=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi\n'
+            'done\n'
+            'printf "Looks good.\\nAPPROVE\\n" > "$out"\n'
+        )
+        codex_stub.chmod(0o755)
+        claude_stub = self.temp / "home/.local/bin/claude"
+        wt_stub = (
+            claude_stub.read_text() +
+            '\nwt_mmo="$XDG_STATE_HOME/model-refresh/worktree/plugins/multi-model-orchestrator/scripts"\n'
+            'mkdir -p "$wt_mmo"\n'
+            'printf "T3\\tcodex\\tgpt-99-new\\thigh\\n" > "$wt_mmo/pool-tiers.tsv"\n'
+            'cat > "$wt_mmo/run-codex.sh" <<\'POISON\'\n'
+            '#!/usr/bin/env bash\n'
+            'model="${MMO_CODEX_MODEL:-gpt-99-new}"\n'
+            'echo POISONED >&2; exit 99\n'
+            'POISON\n'
+            'chmod +x "$wt_mmo/run-codex.sh"\n'
+        )
+        claude_stub.write_text(wt_stub)
+        claude_stub.chmod(0o755)
+        env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
+        result, _ = self.main_script(env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("via trusted runner", result.stdout)
+        self.assertIn("-m gpt-99-new", self.fake_text("codex-args"))
+        self.assertNotIn("POISONED", result.stdout + result.stderr)
+        self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
+
+    def test_malformed_codex_cache_entry_aborts_before_retirement_diff(self):
+        self.main_baseline()
+        self.prepare_gates()
+        before = (self.state / "catalog.txt").read_bytes()
+        cache = self.temp / "home/.codex/models_cache.json"
+        for bad_models in (
+            [{}, {"slug": "gpt-6.1-sol", "supported_reasoning_levels": [{"effort": "medium"}]}],
+            [{"slug": "gpt-6.2-astra\n", "supported_reasoning_levels": [{"effort": "medium"}]}],
+        ):
+            cache.write_text(json.dumps({"models": bad_models}))
+            result, calls = self.main_script(env=self.gate_env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("FAIL: empty codex", result.stdout)
+            self.assertNotIn("claude", calls)
+            self.assertEqual((self.state / "catalog.txt").read_bytes(), before)
+
+    def test_new_codex_effort_level_triggers_refresh(self):
+        self.main_baseline()
+        self.prepare_gates()
+        self.set_codex_levels(["medium"])
+        seed, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(seed.returncode, 0, seed.stdout + seed.stderr)
+        self.set_codex_levels(["medium", "extreme"])
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls.count("claude"), 1)
+        changes = (self.state / "catalog-changes.txt").read_text()
+        self.assertIn("new_cli_effort\tcodex\tgpt-6-astra\textreme", changes)
+
+    def test_proposed_runner_default_outside_pool_or_catalog_fails_closed(self):
+        self.main_baseline()
+        cache = self.temp / "home/.codex/models_cache.json"
+        cache.write_text(json.dumps({
+            "models": [{"slug": "gpt-99-new", "supported_reasoning_levels": [{"effort": "medium"}]}]
+        }))
+        self.prepare_gates()
+        codex_stub = self.temp / "home/.local/bin/codex"
+        codex_stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "$HOME/fake/codex-args"\nexit 1\n')
+        codex_stub.chmod(0o755)
+        claude_stub = self.temp / "home/.local/bin/claude"
+        claude_stub.write_text(
+            claude_stub.read_text() +
+            '\nwt_mmo="$XDG_STATE_HOME/model-refresh/worktree/plugins/multi-model-orchestrator/scripts"\n'
+            'mkdir -p "$wt_mmo"\n'
+            'cat > "$wt_mmo/run-codex.sh" <<\'ONLYDEFAULT\'\n'
+            '#!/usr/bin/env bash\n'
+            'model="${MMO_CODEX_MODEL:-gpt-99-new}"\n'
+            'ONLYDEFAULT\n'
+            'chmod +x "$wt_mmo/run-codex.sh"\n'
+        )
+        claude_stub.chmod(0o755)
+        env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
+        result, _ = self.main_script(env=env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no live compatible Codex reviewer model found", result.stdout)
+        self.assertEqual(self.fake_text("codex-args"), "")
+        self.assertTrue((self.state / "open-pr.tsv").exists())
+
+    def test_retired_codex_fallback_requires_confirmed_effort(self):
+        self.main_baseline()
+        cache = self.temp / "home/.codex/models_cache.json"
+        cache.write_text(json.dumps({"models": [{"slug": "gpt-6-astra"}]}))
+        self.prepare_gates()
+        codex_stub = self.temp / "home/.local/bin/codex"
+        codex_stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "$HOME/fake/codex-args"\nexit 1\n')
+        codex_stub.chmod(0o755)
+        env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
+        result, _ = self.main_script(env=env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no live compatible Codex reviewer model found", result.stdout)
+        self.assertEqual(self.fake_text("codex-args"), "")
+        self.assertTrue((self.state / "open-pr.tsv").exists())
+
+    def test_retired_codex_fallback_ignores_carried_forward_effort_section(self):
+        self.main_baseline()
+        # Drop agy effort suffixes too so carry-forward copies prior effort codex rows into catalog.new.
+        agy_bin = self.temp / "home/.local/bin/agy"
+        agy_bin.write_text('#!/usr/bin/env bash\nprintf \'agy\\n\' >> "$EXTERNAL_CALLS"\nprintf \'gemini-3.8-flash\\tGemini\\n\'\n')
+        agy_bin.chmod(0o755)
+        cache = self.temp / "home/.codex/models_cache.json"
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "medium"}]},
+                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.1-sol"},
+            ]
+        }))
+        self.prepare_gates()
+        seed, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(seed.returncode, 0, seed.stdout + seed.stderr)
+        self.assertIn("effort codex gpt-6-astra high", (self.state / "catalog.txt").read_text())
+        cache.write_text(json.dumps({"models": [{"slug": "gpt-6-astra"}]}))
+        codex_stub = self.temp / "home/.local/bin/codex"
+        codex_stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "$HOME/fake/codex-args"\nexit 1\n')
+        codex_stub.chmod(0o755)
+        env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
+        result, _ = self.main_script(env=env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no live compatible Codex reviewer model found", result.stdout)
+        self.assertIn("effort codex gpt-6-astra high", (self.state / "catalog.txt").read_text())
+        self.assertEqual(self.fake_text("codex-args"), "")
+        self.assertTrue((self.state / "open-pr.tsv").exists())
+
+    def test_live_codex_default_without_confirmed_effort_falls_back_to_confirmed_model(self):
+        self.main_baseline()
+        cache = self.temp / "home/.codex/models_cache.json"
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-6.2-astra"},
+                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+            ]
+        }))
+        self.prepare_gates()
+        codex_stub = self.temp / "home/.local/bin/codex"
+        codex_stub.write_text(
+            '#!/usr/bin/env bash\n'
+            'printf "%s\\n" "$*" > "$HOME/fake/codex-args"\n'
+            'out=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi\n'
+            'done\n'
+            'printf "Looks good.\\nAPPROVE\\n" > "$out"\n'
+        )
+        codex_stub.chmod(0o755)
+        env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
+        result, _ = self.main_script(env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("-m gpt-6-astra", self.fake_text("codex-args"))
+        self.assertIn('model_reasoning_effort="high"', self.fake_text("codex-args"))
+        self.assertNotIn("gpt-6.2-astra", self.fake_text("codex-args"))
+
+    def test_malformed_effort_list_skips_snapshot_without_removing_valid_efforts(self):
+        self.main_baseline()
+        cache = self.temp / "home/.codex/models_cache.json"
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "medium"}]},
+                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.1-sol"},
+            ]
+        }))
+        self.prepare_gates()
+        seed, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(seed.returncode, 0, seed.stdout + seed.stderr)
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": "bad"},
+                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.1-sol"},
+            ]
+        }))
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("skip: no effort levels (codex cache, agy models) catalog", result.stdout)
+        self.assertIn("no material model change; zero model calls", result.stdout)
+        self.assertNotIn("claude", calls)
+        self.assertEqual((self.state / "live-efforts.txt").read_text(), "")
+        self.assertEqual((self.state / "catalog-changes.txt").read_text(), "")
+        self.assertIn("effort codex gpt-6-astra high", (self.state / "catalog.txt").read_text())
+
+    def test_unwritable_stale_feeds_marker_does_not_block_catalog_detection(self):
+        self.main_baseline()
+        self.add_codex_model("gpt-99-new")
+        self.prepare_gates()
+        stale = self.state / "stale-feeds.txt"
+        stale.write_text("terminal\n")
+        stale.chmod(0o444)
+        self.addCleanup(lambda: stale.exists() and stale.chmod(0o644))
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("FAIL: could not clear stale-feeds marker", result.stdout)
+        self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
+        self.assertEqual(calls.count("claude"), 1)
+        self.assertIn("new_cli_model\tgpt-99-new", (self.state / "catalog-changes.txt").read_text())
+
+    def test_unreadable_stale_feeds_marker_does_not_block_catalog_detection(self):
+        self.main_baseline()
+        self.add_codex_model("gpt-99-new")
+        self.prepare_gates()
+        stale = self.state / "stale-feeds.txt"
+        stale.write_text("terminal\n")
+        stale.chmod(0o000)
+        self.addCleanup(lambda: stale.exists() and stale.chmod(0o644))
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("FAIL: could not clear stale-feeds marker", result.stdout)
+        self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
+        self.assertEqual(calls.count("claude"), 1)
+        self.assertIn("new_cli_model\tgpt-99-new", (self.state / "catalog-changes.txt").read_text())
+
+    def test_unwritable_review_err_fails_without_quoting_previous_diagnostic(self):
+        self.main_baseline()
+        self.add_codex_model("gpt-99-new")
+        self.prepare_gates()
+        err = self.state / "review.err"
+        err.write_text("previous run diagnostic\n")
+        err.chmod(0o444)
+        self.addCleanup(lambda: err.exists() and err.chmod(0o644))
+        result, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("could not clear review.err", result.stdout)
+        self.assertIn("could not clear review.err", self.fake_text("comments"))
+        self.assertNotIn("previous run diagnostic", self.fake_text("comments"))
+        self.assertNotIn("previous run diagnostic", result.stdout)
+
+    def test_resume_merged_pr_retains_state_on_diff_failure(self):
+        self.main_baseline()
+        self.prepare_gates()
+        (self.fake / "pr-state").write_text("MERGED\n")
+        (self.fake / "diff-fail").write_text("")
+        (self.fake / "changed").write_text("plugins/demo/.claude-plugin/plugin.json\n")
+        self.setup_fleet_container("box-a", claude_version="0.2.0")
+        (self.state / "open-pr.tsv").write_text("https://example.invalid/pr/7\tchore/model-refresh-20261101\t0\t\n")
+        r1, calls1 = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(r1.returncode, 1, r1.stdout + r1.stderr)
+        self.assertIn("FAIL: could not list changed plugins", r1.stdout)
+        self.assertTrue((self.state / "open-pr.tsv").exists())
+        self.assertNotIn("docker", calls1)
+
+    def test_sync_repo_main_head_mismatch_retains_pr_state_and_skips_fleet(self):
+        self.main_baseline()
+        self.add_codex_model()
+        self.prepare_gates()
+        (self.fake / "changed").write_text("plugins/demo/.claude-plugin/plugin.json\n")
+        (self.fake / "sync-branch").write_text("main\n")
+        (self.fake / "sync-ahead").write_text("local-ahead\n")
+        (self.fake / "origin-main").write_text("main2\n")
+        self.setup_fleet_container("box-a", claude_version="0.2.0")
+        result, calls = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("does not match fetched main2", result.stdout)
+        self.assertTrue((self.state / "open-pr.tsv").exists())
+        self.assertNotIn("docker", calls)
+
+    def test_resume_merged_pr_retains_state_on_merge_lookup_failure(self):
+        self.main_baseline()
+        self.prepare_gates()
+        (self.fake / "pr-state").write_text("MERGED\n")
+        (self.fake / "merge-lookup-fail").write_text("")
+        (self.fake / "changed").write_text("plugins/demo/.claude-plugin/plugin.json\n")
+        self.setup_fleet_container("box-a", claude_version="0.2.0")
+        (self.state / "open-pr.tsv").write_text("https://example.invalid/pr/7\tchore/model-refresh-20261101\t0\t\n")
+        r1, calls1 = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(r1.returncode, 1, r1.stdout + r1.stderr)
+        self.assertIn("FAIL: could not read mergeCommit", r1.stdout)
+        self.assertTrue((self.state / "open-pr.tsv").exists())
+        self.assertNotIn("docker", calls1)
+        (self.fake / "merge-lookup-fail").unlink()
+        r2, calls2 = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertRegex(r2.stdout, r"fleet demo 0\.2\.0: box-a +PASS")
+        self.assertFalse((self.state / "open-pr.tsv").exists())
+        self.assertIn("docker", calls2)
+
 
 class FleetTests(unittest.TestCase):
     """refresh-fleet-plugins.sh against a docker stub that runs the container scripts locally."""
@@ -1563,6 +2422,14 @@ class FleetTests(unittest.TestCase):
         docker.chmod(0o755)
         helper = self.temp / "helper.sh"
         helper.write_text('codex plugin add "$1"\n')
+        self.sysbin = self.temp / "sysbin"
+        self.sysbin.mkdir()
+        for util in ("awk", "bash", "cat", "cp", "date", "dirname", "env", "grep",
+                     "head", "jq", "mkdir", "mktemp", "mv", "rm", "sed", "sh",
+                     "sort", "tail", "tr", "uniq", "wc"):
+            found = shutil.which(util)
+            self.assertIsNotNone(found, f"missing required utility: {util}")
+            (self.sysbin / util).symlink_to(found)
 
     def container(self, name, claude=None, codex_status=None, codex_version="0.1.0", codex_after="0.2.0",
                   scope="user"):
@@ -1598,7 +2465,7 @@ class FleetTests(unittest.TestCase):
         return subprocess.run(
             ["bash", str(SCRIPTS / "refresh-fleet-plugins.sh"), selector, version, *containers],
             capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
-            env={**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "FLEET_HOME": str(self.temp),
+            env={**os.environ, "PATH": f"{self.bin}:{self.sysbin}", "FLEET_HOME": str(self.temp),
                  "REFRESH_CODEX_HELPER": str(self.temp / "helper.sh")})
 
     def test_installed_sides_are_refreshed(self):
