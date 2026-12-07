@@ -123,11 +123,10 @@ if ! : >"$STATE/stale-feeds.txt" 2>/dev/null; then
   log 'FAIL: could not clear stale-feeds marker'
 fi
 if ! refresh_feeds "$STATE/catalog.new" "$pool"; then
-  if [[ -s $STATE/stale-feeds.txt ]]; then
-    stale_feeds="$(paste -sd ',' "$STATE/stale-feeds.txt" | sed 's/,/, /g')"
-  else
-    stale_feeds='openrouter, arena-webdev, arena-agent, terminal, bug-hunt'
+  if [[ -s $STATE/stale-feeds.txt ]] && stale_raw="$(paste -sd ',' "$STATE/stale-feeds.txt" 2>/dev/null)"; then
+    stale_feeds="${stale_raw//,/, }"
   fi
+  [[ -n $stale_feeds ]] || stale_feeds='openrouter, arena-webdev, arena-agent, terminal, bug-hunt'
 fi
 # A CLI addition must belong to a vendor family represented in the pool.
 pool_family() {
@@ -310,10 +309,17 @@ codex_wt_candidates() { # wt_mmo: extract candidate Codex model IDs purely as da
   fi
   printf '%s\n' "$catalog_ids"
 }
+review_diag=''
+set_review_diag() { review_diag="$(head -c 300 "$STATE/review.err" 2>/dev/null || true)"; }
 review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error or no final verdict line
   local intent last cat_file codex_default codex_ids_now pair codex_live codex_effort wt_mmo need_fallback mmo_cands wt_cands found
   local -a rev_cmd=("$reviewer")
-  : >"$STATE/review.err"
+  review_diag=''
+  if ! : >"$STATE/review.err" 2>/dev/null; then
+    review_diag='could not clear review.err'
+    log "review gate: $review_diag"
+    return 2
+  fi
   cat_file="$STATE/catalog.new"
   [[ -s $cat_file ]] || cat_file="$facts"
   if [[ $reviewer == "$mmo/run-codex.sh" ]]; then
@@ -350,14 +356,16 @@ review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error o
         found=1
       fi
       if [[ $found == 0 ]]; then
-        log "review gate: no live compatible Codex reviewer model found"
-        printf '%s\n' "no live compatible Codex reviewer model found" >"$STATE/review.err"
+        review_diag='no live compatible Codex reviewer model found'
+        log "review gate: $review_diag"
+        printf '%s\n' "$review_diag" >"$STATE/review.err" 2>/dev/null || true
         return 2
       fi
     fi
   fi
   intent="$(gh pr view "$pr" --json title,body -q '.title + "\n\n" + .body' 2>"$STATE/review.err")" || {
-    [[ -s $STATE/review.err ]] || printf '%s\n' "gh pr view failed for $pr" >"$STATE/review.err"
+    set_review_diag
+    [[ -n $review_diag ]] || review_diag="gh pr view failed for $pr"
     return 2
   }
   intent="${intent:0:12000}"
@@ -384,13 +392,16 @@ tests, a script that would fail, Claude and Codex surfaces left inconsistent, a 
 version bump. Skip style and wording. Give file, line and reason for each. End with APPROVE
 or NEEDS_WORK alone on the last line.
 REVIEW
-  } | "${rev_cmd[@]}" --mode review --repo "$wt" --base "$base" >"$STATE/review.txt" 2>"$STATE/review.err" || return 2
+  } | "${rev_cmd[@]}" --mode review --repo "$wt" --base "$base" >"$STATE/review.txt" 2>"$STATE/review.err" || {
+    set_review_diag
+    return 2
+  }
   # Only the final word counts: a verdict quoted earlier in the text is not a verdict.
   last="$(awk 'NF { l = $0 } END { print l }' "$STATE/review.txt" | tr -d '\r' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
   case "$last" in
     APPROVE) return 0 ;;
     NEEDS_WORK) return 1 ;;
-    *) return 2 ;;
+    *) set_review_diag; return 2 ;;
   esac
 }
 fix_cycle() { # kind file: headless Claude verifies the findings, fixes, comments, pushes
@@ -443,7 +454,7 @@ run_gates() { # merge $pr after CI passed on its head and the review said APPROV
       [[ $remote == "$head" ]] || block "the PR head $remote is not the reviewed head $head" "the next run resumes from the PR head"
       [[ $(git -C "$wt" rev-parse HEAD) == "$head" ]] || block "the worktree HEAD moved off $head before the review" "the next run resumes from the PR head"
       rv=0; review_gate || rv=$?
-      [[ $rv != 2 ]] || block "the independent review did not end with an APPROVE or NEEDS_WORK line ($(head -c 300 "$STATE/review.err" 2>/dev/null || true))" "check the review runner; the next run resumes the gates"
+      [[ $rv != 2 ]] || block "the independent review did not end with an APPROVE or NEEDS_WORK line ($review_diag)" "check the review runner; the next run resumes the gates"
       if [[ $rv == 0 ]]; then
         gh pr merge "$pr" --merge --match-head-commit "$head" >/dev/null ||
           block "gh pr merge failed for $head" "check conflicts; the next run resumes the gates"

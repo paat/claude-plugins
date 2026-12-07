@@ -2328,6 +2328,36 @@ exec bash -s -- "$@"
         self.assertEqual(calls.count("claude"), 1)
         self.assertIn("new_cli_model\tgpt-99-new", (self.state / "catalog-changes.txt").read_text())
 
+    def test_unreadable_stale_feeds_marker_does_not_block_catalog_detection(self):
+        self.main_baseline()
+        self.add_codex_model("gpt-99-new")
+        self.prepare_gates()
+        stale = self.state / "stale-feeds.txt"
+        stale.write_text("terminal\n")
+        stale.chmod(0o000)
+        self.addCleanup(lambda: stale.exists() and stale.chmod(0o644))
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("FAIL: could not clear stale-feeds marker", result.stdout)
+        self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
+        self.assertEqual(calls.count("claude"), 1)
+        self.assertIn("new_cli_model\tgpt-99-new", (self.state / "catalog-changes.txt").read_text())
+
+    def test_unwritable_review_err_fails_without_quoting_previous_diagnostic(self):
+        self.main_baseline()
+        self.add_codex_model("gpt-99-new")
+        self.prepare_gates()
+        err = self.state / "review.err"
+        err.write_text("previous run diagnostic\n")
+        err.chmod(0o444)
+        self.addCleanup(lambda: err.exists() and err.chmod(0o644))
+        result, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("could not clear review.err", result.stdout)
+        self.assertIn("could not clear review.err", self.fake_text("comments"))
+        self.assertNotIn("previous run diagnostic", self.fake_text("comments"))
+        self.assertNotIn("previous run diagnostic", result.stdout)
+
     def test_resume_merged_pr_retains_state_on_diff_failure(self):
         self.main_baseline()
         self.prepare_gates()
