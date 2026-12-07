@@ -197,7 +197,7 @@ exact_line "$PL/calls/call.${neon_n}.args" 'gemini-4-neon-high' 'pool execution 
 # agy quota pools: each per-pool window binds only its own models.
 ship() { "${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick "$@"; }
 # The Flash and Argon pools have no shipped model since agy stopped listing them (2026-12-01).
-printf 'T1\tagy\tgemini-3.8-flash\tlow\nT2\tagy\tclaude-sonnet-5-5\tmedium\nT2\tagy\tgemini-4-hydrogen\tmedium\nT3\tagy\tclaude-opus-5-5\thigh\nT3\tagy\tgemini-4-neon\thigh\nT3\tagy\tgemini-4-argon\thigh\nT3\tagy\tgemini-4-hydrogen\thigh\nT3\tagy\tgemini-4-carbon\thigh\n' > "$PL/agy-pools.tsv"
+printf 'T1\tagy\tgemini-3.8-flash\tlow\nT2\tagy\tclaude-sonnet-5-5\tmedium\nT2\tagy\tgemini-4-hydrogen\tmedium\nT3\tcodex\tgpt-6.2-astra\thigh\nT3\tagy\tclaude-opus-5-5\thigh\nT3\tagy\tgemini-4-neon\thigh\nT3\tagy\tgemini-4-argon\thigh\nT3\tagy\tgemini-4-hydrogen\thigh\nT3\tagy\tgemini-4-carbon\thigh\n' > "$PL/agy-pools.tsv"
 agy_pools() { "${pool_env[@]}" MMO_POOL_TIERS="$PL/agy-pools.tsv" bash "$POOL" pick "$@"; }
 printf 'agy 7d_flash 95%% resets %s\n' "$(utc_min "$far")" > "$PL/agy-usage.txt"
 out="$(agy_pools --tier T1 --allow agy --usage "$PL/agy-usage.txt" 2>"$PL/err")"
@@ -214,7 +214,7 @@ out="$(ship --tier T2 --usage "$PL/agy-usage.txt" 2>/dev/null)"
 [ "$(printf '%s\n' "$out" | head -n1 | cut -f2,3 | tr '\t' ':')" = "agy:claude-sonnet-5-5" ] || fail "a spent Claude plan moves Sonnet to agy first: $out"
 printf 'agy 7d_argon 10%% resets %s\n' "$(utc_min "$half")" > "$PL/agy-usage.txt"
 out="$(agy_pools --tier T3 --usage "$PL/agy-usage.txt" 2>"$PL/err")"
-[ "$(printf '%s\n' "$out" | cut -f3 | tr '\n' ' ')" = "gemini-4-argon claude-opus-5-5 gemini-4-neon gemini-4-hydrogen gemini-4-carbon " ] \
+[ "$(printf '%s\n' "$out" | cut -f3 | tr '\n' ' ')" = "gemini-4-argon gpt-6.2-astra claude-opus-5-5 gemini-4-neon gemini-4-hydrogen gemini-4-carbon " ] \
   || fail "a spare agy Argon pool promotes only Argon: $out"
 contains "$PL/err" 'use it or lose it: agy 7d_argon 10% used' 'pick names the spare per-pool window'
 out="$(ship --tier T1 --deny claude --usage /dev/null 2>/dev/null)"

@@ -2230,7 +2230,7 @@ exec bash -s -- "$@"
         self.main_baseline()
         # Drop agy effort suffixes too so carry-forward copies prior effort codex rows into catalog.new.
         agy_bin = self.temp / "home/.local/bin/agy"
-        agy_bin.write_text('#!/usr/bin/env bash\nprintf \'agy\\n\' >> "$EXTERNAL_CALLS"\nprintf \'gemini-3.8-flash\\tGemini\\n\'\n')
+        agy_bin.write_text('#!/usr/bin/env bash\nprintf \'agy\\n\' >> "$EXTERNAL_CALLS"\nprintf \'gemini-4-hydrogen\\tGemini\\n\'\n')
         agy_bin.chmod(0o755)
         cache = self.temp / "home/.codex/models_cache.json"
         cache.write_text(json.dumps({
