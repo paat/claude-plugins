@@ -213,8 +213,8 @@ arm_blocker() { # from here on an unexpected failure leaves a blocker comment on
   trap 'block "the job failed at line $LINENO of refresh-model-versions.sh" "fix the job or the PR; the next run resumes the gates"' ERR
 }
 worktree_at() { # start-point: fresh worktree for $branch; removed on exit
-  git -C "$REPO" fetch -q origin main
-  [[ $1 == origin/main ]] || git -C "$REPO" fetch -q origin "$branch"
+  git -C "$REPO" fetch -q origin +refs/heads/main:refs/remotes/origin/main
+  [[ $1 == origin/main ]] || git -C "$REPO" fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch"
   git -C "$REPO" worktree remove --force "$wt" 2>/dev/null || true
   git -C "$REPO" worktree add -q -B "$branch" "$wt" "$1"
   trap 'git -C "$REPO" worktree remove --force "$wt" || true; git -C "$REPO" branch -q -D "$branch" || true' EXIT
@@ -278,7 +278,7 @@ codex_wt_candidates() { # wt_mmo: extract candidate Codex model IDs purely as da
   fi
 }
 review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error or no final verdict line
-  local intent last cat_file codex_default codex_ids_now pair codex_live codex_effort wt_mmo need_fallback mmo_cands wt_cands exact
+  local intent last cat_file codex_default codex_ids_now pair codex_live codex_effort wt_mmo need_fallback mmo_cands wt_cands exact found
   local -a rev_cmd=("$reviewer")
   cat_file="$STATE/catalog.new"
   [[ -s $cat_file ]] || cat_file="$facts"
@@ -302,20 +302,27 @@ review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error o
     if [[ $need_fallback == 1 ]]; then
       wt_mmo="$wt/plugins/multi-model-orchestrator/scripts"
       wt_cands="$(codex_wt_candidates "$wt_mmo")"
+      found=0
       for exact in 1 0; do
         if pair="$(codex_live_from_list "$codex_ids_now" "$cat_file" "$exact" <<<"$mmo_cands")"; then
           IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
           log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort)"
           rev_cmd=("$reviewer" --model "$codex_live" --effort "$codex_effort")
+          found=1
           break
         elif pair="$(codex_live_from_list "$codex_ids_now" "$cat_file" "$exact" <<<"$wt_cands")"; then
           IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
           printf 'codex\t%s\tdirect-pin\n' "$codex_live" >"$STATE/review-catalog.tsv"
           log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort) via trusted runner"
           rev_cmd=(env "MMO_MODEL_CATALOG=$STATE/review-catalog.tsv" "$reviewer" --model "$codex_live" --effort "$codex_effort")
+          found=1
           break
         fi
       done
+      if [[ $found == 0 ]]; then
+        log "review gate: no live compatible Codex reviewer model found"
+        return 2
+      fi
     fi
   fi
   intent="$(gh pr view "$pr" --json title,body -q '.title + "\n\n" + .body')" || return 2
@@ -454,11 +461,12 @@ fleet_refresh() { # old new [target]: refresh each plugin changed in old..new to
   done < <(git -C "$REPO" diff --name-only "$1" "$2" -- 'plugins/*/.claude-plugin/plugin.json')
   if [[ $failed == 1 ]]; then log 'FAIL: fleet refresh; the merge stands'; return 1; fi
 }
-fetch_synced_main() { # fallback: fetch origin main into refs/remotes/origin/main regardless of fetch refspec and print target SHA
+fetch_synced_main() { # fetch origin main into refs/remotes/origin/main regardless of fetch refspec and print SHA
   local ref
   git -C "$REPO" fetch -q origin +refs/heads/main:refs/remotes/origin/main || return 1
-  ref="$(git -C "$REPO" rev-parse --verify -q FETCH_HEAD 2>/dev/null || true)"
-  [[ -n $ref ]] && printf '%s\n' "$ref" || printf '%s\n' "$1"
+  ref="$(git -C "$REPO" rev-parse --verify -q refs/remotes/origin/main 2>/dev/null)" || return 1
+  [[ -n $ref ]] || return 1
+  printf '%s\n' "$ref"
 }
 sync_repo_main() { # [target_ref]: fast-forward clean main checkout so host/container marketplaces see merged commits
   local target=${1:-} cur_branch status_out
@@ -473,8 +481,7 @@ sync_repo_main() { # [target_ref]: fast-forward clean main checkout so host/cont
   fi
   [[ -z $status_out ]] || return 0
   if [[ -z $target ]]; then
-    target="$(fetch_synced_main '')" || { log "FAIL: could not fast-forward $REPO main; the merge stands"; return 1; }
-    [[ -n $target ]] || target='FETCH_HEAD'
+    target="$(fetch_synced_main)" || { log "FAIL: could not fast-forward $REPO main; the merge stands"; return 1; }
   fi
   if ! git -C "$REPO" merge --ff-only -q "$target"; then
     log "FAIL: could not fast-forward $REPO main; the merge stands"
@@ -484,7 +491,7 @@ sync_repo_main() { # [target_ref]: fast-forward clean main checkout so host/cont
 gates_then_fleet() {
   local target
   run_gates
-  if ! target="$(fetch_synced_main "$head")"; then
+  if ! target="$(fetch_synced_main)"; then
     log "FAIL: could not fetch origin main; the merge stands"
     return 1
   fi
@@ -503,7 +510,7 @@ resume() { # exits with the gates' result; returns only when the PR is closed un
     log "refresh PR $pr is MERGED; refreshing the fleet for it"
     merge="$(gh pr view "$pr" --json mergeCommit -q .mergeCommit.oid)" || merge=''
     [[ -n $merge ]] || { log "FAIL: could not read mergeCommit for $pr"; exit 1; }
-    if ! target="$(fetch_synced_main "$merge")"; then
+    if ! target="$(fetch_synced_main)"; then
       log "FAIL: could not fetch origin main for $pr"
       exit 1
     fi

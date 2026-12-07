@@ -1143,12 +1143,15 @@ case "$*" in
   *"branch --show-current"*) cat "$F/sync-branch" 2>/dev/null || true ;;
   *"merge --ff-only"*) [[ ! -f $F/sync-fail ]] || exit 128 ;;
   *"rev-parse --show-toplevel"*) echo "$XDG_STATE_HOME/model-refresh/worktree" ;;
-  *"rev-parse --verify -q FETCH_HEAD"*)
+  *"rev-parse --verify -q refs/remotes/origin/main"*)
+    [[ ! -f $F/rev-parse-fail ]] || exit 1
     if [[ -f $F/origin-main-seq ]]; then
       head -n1 "$F/origin-main-seq"
       sed -i '1d' "$F/origin-main-seq"
+    elif [[ -f $F/origin-main ]]; then
+      cat "$F/origin-main"
     else
-      cat "$F/origin-main" 2>/dev/null || true
+      cat "$F/head"
     fi
     ;;
   *"rev-parse --verify"*) exit 0 ;;
@@ -1702,6 +1705,22 @@ exec bash -s -- "$@"
             subprocess.check_output(["git", "-C", str(local), "rev-parse", "HEAD"], text=True).strip(),
             sb_sha,
         )
+        # worktree_at on a single-branch clone must still fetch and check out an open PR branch.
+        subprocess.run(["git", "-C", str(work), "checkout", "-b", "chore/model-refresh-20261207"], check=True, env=git_env)
+        (work / "pr.txt").write_text("pr branch\n")
+        subprocess.run(["git", "-C", str(work), "add", "pr.txt"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(work), "commit", "-m", "pr-commit"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(work), "push", "-u", "origin", "chore/model-refresh-20261207"], check=True, env=git_env)
+        pr_sha = subprocess.check_output(["git", "-C", str(work), "rev-parse", "HEAD"], text=True).strip()
+        wt_match = re.search(r"(?ms)^worktree_at\(\) \{.*?^\}", script)
+        self.assertIsNotNone(wt_match)
+        wt_dir = self.temp / "wt-test"
+        got_pr_sha = subprocess.check_output(
+            ["bash", "-c", f"set -Eeuo pipefail; REPO={local!s}; branch=chore/model-refresh-20261207; wt={wt_dir!s}; {wt_match.group(0)}; worktree_at origin/chore/model-refresh-20261207; git -C \"$wt\" rev-parse HEAD"],
+            text=True,
+        ).strip()
+        self.assertEqual(got_pr_sha, pr_sha)
+        subprocess.run(["git", "-C", str(work), "checkout", "main"], check=True, env=git_env)
         subprocess.run(["git", "-C", str(local), "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], check=True, env=git_env)
 
         # Clean diverged main fails loudly instead of swallowing the rejected fast-forward.
@@ -1983,8 +2002,39 @@ exec bash -s -- "$@"
         self.assertIn("merge --ff-only -q main2", log)
         self.assertIn("show main2:.claude-plugin/marketplace.json", log)
         self.assertIn("fetch -q origin +refs/heads/main:refs/remotes/origin/main", log)
-        self.assertEqual(log.count("rev-parse --verify -q FETCH_HEAD"), 1)
+        self.assertEqual(log.count("rev-parse --verify -q refs/remotes/origin/main"), 1)
         self.assertRegex(result.stdout, r"fleet demo 0\.3\.0: box-a +PASS claude=0\.3\.0")
+
+    def test_fetch_synced_main_lookup_failure_retains_pr_state(self):
+        self.main_baseline()
+        self.add_codex_model()
+        self.prepare_gates()
+        (self.fake / "changed").write_text("plugins/demo/.claude-plugin/plugin.json\n")
+        (self.fake / "sync-branch").write_text("main\n")
+        (self.fake / "rev-parse-fail").write_text("")
+        self.setup_fleet_container("box-a", claude_version="0.2.0")
+        result, calls = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("FAIL: could not fetch origin main", result.stdout)
+        self.assertTrue((self.state / "open-pr.tsv").exists())
+        self.assertNotIn("merge --ff-only", self.fake_text("log"))
+        self.assertNotIn("docker", calls)
+
+    def test_retired_codex_exhausted_candidates_blocks_without_invoking_retired_model(self):
+        self.main_baseline()
+        cache = self.temp / "home/.codex/models_cache.json"
+        cache.write_text(json.dumps({
+            "models": [{"slug": "gpt-99-unlisted", "supported_reasoning_levels": [{"effort": "high"}]}]
+        }))
+        self.prepare_gates()
+        codex_stub = self.temp / "home/.local/bin/codex"
+        codex_stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "$HOME/fake/codex-args"\nexit 1\n')
+        codex_stub.chmod(0o755)
+        env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
+        result, _ = self.main_script(env=env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no live compatible Codex reviewer model found", result.stdout)
+        self.assertEqual(self.fake_text("codex-args"), "")
 
     def test_resume_merged_pr_skips_deleted_plugin_and_refreshes_survivor(self):
         self.main_baseline()
