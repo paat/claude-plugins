@@ -455,8 +455,8 @@ synced_main_ref() {
   ref="$(git -C "$REPO" rev-parse --verify -q origin/main 2>/dev/null || true)"
   [[ -n $ref ]] && printf '%s\n' "$ref" || printf '%s\n' "$1"
 }
-sync_repo_main() { # fast-forward clean main checkout so host/container marketplaces see merged commits
-  local cur_branch status_out
+sync_repo_main() { # [target_ref]: fast-forward clean main checkout so host/container marketplaces see merged commits
+  local target=${1:-} cur_branch status_out
   if ! cur_branch="$(git -C "$REPO" branch --show-current 2>/dev/null)"; then
     log "FAIL: could not inspect $REPO branch; the merge stands"
     return 1
@@ -467,20 +467,29 @@ sync_repo_main() { # fast-forward clean main checkout so host/container marketpl
     return 1
   fi
   [[ -z $status_out ]] || return 0
-  if ! git -C "$REPO" fetch -q origin main || ! git -C "$REPO" merge --ff-only -q origin/main; then
+  if [[ -z $target ]]; then
+    git -C "$REPO" fetch -q origin main || { log "FAIL: could not fast-forward $REPO main; the merge stands"; return 1; }
+    target='origin/main'
+  fi
+  if ! git -C "$REPO" merge --ff-only -q "$target"; then
     log "FAIL: could not fast-forward $REPO main; the merge stands"
     return 1
   fi
 }
 gates_then_fleet() {
+  local target
   run_gates
-  sync_repo_main || return 1
+  if ! git -C "$REPO" fetch -q origin main; then
+    log "FAIL: could not fetch origin main; the merge stands"
+    return 1
+  fi
+  target="$(synced_main_ref "$head")"
+  sync_repo_main "$target" || return 1
   rm -f "$pr_state"
-  git -C "$REPO" fetch -q origin main || true
-  fleet_refresh "$base" "$head" "$(synced_main_ref "$head")"
+  fleet_refresh "$base" "$head" "$target"
 }
 resume() { # exits with the gates' result; returns only when the PR is closed unmerged
-  local state merge
+  local state merge target
   IFS=$'\t' read -r pr branch cycles blocked_head <"$pr_state"
   cycles="${cycles:-0}"
   state="$(gh pr view "$pr" --json state,headRefOid,baseRefName -q '.state + "\t" + .headRefOid + "\t" + .baseRefName')" ||
@@ -488,12 +497,16 @@ resume() { # exits with the gates' result; returns only when the PR is closed un
   IFS=$'\t' read -r state head base_ref <<<"$state"
   if [[ $state == MERGED ]]; then # merged after the last run recorded it: sync main and refresh the fleet for it
     log "refresh PR $pr is MERGED; refreshing the fleet for it"
-    sync_repo_main || exit 1
-    git -C "$REPO" fetch -q origin main || { log "FAIL: could not fetch origin main for $pr"; exit 1; }
+    if ! git -C "$REPO" fetch -q origin main; then
+      log "FAIL: could not fetch origin main for $pr"
+      exit 1
+    fi
     merge="$(gh pr view "$pr" --json mergeCommit -q .mergeCommit.oid)" || merge=''
     [[ -n $merge ]] || { log "FAIL: could not read mergeCommit for $pr"; exit 1; }
+    target="$(synced_main_ref "$merge")"
+    sync_repo_main "$target" || exit 1
     rm -f "$pr_state"
-    fleet_refresh "$merge^1" "$merge" "$(synced_main_ref "$merge")"
+    fleet_refresh "$merge^1" "$merge" "$target"
     exit 0
   fi
   if [[ $state != OPEN ]]; then

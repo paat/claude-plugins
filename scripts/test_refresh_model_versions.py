@@ -1137,15 +1137,29 @@ F="$HOME/fake"
 printf 'git %s\n' "$*" >> "$F/log"
 printf 'git\n' >> "$EXTERNAL_CALLS"
 case "$*" in
+  *"fetch -q origin main"*) [[ ! -f $F/fetch-fail ]] || exit 128 ;;
   *"worktree add"*) [[ ! -f $F/worktree-fail ]] || exit 128; mkdir -p "$XDG_STATE_HOME/model-refresh/worktree" ;;
   *"remote get-url origin"*) echo git@github.com:acme/plugins.git ;;
   *"branch --show-current"*) cat "$F/sync-branch" 2>/dev/null || true ;;
   *"merge --ff-only"*) [[ ! -f $F/sync-fail ]] || exit 128 ;;
   *"rev-parse --show-toplevel"*) echo "$XDG_STATE_HOME/model-refresh/worktree" ;;
-  *"rev-parse --verify -q origin/main"*) cat "$F/origin-main" 2>/dev/null || true ;;
+  *"rev-parse --verify -q origin/main"*)
+    if [[ -f $F/origin-main-seq ]]; then
+      head -n1 "$F/origin-main-seq"
+      sed -i '1d' "$F/origin-main-seq"
+    else
+      cat "$F/origin-main" 2>/dev/null || true
+    fi
+    ;;
   *"rev-parse --verify"*) exit 0 ;;
   *"diff --no-ext-diff --binary"*) echo "+changed" ;;
-  *"status --porcelain"*) cat "$F/dirty" 2>/dev/null || true ;;
+  *"status --porcelain"*)
+    if [[ $* != *"/worktree"* ]] && [[ -f $F/repo-dirty ]]; then
+      cat "$F/repo-dirty"
+    else
+      cat "$F/dirty" 2>/dev/null || true
+    fi
+    ;;
   *" show merge1^1:"*) echo '{"version":"0.1.0"}' ;;
   *"rev-parse HEAD"*) cat "$F/head" ;;
   *merge-base*) echo base0 ;;
@@ -1909,6 +1923,50 @@ exec bash -s -- "$@"
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertRegex(result.stdout, r"fleet demo 0\.3\.0: box-a +PASS claude=0\.3\.0")
         self.assertFalse((self.state / "open-pr.tsv").exists())
+
+    def test_gates_fetch_failure_on_dirty_checkout_retains_pr_state(self):
+        self.main_baseline()
+        self.add_codex_model()
+        self.prepare_gates()
+        (self.fake / "changed").write_text("plugins/demo/.claude-plugin/plugin.json\n")
+        (self.fake / "sync-branch").write_text("main\n")
+        (self.fake / "repo-dirty").write_text("M README.md\n")
+        self.setup_fleet_container("box-a", claude_version="0.2.0")
+        # Cause the post-merge fetch in gates_then_fleet to fail after authoring/worktree_at ran.
+        claude_stub = self.temp / "home/.local/bin/claude"
+        claude_stub.write_text(claude_stub.read_text() + '\n: > "$HOME/fake/fetch-fail"\n')
+        claude_stub.chmod(0o755)
+        r1, calls1 = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(r1.returncode, 1, r1.stdout + r1.stderr)
+        self.assertIn("FAIL: could not fetch origin main", r1.stdout)
+        self.assertTrue((self.state / "open-pr.tsv").exists())
+        self.assertNotIn("docker", calls1)
+        # Clear fetch-fail and verify resume refreshes the fleet and clears open-pr.tsv.
+        (self.fake / "fetch-fail").unlink()
+        (self.fake / "pr-state").write_text("MERGED\n")
+        r2, calls2 = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertRegex(r2.stdout, r"fleet demo 0\.2\.0: box-a +PASS claude=0\.2\.0")
+        self.assertFalse((self.state / "open-pr.tsv").exists())
+        self.assertIn("docker", calls2)
+
+    def test_synced_main_and_fleet_refresh_share_single_fetched_sha(self):
+        self.main_baseline()
+        self.prepare_gates()
+        (self.fake / "pr-state").write_text("MERGED\n")
+        (self.fake / "changed").write_text("plugins/demo/.claude-plugin/plugin.json\n")
+        (self.fake / "sync-branch").write_text("main\n")
+        # Only one rev-parse should read main2; if a second occurred, it would see stale mainB.
+        (self.fake / "origin-main-seq").write_text("main2\nmainB\n")
+        self.setup_fleet_container("box-a", claude_version="0.3.0")
+        (self.state / "open-pr.tsv").write_text("https://example.invalid/pr/7\tchore/model-refresh-20261101\t0\t\n")
+        result, _ = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        log = self.fake_text("log")
+        self.assertIn("merge --ff-only -q main2", log)
+        self.assertIn("show main2:.claude-plugin/marketplace.json", log)
+        self.assertEqual(log.count("rev-parse --verify -q origin/main"), 1)
+        self.assertRegex(result.stdout, r"fleet demo 0\.3\.0: box-a +PASS claude=0\.3\.0")
 
     def test_retired_all_installed_codex_models_uses_trusted_runner_with_pr_model(self):
         self.main_baseline()
