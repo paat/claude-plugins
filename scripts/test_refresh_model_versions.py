@@ -2074,6 +2074,7 @@ exec bash -s -- "$@"
             "models": [{"slug": "gpt-99-unlisted", "supported_reasoning_levels": [{"effort": "high"}]}]
         }))
         self.prepare_gates()
+        (self.state / "review.err").write_text("previous run error\n")
         codex_stub = self.temp / "home/.local/bin/codex"
         codex_stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "$HOME/fake/codex-args"\nexit 1\n')
         codex_stub.chmod(0o755)
@@ -2081,6 +2082,9 @@ exec bash -s -- "$@"
         result, _ = self.main_script(env=env)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("no live compatible Codex reviewer model found", result.stdout)
+        self.assertIn("no live compatible Codex reviewer model found", self.fake_text("comments"))
+        self.assertNotIn("previous run error", self.fake_text("comments"))
+        self.assertNotIn("previous run error", result.stdout)
         self.assertEqual(self.fake_text("codex-args"), "")
 
     def test_resume_merged_pr_skips_deleted_plugin_and_refreshes_survivor(self):
@@ -2308,6 +2312,21 @@ exec bash -s -- "$@"
         self.assertEqual((self.state / "live-efforts.txt").read_text(), "")
         self.assertEqual((self.state / "catalog-changes.txt").read_text(), "")
         self.assertIn("effort codex gpt-6-astra high", (self.state / "catalog.txt").read_text())
+
+    def test_unwritable_stale_feeds_marker_does_not_block_catalog_detection(self):
+        self.main_baseline()
+        self.add_codex_model("gpt-99-new")
+        self.prepare_gates()
+        stale = self.state / "stale-feeds.txt"
+        stale.write_text("terminal\n")
+        stale.chmod(0o444)
+        self.addCleanup(lambda: stale.exists() and stale.chmod(0o644))
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("FAIL: could not clear stale-feeds marker", result.stdout)
+        self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
+        self.assertEqual(calls.count("claude"), 1)
+        self.assertIn("new_cli_model\tgpt-99-new", (self.state / "catalog-changes.txt").read_text())
 
     def test_resume_merged_pr_retains_state_on_diff_failure(self):
         self.main_baseline()

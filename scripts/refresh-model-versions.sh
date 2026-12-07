@@ -119,7 +119,9 @@ for name in 'opencode (opencode models)' "$efforts_h"; do
   fi
 done
 stale_feeds=''
-: >"$STATE/stale-feeds.txt"
+if ! : >"$STATE/stale-feeds.txt" 2>/dev/null; then
+  log 'FAIL: could not clear stale-feeds marker'
+fi
 if ! refresh_feeds "$STATE/catalog.new" "$pool"; then
   if [[ -s $STATE/stale-feeds.txt ]]; then
     stale_feeds="$(paste -sd ',' "$STATE/stale-feeds.txt" | sed 's/,/, /g')"
@@ -311,6 +313,7 @@ codex_wt_candidates() { # wt_mmo: extract candidate Codex model IDs purely as da
 review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error or no final verdict line
   local intent last cat_file codex_default codex_ids_now pair codex_live codex_effort wt_mmo need_fallback mmo_cands wt_cands found
   local -a rev_cmd=("$reviewer")
+  : >"$STATE/review.err"
   cat_file="$STATE/catalog.new"
   [[ -s $cat_file ]] || cat_file="$facts"
   if [[ $reviewer == "$mmo/run-codex.sh" ]]; then
@@ -348,11 +351,15 @@ review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error o
       fi
       if [[ $found == 0 ]]; then
         log "review gate: no live compatible Codex reviewer model found"
+        printf '%s\n' "no live compatible Codex reviewer model found" >"$STATE/review.err"
         return 2
       fi
     fi
   fi
-  intent="$(gh pr view "$pr" --json title,body -q '.title + "\n\n" + .body')" || return 2
+  intent="$(gh pr view "$pr" --json title,body -q '.title + "\n\n" + .body' 2>"$STATE/review.err")" || {
+    [[ -s $STATE/review.err ]] || printf '%s\n' "gh pr view failed for $pr" >"$STATE/review.err"
+    return 2
+  }
   intent="${intent:0:12000}"
   {
     cat <<REVIEW
@@ -436,7 +443,7 @@ run_gates() { # merge $pr after CI passed on its head and the review said APPROV
       [[ $remote == "$head" ]] || block "the PR head $remote is not the reviewed head $head" "the next run resumes from the PR head"
       [[ $(git -C "$wt" rev-parse HEAD) == "$head" ]] || block "the worktree HEAD moved off $head before the review" "the next run resumes from the PR head"
       rv=0; review_gate || rv=$?
-      [[ $rv != 2 ]] || block "the independent review did not end with an APPROVE or NEEDS_WORK line ($(head -c 300 "$STATE/review.err"))" "check the review runner; the next run resumes the gates"
+      [[ $rv != 2 ]] || block "the independent review did not end with an APPROVE or NEEDS_WORK line ($(head -c 300 "$STATE/review.err" 2>/dev/null || true))" "check the review runner; the next run resumes the gates"
       if [[ $rv == 0 ]]; then
         gh pr merge "$pr" --merge --match-head-commit "$head" >/dev/null ||
           block "gh pr merge failed for $head" "check conflicts; the next run resumes the gates"
