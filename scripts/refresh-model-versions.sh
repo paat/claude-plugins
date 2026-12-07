@@ -125,22 +125,31 @@ done < <(comm -23 <(sort -u "$facts") <(sort -u "$STATE/catalog.new") | grep '^e
 # Detect when a CLI removes a pinned runner default or routed model (covers CLIs without effort rows).
 panel="$REPO/plugins/tribunal-review/scripts/review-panel.tsv"
 cli_section_ids() { section_block "$1" "$2" | tail -n +2 | sort -u; }
+cli_default_id() { sed -nE 's/^model="\$\{MMO_[A-Z]+_MODEL:-([^}]+)\}"$/\1/p' "$mmo/run-$1.sh" 2>/dev/null || true; }
 cli_routed_ids() {
   local p=$1 panel_p=$1
-  sed -nE 's/^model="\$\{MMO_[A-Z]+_MODEL:-([^}]+)\}"$/\1/p' "$mmo/run-$p.sh" 2>/dev/null || true
+  cli_default_id "$p"
   awk -F '\t' -v p="$p" '!/^#/ && NF >= 3 && $2 == p { print $3 }' "$pool"
   [[ $p == agy ]] && panel_p=gemini
   awk -F '\t' -v p="$panel_p" '!/^#/ && NF >= 3 && $2 == p { print $3 }' "$panel" | sed -E "s/-($levels)\$//"
 }
 while IFS='|' read -r provider header; do
-  grep -qxF "## $header" "$facts" || continue
-  routed_cli="$(cli_routed_ids "$provider" | sort -u)"
-  while IFS= read -r id; do
-    [[ -n $id ]] || continue
-    if grep -qxF -- "$id" <<<"$routed_cli"; then
-      printf 'removed_cli_model\t%s\t%s\n' "$provider" "$id" >>"$STATE/catalog-changes.txt"
-    fi
-  done < <(comm -23 <(cli_section_ids "$header" "$facts") <(cli_section_ids "$header" "$STATE/catalog.new"))
+  new_ids="$(cli_section_ids "$header" "$STATE/catalog.new")"
+  default_id="$(cli_default_id "$provider")"
+  removed_from_baseline=''
+  if grep -qxF "## $header" "$facts"; then
+    routed_cli="$(cli_routed_ids "$provider" | sort -u)"
+    while IFS= read -r id; do
+      [[ -n $id ]] || continue
+      if grep -qxF -- "$id" <<<"$routed_cli"; then
+        printf 'removed_cli_model\t%s\t%s\n' "$provider" "$id" >>"$STATE/catalog-changes.txt"
+        removed_from_baseline+="$id"$'\n'
+      fi
+    done < <(comm -23 <(cli_section_ids "$header" "$facts") <(printf '%s\n' "$new_ids"))
+  fi
+  if [[ -n $default_id ]] && ! grep -qxF -- "$default_id" <<<"$new_ids" && ! grep -qxF -- "$default_id" <<<"$removed_from_baseline"; then
+    printf 'removed_cli_model\t%s\t%s\n' "$provider" "$default_id" >>"$STATE/catalog-changes.txt"
+  fi
 done <<'CLIS'
 codex|codex (~/.codex/models_cache.json)
 grok|grok (grok models)
@@ -228,8 +237,40 @@ ci_gate() { # 0 every CI run of this PR branch at $head passed, 1 a run failed (
     return 1
   done
 }
+codex_live_for_dir() { # scripts_dir catalog_ids: first supported codex model present in catalog_ids
+  local dir=$1 catalog_ids=$2 candidate
+  [[ -r $dir/lib-catalog.sh ]] || return 1
+  while IFS= read -r candidate; do
+    [[ -n $candidate ]] || continue
+    if grep -qxF -- "$candidate" <<<"$catalog_ids"; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done < <(
+    sed -nE 's/^model="\$\{MMO_[A-Z]+_MODEL:-([^}]+)\}"$/\1/p' "$dir/run-codex.sh" 2>/dev/null || true
+    bash -c '. "$1/lib-catalog.sh" && mmo_catalog_models codex' _ "$dir" 2>/dev/null || true
+  )
+  return 1
+}
 review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error or no final verdict line
-  local intent last
+  local intent last cat_file codex_default codex_ids_now codex_live wt_mmo
+  local -a rev_cmd=("$reviewer")
+  if [[ $reviewer == "$mmo/run-codex.sh" ]]; then
+    cat_file="$STATE/catalog.new"
+    [[ -s $cat_file ]] || cat_file="$facts"
+    codex_default="$(cli_default_id codex)"
+    codex_ids_now="$(cli_section_ids "codex (~/.codex/models_cache.json)" "$cat_file")"
+    if [[ -n $codex_default ]] && ! grep -qxF -- "$codex_default" <<<"$codex_ids_now"; then
+      wt_mmo="$wt/plugins/multi-model-orchestrator/scripts"
+      if codex_live="$(codex_live_for_dir "$mmo" "$codex_ids_now")"; then
+        log "review gate: retired Codex default $codex_default; using live model $codex_live"
+        rev_cmd=("$reviewer" --model "$codex_live")
+      elif codex_live="$(codex_live_for_dir "$wt_mmo" "$codex_ids_now")"; then
+        log "review gate: retired Codex default $codex_default; using live model $codex_live from PR worktree"
+        rev_cmd=("$wt_mmo/run-codex.sh" --model "$codex_live")
+      fi
+    fi
+  fi
   intent="$(gh pr view "$pr" --json title,body -q '.title + "\n\n" + .body')" || return 2
   intent="${intent:0:12000}"
   {
@@ -255,7 +296,7 @@ tests, a script that would fail, Claude and Codex surfaces left inconsistent, a 
 version bump. Skip style and wording. Give file, line and reason for each. End with APPROVE
 or NEEDS_WORK alone on the last line.
 REVIEW
-  } | "$reviewer" --mode review --repo "$wt" --base "$base" >"$STATE/review.txt" 2>"$STATE/review.err" || return 2
+  } | "${rev_cmd[@]}" --mode review --repo "$wt" --base "$base" >"$STATE/review.txt" 2>"$STATE/review.err" || return 2
   # Only the final word counts: a verdict quoted earlier in the text is not a verdict.
   last="$(awk 'NF { l = $0 } END { print l }' "$STATE/review.txt" | tr -d '\r' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
   case "$last" in
@@ -386,9 +427,10 @@ resume() { # exits with the gates' result; returns only when the PR is closed un
   if [[ $state == MERGED ]]; then # merged after the last run recorded it: sync main and refresh the fleet for it
     log "refresh PR $pr is MERGED; refreshing the fleet for it"
     sync_repo_main || exit 1
+    git -C "$REPO" fetch -q origin main || { log "FAIL: could not fetch origin main for $pr"; exit 1; }
+    merge="$(gh pr view "$pr" --json mergeCommit -q .mergeCommit.oid)" || merge=''
+    [[ -n $merge ]] || { log "FAIL: could not read mergeCommit for $pr"; exit 1; }
     rm -f "$pr_state"
-    git -C "$REPO" fetch -q origin main
-    merge="$(gh pr view "$pr" --json mergeCommit -q .mergeCommit.oid)"
     fleet_refresh "$merge^1" "$merge"
     exit 0
   fi

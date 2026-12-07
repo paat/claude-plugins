@@ -735,7 +735,7 @@ eval_get() {
         binaries.mkdir(parents=True)
         (home / ".codex").mkdir()
         (home / ".codex/models_cache.json").write_text(json.dumps({
-            "models": [{"slug": "gpt-6-astra"}, {"slug": "gpt-6.1-sol"}]
+            "models": [{"slug": "gpt-6-astra"}, {"slug": "gpt-6.1-sol"}, {"slug": "gpt-6.2-astra"}]
         }))
         self.stub = r'''#!/usr/bin/env bash
 set -euo pipefail
@@ -777,7 +777,7 @@ esac
             path.write_text(self.stub)
             path.chmod(0o755)
         (self.state / "catalog.txt").write_text(
-            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\n"
+            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
             "## grok (grok models)\ngrok-4.7\n"
             "## agy (agy models)\ngemini-3.8-flash\n"
             "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n"
@@ -1016,7 +1016,7 @@ esac
     def test_main_carried_opencode_block_stops_at_next_header(self):
         self.prepare_main()
         (self.state / "catalog.txt").write_text(
-            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\n"
+            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
             "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n"
             "## grok (grok models)\ngrok-4.7\n"
             "## agy (agy models)\ngemini-3.8-flash\n"
@@ -1036,7 +1036,7 @@ esac
     def test_main_first_opencode_sight_seeds_state_without_trigger(self):
         self.prepare_main()
         (self.state / "catalog.txt").write_text(
-            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\n"
+            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
             "## grok (grok models)\ngrok-4.7\n"
             "## agy (agy models)\ngemini-3.8-flash\n"
         )
@@ -1047,7 +1047,7 @@ esac
         self.assertEqual((self.state / "catalog-changes.txt").read_text(), "")
         self.assertEqual(calls.count("opencode"), 1)
         self.assertEqual((self.state / "catalog.txt").read_text(),
-                         "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\n"
+                         "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
                          "## grok (grok models)\ngrok-4.7\n"
                          "## agy (agy models)\ngemini-3.8-flash\n"
                          "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n")
@@ -1105,7 +1105,7 @@ case "$1 $2" in
     if [[ $* == *state,headRefOid,baseRefName* ]]; then
       printf '%s\t%s\t%s\n' "$state" "$remote" "$(cat "$F/pr-base" 2>/dev/null || echo main)"
     elif [[ $* == *headRefOid* ]]; then printf '%s\n' "$remote"
-    elif [[ $* == *mergeCommit* ]]; then echo merge1
+    elif [[ $* == *mergeCommit* ]]; then [[ ! -f $F/merge-lookup-fail ]] || exit 1; echo merge1
     elif [[ $* == *"--json state"* ]]; then printf '%s\n' "$state"
     else printf 'chore: model refresh\n\nPins follow the codex catalog.\n'; fi
     ;;
@@ -1126,6 +1126,9 @@ case "$*" in
   *"remote get-url origin"*) echo git@github.com:acme/plugins.git ;;
   *"branch --show-current"*) cat "$F/sync-branch" 2>/dev/null || true ;;
   *"merge --ff-only"*) [[ ! -f $F/sync-fail ]] || exit 128 ;;
+  *"rev-parse --show-toplevel"*) echo "$XDG_STATE_HOME/model-refresh/worktree" ;;
+  *"rev-parse --verify"*) exit 0 ;;
+  *"diff --no-ext-diff --binary"*) echo "+changed" ;;
   *"status --porcelain"*) cat "$F/dirty" 2>/dev/null || true ;;
   *" show merge1^1:"*) echo '{"version":"0.1.0"}' ;;
   *"rev-parse HEAD"*) cat "$F/head" ;;
@@ -1549,13 +1552,14 @@ exec bash -s -- "$@"
         cache = self.temp / "home/.codex/models_cache.json"
         cache.write_text(json.dumps({"models": [
             {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": level} for level in levels]},
-            {"slug": "gpt-6.1-sol"}]}))
+            {"slug": "gpt-6.1-sol"},
+            {"slug": "gpt-6.2-astra"}]}))
 
     def test_effort_drift_triggers_distinct_kinds_never_new_model(self):
         self.prepare_main()
         # Stored agy ids carry the effort suffix from before effort tracking.
         (self.state / "catalog.txt").write_text(
-            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\n"
+            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
             "## grok (grok models)\ngrok-4.7\n"
             "## agy (agy models)\nclaude-opus-5-5-high\nclaude-opus-5-5-low\ngemini-3.8-flash\n"
             "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n")
@@ -1699,9 +1703,16 @@ exec bash -s -- "$@"
         (self.fake / "author-no-changes").write_text("")
         seed_res, _ = self.main_script(env=self.gate_env)
         self.assertEqual(seed_res.returncode, 0, seed_res.stdout + seed_res.stderr)
+        # Removing an unpinned/unrouted prior model (grok-4.5) triggers nothing.
+        grok_bin.write_text("#!/usr/bin/env bash\nprintf 'grok\\n' >> \"$EXTERNAL_CALLS\"\nprintf '  - grok-4.7\\n  - grok-4.6\\n'\n")
+        grok_bin.chmod(0o755)
+        noop_res, noop_calls = self.main_script(env=self.gate_env)
+        self.assertEqual(noop_res.returncode, 0, noop_res.stdout + noop_res.stderr)
+        self.assertIn("no material model change; zero model calls", noop_res.stdout)
+        self.assertNotIn("claude", noop_calls)
         (self.fake / "author-no-changes").unlink()
         # Removal-only run: drop grok-4.7 (pinned default) while remaining models and evals stay unchanged.
-        grok_bin.write_text("#!/usr/bin/env bash\nprintf 'grok\\n' >> \"$EXTERNAL_CALLS\"\nprintf '  - grok-4.6\\n  - grok-4.5\\n'\n")
+        grok_bin.write_text("#!/usr/bin/env bash\nprintf 'grok\\n' >> \"$EXTERNAL_CALLS\"\nprintf '  - grok-4.6\\n'\n")
         grok_bin.chmod(0o755)
         result, calls = self.main_script(env=self.gate_env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1711,13 +1722,69 @@ exec bash -s -- "$@"
         trigger_rows = prompt.split("<trigger_rows>", 1)[1].split("</trigger_rows>", 1)[0]
         self.assertIn("removed_cli_model\tgrok\tgrok-4.7\n", trigger_rows)
         self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
-        # Removing an unpinned/unrouted prior model (grok-4.5) triggers nothing.
+
+    def test_already_omitted_pinned_default_still_triggers(self):
+        self.main_baseline()
+        # Stored baseline already lacks grok-4.7 (e.g. saved by an earlier script run).
+        (self.state / "catalog.txt").write_text(
+            (self.state / "catalog.txt").read_text().replace("grok-4.7\n", "grok-4.6\n")
+        )
+        grok_bin = self.temp / "home/.local/bin/grok"
         grok_bin.write_text("#!/usr/bin/env bash\nprintf 'grok\\n' >> \"$EXTERNAL_CALLS\"\nprintf '  - grok-4.6\\n'\n")
         grok_bin.chmod(0o755)
-        result2, calls2 = self.main_script(env=self.gate_env)
-        self.assertEqual(result2.returncode, 0, result2.stdout + result2.stderr)
-        self.assertIn("no material model change; zero model calls", result2.stdout)
-        self.assertNotIn("claude", calls2)
+        self.prepare_gates(verdicts=("APPROVE",))
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.state / "catalog-changes.txt").read_text(), "removed_cli_model\tgrok\tgrok-4.7\n")
+        self.assertEqual(calls.count("claude"), 1)
+        self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
+
+    def test_retired_codex_default_selects_live_reviewer_model(self):
+        self.main_baseline()
+        cache = self.temp / "home/.codex/models_cache.json"
+        cache.write_text(json.dumps({
+            "models": [{"slug": "gpt-6.2-sol"}, {"slug": "gpt-6-astra"}, {"slug": "gpt-6.1-sol"}]
+        }))
+        self.prepare_gates()
+        codex_stub = self.temp / "home/.local/bin/codex"
+        codex_stub.write_text(
+            '#!/usr/bin/env bash\n'
+            'printf "%s\\n" "$*" > "$HOME/fake/codex-args"\n'
+            'out=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi\n'
+            'done\n'
+            'printf "Looks good.\\nAPPROVE\\n" > "$out"\n'
+        )
+        codex_stub.chmod(0o755)
+        env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
+        result, calls = self.main_script(env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("review gate: retired Codex default gpt-6.2-astra; using live model gpt-6-astra", result.stdout)
+        self.assertIn("-m gpt-6-astra", self.fake_text("codex-args"))
+        self.assertNotIn("gpt-6.2-astra", self.fake_text("codex-args"))
+        self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
+        self.assertEqual(calls.count("claude"), 1)
+
+    def test_resume_merged_pr_retains_state_on_merge_lookup_failure(self):
+        self.main_baseline()
+        self.prepare_gates()
+        (self.fake / "pr-state").write_text("MERGED\n")
+        (self.fake / "merge-lookup-fail").write_text("")
+        (self.fake / "changed").write_text("plugins/demo/.claude-plugin/plugin.json\n")
+        self.setup_fleet_container("box-a", claude_version="0.2.0")
+        (self.state / "open-pr.tsv").write_text("https://example.invalid/pr/7\tchore/model-refresh-20261101\t0\t\n")
+        r1, calls1 = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(r1.returncode, 1, r1.stdout + r1.stderr)
+        self.assertIn("FAIL: could not read mergeCommit", r1.stdout)
+        self.assertTrue((self.state / "open-pr.tsv").exists())
+        self.assertNotIn("docker", calls1)
+        (self.fake / "merge-lookup-fail").unlink()
+        r2, calls2 = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertRegex(r2.stdout, r"fleet demo 0\.2\.0: box-a +PASS")
+        self.assertFalse((self.state / "open-pr.tsv").exists())
+        self.assertIn("docker", calls2)
 
 
 class FleetTests(unittest.TestCase):
