@@ -67,7 +67,7 @@ def common:
     | required(type == "array" and length > 1 and .[0] == $columns; "Bug Hunt header")
     | .[1:] | map(required(length == ($columns|length); "Bug Hunt field count") | . as $f
         | [$columns, $f] | transpose | map({key: .[0], value: .[1]}) | from_entries
-        | required((.row_status == "live" or .row_status == "superseded")
+        | required((.row_status == "live" or .row_status == "superseded" or .row_status == "harness_comparison")
             and (.model|text) and (.harness|text) and (.effort|text)
             and (.date|test("^\\d{4}-\\d{2}-\\d{2}$"))
             and (.date as $d | (try ($d | strptime("%Y-%m-%d") | mktime | strftime("%Y-%m-%d")) catch "") == $d)

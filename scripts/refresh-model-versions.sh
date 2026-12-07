@@ -91,7 +91,13 @@ for name in 'opencode (opencode models)' "$efforts_h"; do
   fi
 done
 stale_feeds=''
-refresh_feeds "$STATE/catalog.new" "$pool" || stale_feeds='openrouter, arena-webdev, arena-agent, terminal, bug-hunt'
+if ! refresh_feeds "$STATE/catalog.new" "$pool"; then
+  if [[ -s $STATE/stale-feeds.txt ]]; then
+    stale_feeds="$(paste -sd ',' "$STATE/stale-feeds.txt" | sed 's/,/, /g')"
+  else
+    stale_feeds='openrouter, arena-webdev, arena-agent, terminal, bug-hunt'
+  fi
+fi
 # A CLI addition must belong to a vendor family represented in the pool.
 pool_family() {
   local stem="${1##*/}"
@@ -219,9 +225,11 @@ REVIEW
     fi
     cat <<'REVIEW'
 Report substantive defects only: a model ID or effort level the cited catalog does not list,
-a family or tier change, broken or weakened tests, a script that would fail, Claude and Codex
-surfaces left inconsistent, a missing version bump. Skip style and wording. Give file, line and
-reason for each. End with APPROVE or NEEDS_WORK alone on the last line.
+a family or tier change (except moving a retired default model to the lowest remaining live
+tier for that CLI when no same-tier replacement exists in the catalog), broken or weakened
+tests, a script that would fail, Claude and Codex surfaces left inconsistent, a missing
+version bump. Skip style and wording. Give file, line and reason for each. End with APPROVE
+or NEEDS_WORK alone on the last line.
 REVIEW
   } | "$reviewer" --mode review --repo "$wt" --base "$base" >"$STATE/review.txt" 2>"$STATE/review.err" || return 2
   # Only the final word counts: a verdict quoted earlier in the text is not a verdict.
@@ -331,7 +339,12 @@ fleet_refresh() { # old new: refresh each plugin whose version changed between t
   done < <(git -C "$REPO" diff --name-only "$1" "$2" -- 'plugins/*/.claude-plugin/plugin.json')
   if [[ $failed == 1 ]]; then log 'FAIL: fleet refresh; the merge stands'; return 1; fi
 }
-gates_then_fleet() { run_gates; fleet_refresh "$base" "$head"; }
+sync_repo_main() { # fast-forward clean main checkout so host/container marketplaces see merged commits
+  [[ $(git -C "$REPO" branch --show-current 2>/dev/null) == main ]] || return 0
+  [[ -z $(git -C "$REPO" status --porcelain 2>/dev/null) ]] || return 0
+  git -C "$REPO" fetch -q origin main && git -C "$REPO" merge --ff-only -q origin/main || true
+}
+gates_then_fleet() { run_gates; sync_repo_main; fleet_refresh "$base" "$head"; }
 resume() { # exits with the gates' result; returns only when the PR is closed unmerged
   local state merge
   IFS=$'\t' read -r pr branch cycles blocked_head <"$pr_state"
@@ -343,6 +356,7 @@ resume() { # exits with the gates' result; returns only when the PR is closed un
     rm -f "$pr_state"
     log "refresh PR $pr is MERGED; refreshing the fleet for it"
     git -C "$REPO" fetch -q origin main
+    sync_repo_main
     merge="$(gh pr view "$pr" --json mergeCommit -q .mergeCommit.oid)"
     fleet_refresh "$merge^1" "$merge"
     exit 0
@@ -435,6 +449,10 @@ or a clear margin.
    justifies the older version and list it in the PR body. In a list of
    accepted IDs, keep the old one while the catalog still lists it. Changing
    pool preference or retiring a pool fallback requires the evidence above.
+   Exception: when a CLI removes a pinned default model from its catalog and no
+   same-tier replacement exists for that CLI, you may move that runner's default
+   to the lowest remaining live tier for that CLI, documenting the retirement in
+   the PR body and docs.
 3. For a new_cli_effort or removed_cli_effort row, align each runner's accepted
    effort list (for example valid_effort in plugins/multi-model-orchestrator/scripts/run-*.sh)
    and the routing references with the effort section; never invent a level.

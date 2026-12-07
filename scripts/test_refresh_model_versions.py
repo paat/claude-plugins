@@ -259,6 +259,13 @@ eval_get() {
         self.assertEqual(opus[0][4], "61")
         self.assertEqual(opus[0][13], "2026-11-10")
 
+    def test_bug_hunt_harness_comparison_rows_ignored(self):
+        good = (FIXTURES / "bug-hunt.csv").read_text()
+        hc = good.replace(",superseded,", ",harness_comparison,", 1)
+        rows = self.bug_rows(hc)
+        self.assertEqual(rows, self.bug_rows(good))
+        self.parse("bug-hunt", good.replace(",superseded,", ",retired,", 1), success=False)
+
     def test_bug_hunt_quoted_comma_field_and_model_id_mapping(self):
         rows = {r[1]: r for r in self.bug_rows()}
         pro = rows["DeepSeek V4-Pro"]
@@ -597,6 +604,26 @@ eval_get() {
     def test_failed_feed_keeps_last_good(self):
         before = self.seed_good()
         self.assert_kept(before, self.shell(fail="terminal"))
+
+    def test_single_feed_failure_updates_healthy_feeds_and_preserves_failed(self):
+        self.seed_good()
+        self.catalog.write_text(CATALOG + "gpt-6.2-sol\n")
+        or_data = fixture("openrouter")
+        or_data["data"].append({
+            "id": "openai/gpt-6.2-sol",
+            "canonical_slug": "openai/gpt-6.2-sol-20261120",
+            "name": "OpenAI: GPT-6.2 Sol",
+            "created": 1791000000,
+        })
+        or_data["total_count"] = len(or_data["data"])
+        self.write_fixture("openrouter", or_data)
+        result = self.shell(fail="bug-hunt")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        tsv = (self.state / "evals.tsv").read_text()
+        self.assertIn("gpt-6.2-sol\topenai/gpt-6.2-sol", tsv)
+        self.assertIn("GPT-6.1 Sol\topenai\tfixed_of_105\t49.67", tsv)
+        self.assertIn("new_model\tgpt-6.2-sol\t", (self.state / "eval-pending.txt").read_text())
+        self.assertEqual((self.state / "stale-feeds.txt").read_text(), "bug-hunt\n")
 
     def test_missing_key_keeps_last_good(self):
         before = self.seed_good()
@@ -1022,7 +1049,8 @@ esac
         self.main_baseline()
         result, calls = self.main_script(fail="terminal")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("stale eval feeds: openrouter, arena-webdev, arena-agent, terminal", result.stdout)
+        self.assertIn("stale eval feeds: terminal; zero model calls", result.stdout)
+        self.assertNotIn("stale eval feeds: openrouter", result.stdout)
         self.assertNotIn("no material model change", result.stdout)
         self.assertEqual(set(calls), {"curl", "grok", "agy", "opencode"})
 
@@ -1031,7 +1059,7 @@ esac
         table_before = (self.state / "evals.tsv").read_bytes()
         result, calls = self.main_script("--feeds-only", fail="terminal")
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(calls, ["curl"] * 4)
+        self.assertEqual(calls, ["curl"] * 5)
         self.assertEqual((self.state / "evals.tsv").read_bytes(), table_before)
 
     # --- Gates, friction, effort drift and fleet: every external tool is a stub. ---
@@ -1548,6 +1576,60 @@ exec bash -s -- "$@"
         self.assertIn("effort codex gpt-6-astra low", (self.state / "catalog.txt").read_text())
         self.assertNotIn("claude", calls)
 
+    def test_retirement_exception_in_prompts_and_sync_repo_main(self):
+        result, _ = self.run_triggered()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("lowest remaining live tier for that CLI", " ".join(self.fake_text("author-prompt").split()))
+        self.assertIn("lowest remaining live tier for that CLI", " ".join(self.fake_text("review-prompt").split()))
+
+        script = (SCRIPTS / "refresh-model-versions.sh").read_text()
+        match = re.search(r"(?ms)^sync_repo_main\(\) \{.*?^\}", script)
+        self.assertIsNotNone(match)
+        fn_src = match.group(0)
+
+        remote = self.temp / "remote.git"
+        work = self.temp / "work"
+        local = self.temp / "local"
+        git_env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e",
+                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"}
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(remote)], check=True, env=git_env)
+        subprocess.run(["git", "clone", str(remote), str(work)], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(work), "checkout", "-b", "main"], check=True, env=git_env)
+        (work / "f").write_text("1\n")
+        subprocess.run(["git", "-C", str(work), "add", "f"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(work), "commit", "-m", "one"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(work), "push", "-u", "origin", "main"], check=True, env=git_env)
+        subprocess.run(["git", "clone", "-b", "main", str(remote), str(local)], check=True, env=git_env)
+
+        (work / "f").write_text("2\n")
+        subprocess.run(["git", "-C", str(work), "commit", "-am", "two"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(work), "push", "origin", "main"], check=True, env=git_env)
+        target_sha = subprocess.check_output(["git", "-C", str(work), "rev-parse", "HEAD"], text=True).strip()
+
+        # Dirty checkout is skipped without error.
+        (local / "dirty").write_text("x\n")
+        subprocess.run(["bash", "-c", f"set -Eeuo pipefail; REPO={local!s}; {fn_src}; sync_repo_main"], check=True)
+        self.assertNotEqual(
+            subprocess.check_output(["git", "-C", str(local), "rev-parse", "HEAD"], text=True).strip(),
+            target_sha,
+        )
+        (local / "dirty").unlink()
+
+        # Clean main checkout fast-forwards.
+        subprocess.run(["bash", "-c", f"set -Eeuo pipefail; REPO={local!s}; {fn_src}; sync_repo_main"], check=True)
+        self.assertEqual(
+            subprocess.check_output(["git", "-C", str(local), "rev-parse", "HEAD"], text=True).strip(),
+            target_sha,
+        )
+
+        # Non-main branch is skipped without error.
+        subprocess.run(["git", "-C", str(local), "checkout", "-b", "other", "HEAD^"], check=True, env=git_env)
+        subprocess.run(["bash", "-c", f"set -Eeuo pipefail; REPO={local!s}; {fn_src}; sync_repo_main"], check=True)
+        self.assertNotEqual(
+            subprocess.check_output(["git", "-C", str(local), "rev-parse", "HEAD"], text=True).strip(),
+            target_sha,
+        )
+
 
 class FleetTests(unittest.TestCase):
     """refresh-fleet-plugins.sh against a docker stub that runs the container scripts locally."""
@@ -1595,10 +1677,14 @@ class FleetTests(unittest.TestCase):
         return log
 
     def run_fleet(self, *containers, selector="demo@mk", version="0.2.0"):
+        clean_path = os.pathsep.join(
+            p for p in os.environ["PATH"].split(os.pathsep)
+            if p and not (Path(p) / "codex").exists() and not (Path(p) / "claude").exists()
+        )
         return subprocess.run(
             ["bash", str(SCRIPTS / "refresh-fleet-plugins.sh"), selector, version, *containers],
             capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
-            env={**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "FLEET_HOME": str(self.temp),
+            env={**os.environ, "PATH": f"{self.bin}:{clean_path}", "FLEET_HOME": str(self.temp),
                  "REFRESH_CODEX_HELPER": str(self.temp / "helper.sh")})
 
     def test_installed_sides_are_refreshed(self):
