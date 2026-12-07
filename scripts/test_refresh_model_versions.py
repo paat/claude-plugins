@@ -1142,6 +1142,7 @@ case "$*" in
   *"branch --show-current"*) cat "$F/sync-branch" 2>/dev/null || true ;;
   *"merge --ff-only"*) [[ ! -f $F/sync-fail ]] || exit 128 ;;
   *"rev-parse --show-toplevel"*) echo "$XDG_STATE_HOME/model-refresh/worktree" ;;
+  *"rev-parse --verify -q origin/main"*) cat "$F/origin-main" 2>/dev/null || true ;;
   *"rev-parse --verify"*) exit 0 ;;
   *"diff --no-ext-diff --binary"*) echo "+changed" ;;
   *"status --porcelain"*) cat "$F/dirty" 2>/dev/null || true ;;
@@ -1151,6 +1152,7 @@ case "$*" in
   *"diff --name-only"*) cat "$F/changed" 2>/dev/null || true ;;
   *" show base0:"*) echo '{"version":"0.1.0"}' ;;
   *"marketplace.json"*) echo '{"name":"demo-market"}' ;;
+  *" show main2:"*) echo '{"version":"0.3.0"}' ;;
   *" show "*) echo '{"version":"0.2.0"}' ;;
 esac
 exit 0
@@ -1880,6 +1882,33 @@ exec bash -s -- "$@"
         self.assertIn("-m gpt-6.1-sol", self.fake_text("codex-args"))
         self.assertIn('model_reasoning_effort="medium"', self.fake_text("codex-args"))
         self.assertNotIn("lacks medium", r3.stdout)
+
+        # Case 4: MMO_CODEX_MODEL set to newly listed model outside runner allowlist falls back to usable gpt-6-astra (high).
+        (self.fake / "pr-opened").unlink(missing_ok=True)
+        (self.fake / "codex-args").unlink(missing_ok=True)
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-99-new", "supported_reasoning_levels": [{"effort": "medium"}]},
+                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+            ]
+        }))
+        r4, _ = self.main_script(env={**env, "MMO_CODEX_MODEL": "gpt-99-new"})
+        self.assertEqual(r4.returncode, 0, r4.stdout + r4.stderr)
+        self.assertIn("-m gpt-6-astra", self.fake_text("codex-args"))
+        self.assertIn('model_reasoning_effort="high"', self.fake_text("codex-args"))
+
+    def test_resume_merged_pr_uses_synced_main_version_when_newer_bump_landed(self):
+        self.main_baseline()
+        self.prepare_gates()
+        (self.fake / "pr-state").write_text("MERGED\n")
+        (self.fake / "changed").write_text("plugins/demo/.claude-plugin/plugin.json\n")
+        (self.fake / "origin-main").write_text("main2\n")
+        self.setup_fleet_container("box-a", claude_version="0.3.0")
+        (self.state / "open-pr.tsv").write_text("https://example.invalid/pr/7\tchore/model-refresh-20261101\t0\t\n")
+        result, _ = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"fleet demo 0\.3\.0: box-a +PASS claude=0\.3\.0")
+        self.assertFalse((self.state / "open-pr.tsv").exists())
 
     def test_retired_all_installed_codex_models_uses_trusted_runner_with_pr_model(self):
         self.main_baseline()

@@ -285,9 +285,10 @@ review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error o
     [[ -s $cat_file ]] || cat_file="$facts"
     codex_default="${MMO_CODEX_MODEL:-$(cli_default_id codex)}"
     codex_ids_now="$(cli_section_ids "codex (~/.codex/models_cache.json)" "$cat_file")"
+    mmo_cands="$(bash -c '. "$1/lib-catalog.sh" && mmo_catalog_models codex' _ "$mmo" 2>/dev/null || true)"
     need_fallback=0
     if [[ -n $codex_default ]]; then
-      if grep -qxF -- "$codex_default" <<<"$codex_ids_now"; then
+      if grep -qxF -- "$codex_default" <<<"$codex_ids_now" && grep -qxF -- "$codex_default" <<<"$mmo_cands"; then
         if ! codex_effort="$(codex_effort_for_model "$codex_default" "$cat_file" 0)"; then
           need_fallback=1
         elif [[ $codex_effort != medium ]]; then
@@ -300,7 +301,6 @@ review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error o
     fi
     if [[ $need_fallback == 1 ]]; then
       wt_mmo="$wt/plugins/multi-model-orchestrator/scripts"
-      mmo_cands="$(bash -c '. "$1/lib-catalog.sh" && mmo_catalog_models codex' _ "$mmo" 2>/dev/null || true)"
       wt_cands="$(codex_wt_candidates "$wt_mmo")"
       for exact in 1 0; do
         if pair="$(codex_live_from_list "$codex_ids_now" "$cat_file" "$exact" <<<"$mmo_cands")"; then
@@ -429,18 +429,18 @@ run_gates() { # merge $pr after CI passed on its head and the review said APPROV
     }
   done
 }
-fleet_refresh() { # old new: refresh each plugin whose version changed between the two commits
-  local containers name old new market out rc failed=0 path
+fleet_refresh() { # old new [target]: refresh each plugin changed in old..new to version at target
+  local target="${3:-$2}" containers name old new market out rc failed=0 path
   if [[ -z ${MODEL_REFRESH_FLEET_CONTAINERS:-} ]]; then
     log 'fleet refresh skipped: MODEL_REFRESH_FLEET_CONTAINERS is unset'
     return 0
   fi
   read -ra containers <<<"$MODEL_REFRESH_FLEET_CONTAINERS"
-  market="$(git -C "$REPO" show "$2:.claude-plugin/marketplace.json" | jq -r .name)"
+  market="$(git -C "$REPO" show "$target:.claude-plugin/marketplace.json" | jq -r .name)"
   while IFS= read -r path; do
     [[ $path =~ ^plugins/([^/]+)/\.claude-plugin/plugin\.json$ ]] || continue
     name="${BASH_REMATCH[1]}"
-    new="$(git -C "$REPO" show "$2:$path" | jq -r .version)"
+    new="$(git -C "$REPO" show "$target:$path" | jq -r .version)"
     old="$(git -C "$REPO" show "$1:$path" 2>/dev/null | jq -r .version || true)"
     [[ $new != "$old" ]] || continue
     rc=0
@@ -449,6 +449,11 @@ fleet_refresh() { # old new: refresh each plugin whose version changed between t
     if [[ $rc != 0 ]] || grep -qE '^[^ ]+ +FAIL ' <<<"$out"; then failed=1; fi
   done < <(git -C "$REPO" diff --name-only "$1" "$2" -- 'plugins/*/.claude-plugin/plugin.json')
   if [[ $failed == 1 ]]; then log 'FAIL: fleet refresh; the merge stands'; return 1; fi
+}
+synced_main_ref() {
+  local ref
+  ref="$(git -C "$REPO" rev-parse --verify -q origin/main 2>/dev/null || true)"
+  [[ -n $ref ]] && printf '%s\n' "$ref" || printf '%s\n' "$1"
 }
 sync_repo_main() { # fast-forward clean main checkout so host/container marketplaces see merged commits
   local cur_branch status_out
@@ -471,7 +476,8 @@ gates_then_fleet() {
   run_gates
   sync_repo_main || return 1
   rm -f "$pr_state"
-  fleet_refresh "$base" "$head"
+  git -C "$REPO" fetch -q origin main || true
+  fleet_refresh "$base" "$head" "$(synced_main_ref "$head")"
 }
 resume() { # exits with the gates' result; returns only when the PR is closed unmerged
   local state merge
@@ -487,7 +493,7 @@ resume() { # exits with the gates' result; returns only when the PR is closed un
     merge="$(gh pr view "$pr" --json mergeCommit -q .mergeCommit.oid)" || merge=''
     [[ -n $merge ]] || { log "FAIL: could not read mergeCommit for $pr"; exit 1; }
     rm -f "$pr_state"
-    fleet_refresh "$merge^1" "$merge"
+    fleet_refresh "$merge^1" "$merge" "$(synced_main_ref "$merge")"
     exit 0
   fi
   if [[ $state != OPEN ]]; then
