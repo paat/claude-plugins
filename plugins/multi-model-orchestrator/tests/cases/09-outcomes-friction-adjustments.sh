@@ -37,7 +37,7 @@ for provider in codex claude grok agy muse qwen; do
         codex) failure_env=(STUB_CODEX_RESULT=error); expected_rc=1 ;;
         claude) failure_env=(STUB_CLAUDE_RESULT=error); expected_rc=1 ;;
         grok) failure_env=(STUB_GROK_RESULT=error); expected_rc=1 ;;
-        agy) failure_env=(STUB_AGY_FAIL_MODEL=gemini-3.8-flash-medium); expected_rc=75 ;;
+        agy) failure_env=(STUB_AGY_FAIL_MODEL=gemini-4-hydrogen-medium); expected_rc=75 ;;
         muse) failure_env=(STUB_MUSE_FAIL='429 Too Many Requests'); expected_rc=75 ;;
         qwen) failure_env=(QL_STUB_EXIT=23); expected_rc=1 ;;
       esac

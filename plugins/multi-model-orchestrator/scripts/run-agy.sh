@@ -27,7 +27,7 @@ usage() {
 mode=""
 repo_dir="$PWD"
 base_ref=""
-model="${MMO_AGY_MODEL:-gemini-3.8-flash}"
+model="${MMO_AGY_MODEL:-gemini-4-hydrogen}"
 effort="${MMO_AGY_EFFORT:-medium}"
 run_timeout=1200
 output_file=""
