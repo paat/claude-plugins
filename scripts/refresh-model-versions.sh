@@ -55,14 +55,30 @@ section_block() { # name file: that section's block, bounded by the next ## head
 }
 levels='minimal|low|medium|high|xhigh|max|ultra'
 codex_cache="$HOME/.codex/models_cache.json"
-codex_ids() { jq -r '.models[].slug' "$codex_cache"; }
+codex_ids() {
+  jq -er '
+    if ((.models | type) == "array") and ((.models | length) > 0) and
+       all(.models[]; type == "object" and (.slug | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._:/-]*$"))) then
+      .models[].slug
+    else
+      error("invalid codex models_cache.json")
+    end
+  ' "$codex_cache"
+}
 grok_ids() { timeout 120 grok models </dev/null | sed -nE 's/^ +[-*] ([^ ]+).*/\1/p'; }
 # agy lists one id per model and effort (<model>-<effort>): the model section keeps the stem.
 agy_raw="$(timeout 120 agy models </dev/null | awk -F'\t' 'NF > 1 { print $1 }')" || agy_raw=''
 agy_ids() { sed -E "s/-($levels)\$//" <<<"$agy_raw"; }
 opencode_ids() { timeout 120 opencode models --standalone </dev/null | sed -n 's#^opencode-go/##p'; }
 effort_lines() { # "effort PROVIDER MODEL LEVEL": never mistaken for a model id (has spaces)
-  jq -r '.models[] | .slug as $m | (.supported_reasoning_levels // [])[] | "effort codex \($m) \(.effort)"' "$codex_cache"
+  jq -r --arg lv "$levels" '
+    .models[]
+    | select(type == "object" and (.slug | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._:/-]*$")))
+    | .slug as $m
+    | (.supported_reasoning_levels // [])[]
+    | select(type == "object" and (.effort | type == "string" and test("^(" + $lv + ")$")))
+    | "effort codex \($m) \(.effort)"
+  ' "$codex_cache"
   sed -nE "s/^(.+)-($levels)\$/effort agy \1 \2/p" <<<"$agy_raw"
 }
 efforts_h='effort levels (codex cache, agy models)'
@@ -267,18 +283,25 @@ codex_live_from_list() { # catalog_ids cat_file exact_only: reads candidate mode
   return 1
 }
 codex_wt_candidates() { # wt_mmo: extract candidate Codex model IDs purely as data (no script execution)
-  local dir=$1
-  sed -nE 's/^model="\$\{MMO_[A-Z]+_MODEL:-([A-Za-z0-9][A-Za-z0-9._:\/-]*)\}"$/\1/p' "$dir/run-codex.sh" 2>/dev/null || true
-  if [[ -r $dir/pool-tiers.tsv ]]; then
-    awk -F '\t' '!/^[[:space:]]*(#|$)/ && $2 == "codex" { m[$1] = m[$1] $3 "\n" }
-      END { split("T4 T3 T2 T1", t, " "); for (i = 1; i <= 4; i++) printf "%s", m[t[i]] }' "$dir/pool-tiers.tsv"
+  local dir=$1 default_id catalog_ids
+  catalog_ids="$({
+    if [[ -r $dir/pool-tiers.tsv ]]; then
+      awk -F '\t' '!/^[[:space:]]*(#|$)/ && NF >= 3 && $2 == "codex" { m[$1] = m[$1] $3 "\n" }
+        END { split("T4 T3 T2 T1", t, " "); for (i = 1; i <= 4; i++) printf "%s", m[t[i]] }' "$dir/pool-tiers.tsv"
+    fi
+    if [[ -r $dir/model-catalog.tsv ]]; then
+      awk -F '\t' '!/^[[:space:]]*(#|$)/ && NF >= 2 && $1 == "codex" && $2 != "*" { print $2 }' "$dir/model-catalog.tsv"
+    fi
+  } || true)"
+  [[ -n $catalog_ids ]] || return 0
+  default_id="$(sed -nE 's/^model="\$\{MMO_CODEX_MODEL:-([A-Za-z0-9][A-Za-z0-9._:\/-]*)\}"$/\1/p' "$dir/run-codex.sh" 2>/dev/null | head -n1 || true)"
+  if [[ -n $default_id ]] && grep -qxF -- "$default_id" <<<"$catalog_ids"; then
+    printf '%s\n' "$default_id"
   fi
-  if [[ -r $dir/model-catalog.tsv ]]; then
-    awk -F '\t' '!/^[[:space:]]*(#|$)/ && $1 == "codex" && $2 != "*" { print $2 }' "$dir/model-catalog.tsv"
-  fi
+  printf '%s\n' "$catalog_ids"
 }
 review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error or no final verdict line
-  local intent last cat_file codex_default codex_ids_now pair codex_live codex_effort wt_mmo need_fallback mmo_cands wt_cands exact found
+  local intent last cat_file codex_default codex_ids_now pair codex_live codex_effort wt_mmo need_fallback mmo_cands wt_cands found
   local -a rev_cmd=("$reviewer")
   cat_file="$STATE/catalog.new"
   [[ -s $cat_file ]] || cat_file="$facts"
@@ -303,22 +326,18 @@ review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error o
       wt_mmo="$wt/plugins/multi-model-orchestrator/scripts"
       wt_cands="$(codex_wt_candidates "$wt_mmo")"
       found=0
-      for exact in 1 0; do
-        if pair="$(codex_live_from_list "$codex_ids_now" "$cat_file" "$exact" <<<"$mmo_cands")"; then
-          IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
-          log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort)"
-          rev_cmd=("$reviewer" --model "$codex_live" --effort "$codex_effort")
-          found=1
-          break
-        elif pair="$(codex_live_from_list "$codex_ids_now" "$cat_file" "$exact" <<<"$wt_cands")"; then
-          IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
-          printf 'codex\t%s\tdirect-pin\n' "$codex_live" >"$STATE/review-catalog.tsv"
-          log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort) via trusted runner"
-          rev_cmd=(env "MMO_MODEL_CATALOG=$STATE/review-catalog.tsv" "$reviewer" --model "$codex_live" --effort "$codex_effort")
-          found=1
-          break
-        fi
-      done
+      if pair="$(codex_live_from_list "$codex_ids_now" "$cat_file" 1 <<<"$mmo_cands")"; then
+        IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
+        log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort)"
+        rev_cmd=("$reviewer" --model "$codex_live" --effort "$codex_effort")
+        found=1
+      elif pair="$(codex_live_from_list "$codex_ids_now" "$cat_file" 1 <<<"$wt_cands")"; then
+        IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
+        printf 'codex\t%s\tdirect-pin\n' "$codex_live" >"$STATE/review-catalog.tsv"
+        log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort) via trusted runner"
+        rev_cmd=(env "MMO_MODEL_CATALOG=$STATE/review-catalog.tsv" "$reviewer" --model "$codex_live" --effort "$codex_effort")
+        found=1
+      fi
       if [[ $found == 0 ]]; then
         log "review gate: no live compatible Codex reviewer model found"
         return 2
@@ -436,8 +455,15 @@ run_gates() { # merge $pr after CI passed on its head and the review said APPROV
     }
   done
 }
-fleet_refresh() { # old new [target]: refresh each plugin changed in old..new to version at target
-  local target="${3:-$2}" containers name old new market out rc failed=0 path
+fleet_changed_plugins() { git -C "$REPO" diff --name-only "$1" "$2" -- 'plugins/*/.claude-plugin/plugin.json'; }
+fleet_refresh() { # old new [target] [changed_list]: refresh each plugin changed in old..new to version at target
+  local target="${3:-$2}" changed_list containers name old new market out rc failed=0 path
+  if [[ $# -ge 4 ]]; then
+    changed_list=$4
+  elif ! changed_list="$(fleet_changed_plugins "$1" "$2")"; then
+    log 'FAIL: could not list changed plugins; the merge stands'
+    return 1
+  fi
   if [[ -z ${MODEL_REFRESH_FLEET_CONTAINERS:-} ]]; then
     log 'fleet refresh skipped: MODEL_REFRESH_FLEET_CONTAINERS is unset'
     return 0
@@ -458,7 +484,7 @@ fleet_refresh() { # old new [target]: refresh each plugin changed in old..new to
     out="$(bash "$REPO/scripts/refresh-fleet-plugins.sh" "$name@$market" "$new" "${containers[@]}" 2>&1)" || rc=$?
     while IFS= read -r line; do log "fleet $name $new: $line"; done <<<"$out"
     if [[ $rc != 0 ]] || grep -qE '^[^ ]+ +FAIL ' <<<"$out"; then failed=1; fi
-  done < <(git -C "$REPO" diff --name-only "$1" "$2" -- 'plugins/*/.claude-plugin/plugin.json')
+  done <<<"$changed_list"
   if [[ $failed == 1 ]]; then log 'FAIL: fleet refresh; the merge stands'; return 1; fi
 }
 fetch_synced_main() { # fetch origin main into refs/remotes/origin/main regardless of fetch refspec and print SHA
@@ -469,7 +495,7 @@ fetch_synced_main() { # fetch origin main into refs/remotes/origin/main regardle
   printf '%s\n' "$ref"
 }
 sync_repo_main() { # [target_ref]: fast-forward clean main checkout so host/container marketplaces see merged commits
-  local target=${1:-} cur_branch status_out
+  local target=${1:-} cur_branch status_out head_sha target_sha
   if ! cur_branch="$(git -C "$REPO" branch --show-current 2>/dev/null)"; then
     log "FAIL: could not inspect $REPO branch; the merge stands"
     return 1
@@ -487,20 +513,30 @@ sync_repo_main() { # [target_ref]: fast-forward clean main checkout so host/cont
     log "FAIL: could not fast-forward $REPO main; the merge stands"
     return 1
   fi
+  if ! head_sha="$(git -C "$REPO" rev-parse --verify -q HEAD 2>/dev/null)" ||
+     ! target_sha="$(git -C "$REPO" rev-parse --verify -q "$target^{commit}" 2>/dev/null)" ||
+     [[ $head_sha != "$target_sha" ]]; then
+    log "FAIL: $REPO main HEAD (${head_sha:-unknown}) does not match fetched $target (${target_sha:-unknown}); the merge stands"
+    return 1
+  fi
 }
 gates_then_fleet() {
-  local target
+  local target changed
   run_gates
   if ! target="$(fetch_synced_main)"; then
     log "FAIL: could not fetch origin main; the merge stands"
     return 1
   fi
   sync_repo_main "$target" || return 1
+  if ! changed="$(fleet_changed_plugins "$base" "$head")"; then
+    log 'FAIL: could not list changed plugins; the merge stands'
+    return 1
+  fi
   rm -f "$pr_state"
-  fleet_refresh "$base" "$head" "$target"
+  fleet_refresh "$base" "$head" "$target" "$changed"
 }
 resume() { # exits with the gates' result; returns only when the PR is closed unmerged
-  local state merge target
+  local state merge target changed
   IFS=$'\t' read -r pr branch cycles blocked_head <"$pr_state"
   cycles="${cycles:-0}"
   state="$(gh pr view "$pr" --json state,headRefOid,baseRefName -q '.state + "\t" + .headRefOid + "\t" + .baseRefName')" ||
@@ -515,8 +551,12 @@ resume() { # exits with the gates' result; returns only when the PR is closed un
       exit 1
     fi
     sync_repo_main "$target" || exit 1
+    if ! changed="$(fleet_changed_plugins "$merge^1" "$merge")"; then
+      log "FAIL: could not list changed plugins for $pr"
+      exit 1
+    fi
     rm -f "$pr_state"
-    fleet_refresh "$merge^1" "$merge" "$target"
+    fleet_refresh "$merge^1" "$merge" "$target" "$changed"
     exit 0
   fi
   if [[ $state != OPEN ]]; then

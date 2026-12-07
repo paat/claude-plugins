@@ -109,7 +109,11 @@ refresh_feeds() {
   fi
   if [[ ! -f $old ]]; then
     : >"$STATE/eval-pending.txt" || { stale_feeds_all; rm -rf "$scratch"; return 1; }
-    : >"$stale_file" || { rm -rf "$scratch"; return 1; }
+    if ! : >"$stale_file"; then
+      log 'FAIL: could not clear stale-feeds marker'
+      rm -rf "$scratch"
+      return 1
+    fi
     mv "$scratch/evals.tsv" "$old" || { stale_feeds_all; rm -rf "$scratch"; return 1; }
     log 'eval feeds seeded; 0 pending rows'
     rm -rf "$scratch"
@@ -130,12 +134,16 @@ refresh_feeds() {
   awk -F '\t' 'NR>1 {n[$13]++} END {for(s in n) printf "feed %s: %d rows\n",s,n[s]}' "$STATE/evals.tsv" | sort
   log "eval material evidence: $(wc -l <"$scratch/changes") new rows; $(wc -l <"$STATE/eval-pending.txt") pending rows"
   if (( ${#failed_feeds[@]} > 0 )); then
-    printf '%s\n' "${failed_feeds[@]}" >"$stale_file"
+    printf '%s\n' "${failed_feeds[@]}" >"$stale_file" || log 'FAIL: could not write stale-feeds marker'
     joined=$(IFS=,; echo "${failed_feeds[*]}")
     log "FAIL: eval feed fetch/schema; keeping last good rows for failed feeds ($joined); catalog detection continues"
     rm -rf "$scratch"
     return 1
   fi
-  : >"$stale_file"
+  if ! : >"$stale_file"; then
+    log 'FAIL: could not clear stale-feeds marker'
+    rm -rf "$scratch"
+    return 1
+  fi
   rm -rf "$scratch"
 }
