@@ -91,6 +91,7 @@ for name in 'opencode (opencode models)' "$efforts_h"; do
   fi
 done
 stale_feeds=''
+: >"$STATE/stale-feeds.txt"
 if ! refresh_feeds "$STATE/catalog.new" "$pool"; then
   if [[ -s $STATE/stale-feeds.txt ]]; then
     stale_feeds="$(paste -sd ',' "$STATE/stale-feeds.txt" | sed 's/,/, /g')"
@@ -121,9 +122,32 @@ while read -r _ provider model level; do
     printf 'removed_cli_effort\t%s\t%s\t%s\n' "$provider" "$model" "$level" >>"$STATE/catalog-changes.txt"
   fi
 done < <(comm -23 <(sort -u "$facts") <(sort -u "$STATE/catalog.new") | grep '^effort ' || true)
+# Detect when a CLI removes a pinned runner default or routed model (covers CLIs without effort rows).
+panel="$REPO/plugins/tribunal-review/scripts/review-panel.tsv"
+cli_section_ids() { section_block "$1" "$2" | tail -n +2 | sort -u; }
+cli_routed_ids() {
+  local p=$1 panel_p=$1
+  sed -nE 's/^model="\$\{MMO_[A-Z]+_MODEL:-([^}]+)\}"$/\1/p' "$mmo/run-$p.sh" 2>/dev/null || true
+  awk -F '\t' -v p="$p" '!/^#/ && NF >= 3 && $2 == p { print $3 }' "$pool"
+  [[ $p == agy ]] && panel_p=gemini
+  awk -F '\t' -v p="$panel_p" '!/^#/ && NF >= 3 && $2 == p { print $3 }' "$panel" | sed -E "s/-($levels)\$//"
+}
+while IFS='|' read -r provider header; do
+  grep -qxF "## $header" "$facts" || continue
+  routed_cli="$(cli_routed_ids "$provider" | sort -u)"
+  while IFS= read -r id; do
+    [[ -n $id ]] || continue
+    if grep -qxF -- "$id" <<<"$routed_cli"; then
+      printf 'removed_cli_model\t%s\t%s\n' "$provider" "$id" >>"$STATE/catalog-changes.txt"
+    fi
+  done < <(comm -23 <(cli_section_ids "$header" "$facts") <(cli_section_ids "$header" "$STATE/catalog.new"))
+done <<'CLIS'
+codex|codex (~/.codex/models_cache.json)
+grok|grok (grok models)
+agy|agy (agy models)
+CLIS
 # Every run: live CLI IDs of a pool vendor family that no routing table names. Recomputed from
 # the full catalog (not the diff), so a model left unrouted is surfaced again on every run.
-panel="$REPO/plugins/tribunal-review/scripts/review-panel.tsv"
 routed="$(awk -F '\t' '!/^#/ && NF > 2 {print $3}' "$pool" "$panel" | sed -E "s/-($levels)\$//" | sort -u)"
 awk '/^## / { cli = ($2 == "codex" || $2 == "grok" || $2 == "agy" || $2 == "opencode"); next } cli' \
   "$STATE/catalog.new" | sort -u | comm -23 - <(printf '%s\n' "$routed") |
@@ -296,7 +320,6 @@ run_gates() { # merge $pr after CI passed on its head and the review said APPROV
           block "gh pr merge failed for $head" "check conflicts; the next run resumes the gates"
         confirm_merged
         trap - ERR
-        rm -f "$pr_state"
         log "merged $pr at $head after CI and an independent review"
         return 0
       fi
@@ -342,9 +365,17 @@ fleet_refresh() { # old new: refresh each plugin whose version changed between t
 sync_repo_main() { # fast-forward clean main checkout so host/container marketplaces see merged commits
   [[ $(git -C "$REPO" branch --show-current 2>/dev/null) == main ]] || return 0
   [[ -z $(git -C "$REPO" status --porcelain 2>/dev/null) ]] || return 0
-  git -C "$REPO" fetch -q origin main && git -C "$REPO" merge --ff-only -q origin/main || true
+  if ! git -C "$REPO" fetch -q origin main || ! git -C "$REPO" merge --ff-only -q origin/main; then
+    log "FAIL: could not fast-forward $REPO main; the merge stands"
+    return 1
+  fi
 }
-gates_then_fleet() { run_gates; sync_repo_main; fleet_refresh "$base" "$head"; }
+gates_then_fleet() {
+  run_gates
+  sync_repo_main || return 1
+  rm -f "$pr_state"
+  fleet_refresh "$base" "$head"
+}
 resume() { # exits with the gates' result; returns only when the PR is closed unmerged
   local state merge
   IFS=$'\t' read -r pr branch cycles blocked_head <"$pr_state"
@@ -352,11 +383,11 @@ resume() { # exits with the gates' result; returns only when the PR is closed un
   state="$(gh pr view "$pr" --json state,headRefOid,baseRefName -q '.state + "\t" + .headRefOid + "\t" + .baseRefName')" ||
     { log "FAIL: could not read $pr"; exit 1; }
   IFS=$'\t' read -r state head base_ref <<<"$state"
-  if [[ $state == MERGED ]]; then # merged after the last run recorded it: refresh the fleet for it
-    rm -f "$pr_state"
+  if [[ $state == MERGED ]]; then # merged after the last run recorded it: sync main and refresh the fleet for it
     log "refresh PR $pr is MERGED; refreshing the fleet for it"
+    sync_repo_main || exit 1
+    rm -f "$pr_state"
     git -C "$REPO" fetch -q origin main
-    sync_repo_main
     merge="$(gh pr view "$pr" --json mergeCommit -q .mergeCommit.oid)"
     fleet_refresh "$merge^1" "$merge"
     exit 0
@@ -449,10 +480,11 @@ or a clear margin.
    justifies the older version and list it in the PR body. In a list of
    accepted IDs, keep the old one while the catalog still lists it. Changing
    pool preference or retiring a pool fallback requires the evidence above.
-   Exception: when a CLI removes a pinned default model from its catalog and no
-   same-tier replacement exists for that CLI, you may move that runner's default
-   to the lowest remaining live tier for that CLI, documenting the retirement in
-   the PR body and docs.
+   Exception: when a removed_cli_model or removed_cli_effort row shows a CLI
+   removed a pinned default model from its catalog and no same-tier replacement
+   exists for that CLI, you may move that runner's default to the lowest
+   remaining live tier for that CLI (and retire its dead routes), documenting
+   the retirement in the PR body and docs.
 3. For a new_cli_effort or removed_cli_effort row, align each runner's accepted
    effort list (for example valid_effort in plugins/multi-model-orchestrator/scripts/run-*.sh)
    and the routing references with the effort section; never invent a level.

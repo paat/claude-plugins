@@ -625,6 +625,26 @@ eval_get() {
         self.assertIn("new_model\tgpt-6.2-sol\t", (self.state / "eval-pending.txt").read_text())
         self.assertEqual((self.state / "stale-feeds.txt").read_text(), "bug-hunt\n")
 
+    def test_comparison_failure_resets_stale_feeds_after_partial_outage(self):
+        self.seed_good()
+        r1 = self.shell(fail="terminal")
+        self.assertEqual(r1.returncode, 1)
+        self.assertEqual((self.state / "stale-feeds.txt").read_text(), "terminal\n")
+        # Force model-eval-changes.jq to fail on non-numeric CI in evals.tsv when rank shifts.
+        evals = (self.state / "evals.tsv").read_text()
+        self.assertIn("1797.0047852622824", evals)
+        (self.state / "evals.tsv").write_text(evals.replace("1797.0047852622824", "notnum", 1))
+        data = fixture("arena-webdev")
+        data["rows"][0]["row"]["rank"] = 99
+        self.write_fixture("arena-webdev", data)
+        r2 = self.shell()
+        self.assertEqual(r2.returncode, 1)
+        self.assertIn("FAIL: eval comparison; keeping last good evals.tsv", r2.stdout)
+        self.assertEqual(
+            (self.state / "stale-feeds.txt").read_text().splitlines(),
+            ["openrouter", "arena-webdev", "arena-agent", "terminal", "bug-hunt"],
+        )
+
     def test_missing_key_keeps_last_good(self):
         before = self.seed_good()
         data = fixture("arena-agent")
@@ -1104,6 +1124,8 @@ printf 'git\n' >> "$EXTERNAL_CALLS"
 case "$*" in
   *"worktree add"*) [[ ! -f $F/worktree-fail ]] || exit 128; mkdir -p "$XDG_STATE_HOME/model-refresh/worktree" ;;
   *"remote get-url origin"*) echo git@github.com:acme/plugins.git ;;
+  *"branch --show-current"*) cat "$F/sync-branch" 2>/dev/null || true ;;
+  *"merge --ff-only"*) [[ ! -f $F/sync-fail ]] || exit 128 ;;
   *"status --porcelain"*) cat "$F/dirty" 2>/dev/null || true ;;
   *" show merge1^1:"*) echo '{"version":"0.1.0"}' ;;
   *"rev-parse HEAD"*) cat "$F/head" ;;
@@ -1630,6 +1652,73 @@ exec bash -s -- "$@"
             target_sha,
         )
 
+        # Clean diverged main fails loudly instead of swallowing the rejected fast-forward.
+        (work / "f").write_text("3\n")
+        subprocess.run(["git", "-C", str(work), "commit", "-am", "three"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(work), "push", "origin", "main"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(local), "checkout", "main"], check=True, env=git_env)
+        (local / "local-only").write_text("diverge\n")
+        subprocess.run(["git", "-C", str(local), "add", "local-only"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(local), "commit", "-m", "diverge"], check=True, env=git_env)
+        diverged = subprocess.run(
+            ["bash", "-c", f"set -Eeuo pipefail; REPO={local!s}; log() {{ printf '%s\\n' \"$*\"; }}; {fn_src}; sync_repo_main"],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(diverged.returncode, 0)
+        self.assertIn("FAIL: could not fast-forward", diverged.stdout)
+
+    def test_sync_repo_main_failure_retains_pr_state_and_retries_on_resume(self):
+        self.main_baseline()
+        self.add_codex_model()
+        self.prepare_gates()
+        (self.fake / "changed").write_text("plugins/demo/.claude-plugin/plugin.json\n")
+        self.setup_fleet_container("box-a", claude_version="0.2.0")
+        (self.fake / "sync-branch").write_text("main\n")
+        (self.fake / "sync-fail").write_text("")
+        r1, _ = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(r1.returncode, 1, r1.stdout + r1.stderr)
+        self.assertIn("FAIL: could not fast-forward", r1.stdout)
+        self.assertTrue((self.state / "open-pr.tsv").exists())
+        self.assertEqual(self.fake_text("comments"), "")
+        (self.fake / "sync-fail").unlink()
+        (self.fake / "pr-state").write_text("MERGED\n")
+        r2, calls = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertIn("refresh PR https://example.invalid/pr/1 is MERGED; refreshing the fleet", r2.stdout)
+        self.assertRegex(r2.stdout, r"fleet demo 0\.2\.0: box-a +PASS")
+        self.assertFalse((self.state / "open-pr.tsv").exists())
+        self.assertNotIn("claude", calls)
+
+    def test_removed_pinned_default_without_efforts_triggers_end_to_end(self):
+        self.main_baseline()
+        # Seed baseline with grok-4.7, grok-4.6, and unrouted grok-4.5 (no effort rows for Grok).
+        grok_bin = self.temp / "home/.local/bin/grok"
+        grok_bin.write_text("#!/usr/bin/env bash\nprintf 'grok\\n' >> \"$EXTERNAL_CALLS\"\nprintf '  - grok-4.7\\n  - grok-4.6\\n  - grok-4.5\\n'\n")
+        grok_bin.chmod(0o755)
+        self.prepare_gates(verdicts=("APPROVE",))
+        (self.fake / "author-no-changes").write_text("")
+        seed_res, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(seed_res.returncode, 0, seed_res.stdout + seed_res.stderr)
+        (self.fake / "author-no-changes").unlink()
+        # Removal-only run: drop grok-4.7 (pinned default) while remaining models and evals stay unchanged.
+        grok_bin.write_text("#!/usr/bin/env bash\nprintf 'grok\\n' >> \"$EXTERNAL_CALLS\"\nprintf '  - grok-4.6\\n  - grok-4.5\\n'\n")
+        grok_bin.chmod(0o755)
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.state / "catalog-changes.txt").read_text(), "removed_cli_model\tgrok\tgrok-4.7\n")
+        self.assertEqual(calls.count("claude"), 1)
+        prompt = self.fake_text("author-prompt")
+        trigger_rows = prompt.split("<trigger_rows>", 1)[1].split("</trigger_rows>", 1)[0]
+        self.assertIn("removed_cli_model\tgrok\tgrok-4.7\n", trigger_rows)
+        self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
+        # Removing an unpinned/unrouted prior model (grok-4.5) triggers nothing.
+        grok_bin.write_text("#!/usr/bin/env bash\nprintf 'grok\\n' >> \"$EXTERNAL_CALLS\"\nprintf '  - grok-4.6\\n'\n")
+        grok_bin.chmod(0o755)
+        result2, calls2 = self.main_script(env=self.gate_env)
+        self.assertEqual(result2.returncode, 0, result2.stdout + result2.stderr)
+        self.assertIn("no material model change; zero model calls", result2.stdout)
+        self.assertNotIn("claude", calls2)
+
 
 class FleetTests(unittest.TestCase):
     """refresh-fleet-plugins.sh against a docker stub that runs the container scripts locally."""
@@ -1645,6 +1734,14 @@ class FleetTests(unittest.TestCase):
         docker.chmod(0o755)
         helper = self.temp / "helper.sh"
         helper.write_text('codex plugin add "$1"\n')
+        self.sysbin = self.temp / "sysbin"
+        self.sysbin.mkdir()
+        for util in ("awk", "bash", "cat", "cp", "date", "dirname", "env", "grep",
+                     "head", "jq", "mkdir", "mktemp", "mv", "rm", "sed", "sh",
+                     "sort", "tail", "tr", "uniq", "wc"):
+            found = shutil.which(util)
+            self.assertIsNotNone(found, f"missing required utility: {util}")
+            (self.sysbin / util).symlink_to(found)
 
     def container(self, name, claude=None, codex_status=None, codex_version="0.1.0", codex_after="0.2.0",
                   scope="user"):
@@ -1677,14 +1774,10 @@ class FleetTests(unittest.TestCase):
         return log
 
     def run_fleet(self, *containers, selector="demo@mk", version="0.2.0"):
-        clean_path = os.pathsep.join(
-            p for p in os.environ["PATH"].split(os.pathsep)
-            if p and not (Path(p) / "codex").exists() and not (Path(p) / "claude").exists()
-        )
         return subprocess.run(
             ["bash", str(SCRIPTS / "refresh-fleet-plugins.sh"), selector, version, *containers],
             capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
-            env={**os.environ, "PATH": f"{self.bin}:{clean_path}", "FLEET_HOME": str(self.temp),
+            env={**os.environ, "PATH": f"{self.bin}:{self.sysbin}", "FLEET_HOME": str(self.temp),
                  "REFRESH_CODEX_HELPER": str(self.temp / "helper.sh")})
 
     def test_installed_sides_are_refreshed(self):

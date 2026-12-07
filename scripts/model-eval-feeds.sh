@@ -65,30 +65,36 @@ refresh_feeds() {
   local -a failed_feeds=()
   old="$STATE/evals.tsv"
   stale_file="$STATE/stale-feeds.txt"
-  scratch=$(mktemp -d "$STATE/feeds.XXXXXX") || return
+  stale_feeds_all() { printf '%s\n' "${feeds[@]}" >"$stale_file"; }
+  scratch=$(mktemp -d "$STATE/feeds.XXXXXX") || { stale_feeds_all; return 1; }
   { cat "$catalog"; awk -F '\t' '!/^#/ && NF >= 3 {print $3}' "$pool"; } >"$scratch/ids" || {
+    stale_feeds_all
     rm -rf "$scratch"
     return 1
   }
   printf '%s\n' $'model\tname\tvendor\tmetric\tvalue\tci_low\tci_high\trank\teffort\tharness\tpreliminary\tcanonical_slug\tsource\tas_of\ttokens\tcost_usd' >"$scratch/evals.tsv" || {
+    stale_feeds_all
     rm -rf "$scratch"
     return 1
   }
   for feed in "${feeds[@]}"; do
     if ! eval_fetch_one "$feed" "$scratch" "$scratch/ids"; then
       if [[ ! -f $old ]]; then
+        stale_feeds_all
         log 'FAIL: eval feed fetch/schema; keeping last good evals.tsv; catalog detection continues'
         rm -rf "$scratch"
         return 1
       fi
       failed_feeds+=("$feed")
       awk -F '\t' -v f="$feed" 'NR > 1 && $13 == f' "$old" >"$scratch/$feed.tsv" || {
+        stale_feeds_all
         rm -rf "$scratch"
         return 1
       }
       log "FAIL: eval feed $feed fetch/schema; keeping last good $feed rows"
     fi
     cat "$scratch/$feed.tsv" >>"$scratch/evals.tsv" || {
+      stale_feeds_all
       rm -rf "$scratch"
       return 1
     }
@@ -96,30 +102,31 @@ refresh_feeds() {
   # Arena contains duplicate model/category names; retain them as evidence.
   # The comparison suppresses rank triggers for ambiguous identities.
   if (( ${#failed_feeds[@]} == ${#feeds[@]} )); then
-    printf '%s\n' "${failed_feeds[@]}" >"$stale_file"
+    stale_feeds_all
     log 'FAIL: eval feed fetch/schema; keeping last good evals.tsv; catalog detection continues'
     rm -rf "$scratch"
     return 1
   fi
   if [[ ! -f $old ]]; then
-    : >"$STATE/eval-pending.txt" || { rm -rf "$scratch"; return 1; }
+    : >"$STATE/eval-pending.txt" || { stale_feeds_all; rm -rf "$scratch"; return 1; }
     : >"$stale_file" || { rm -rf "$scratch"; return 1; }
-    mv "$scratch/evals.tsv" "$old" || { rm -rf "$scratch"; return 1; }
+    mv "$scratch/evals.tsv" "$old" || { stale_feeds_all; rm -rf "$scratch"; return 1; }
     log 'eval feeds seeded; 0 pending rows'
     rm -rf "$scratch"
     return 0
   fi
   if ! jq -nr --rawfile old "$old" --rawfile new "$scratch/evals.tsv" --rawfile pool "$pool" \
     -f "$REPO/scripts/model-eval-changes.jq" >"$scratch/changes"; then
+    stale_feeds_all
     log 'FAIL: eval comparison; keeping last good evals.tsv'
     rm -rf "$scratch"
     return 1
   fi
   # Pending evidence survives an open PR or failed headless pass; acknowledge only on success.
   touch "$STATE/eval-pending.txt"
-  sort -u "$STATE/eval-pending.txt" "$scratch/changes" >"$scratch/pending" || { rm -rf "$scratch"; return 1; }
-  mv "$scratch/pending" "$STATE/eval-pending.txt" || { rm -rf "$scratch"; return 1; }
-  mv "$scratch/evals.tsv" "$STATE/evals.tsv" || { rm -rf "$scratch"; return 1; }
+  sort -u "$STATE/eval-pending.txt" "$scratch/changes" >"$scratch/pending" || { stale_feeds_all; rm -rf "$scratch"; return 1; }
+  mv "$scratch/pending" "$STATE/eval-pending.txt" || { stale_feeds_all; rm -rf "$scratch"; return 1; }
+  mv "$scratch/evals.tsv" "$STATE/evals.tsv" || { stale_feeds_all; rm -rf "$scratch"; return 1; }
   awk -F '\t' 'NR>1 {n[$13]++} END {for(s in n) printf "feed %s: %d rows\n",s,n[s]}' "$STATE/evals.tsv" | sort
   log "eval material evidence: $(wc -l <"$scratch/changes") new rows; $(wc -l <"$STATE/eval-pending.txt") pending rows"
   if (( ${#failed_feeds[@]} > 0 )); then
