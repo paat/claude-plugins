@@ -1137,13 +1137,13 @@ F="$HOME/fake"
 printf 'git %s\n' "$*" >> "$F/log"
 printf 'git\n' >> "$EXTERNAL_CALLS"
 case "$*" in
-  *"fetch -q origin main"*) [[ ! -f $F/fetch-fail ]] || exit 128 ;;
+  *"fetch -q origin"*) [[ ! -f $F/fetch-fail ]] || exit 128 ;;
   *"worktree add"*) [[ ! -f $F/worktree-fail ]] || exit 128; mkdir -p "$XDG_STATE_HOME/model-refresh/worktree" ;;
   *"remote get-url origin"*) echo git@github.com:acme/plugins.git ;;
   *"branch --show-current"*) cat "$F/sync-branch" 2>/dev/null || true ;;
   *"merge --ff-only"*) [[ ! -f $F/sync-fail ]] || exit 128 ;;
   *"rev-parse --show-toplevel"*) echo "$XDG_STATE_HOME/model-refresh/worktree" ;;
-  *"rev-parse --verify -q origin/main"*)
+  *"rev-parse --verify -q FETCH_HEAD"*)
     if [[ -f $F/origin-main-seq ]]; then
       head -n1 "$F/origin-main-seq"
       sed -i '1d' "$F/origin-main-seq"
@@ -1152,6 +1152,7 @@ case "$*" in
     fi
     ;;
   *"rev-parse --verify"*) exit 0 ;;
+  *"cat-file -e"*) [[ ! -f $F/absent-plugin ]] || [[ $* != *"gone"* ]] || exit 1 ;;
   *"diff --no-ext-diff --binary"*) echo "+changed" ;;
   *"status --porcelain"*)
     if [[ $* != *"/worktree"* ]] && [[ -f $F/repo-dirty ]]; then
@@ -1642,7 +1643,9 @@ exec bash -s -- "$@"
         script = (SCRIPTS / "refresh-model-versions.sh").read_text()
         match = re.search(r"(?ms)^sync_repo_main\(\) \{.*?^\}", script)
         self.assertIsNotNone(match)
-        fn_src = match.group(0)
+        fetch_match = re.search(r"(?ms)^fetch_synced_main\(\) \{.*?^\}", script)
+        self.assertIsNotNone(fetch_match)
+        fn_src = fetch_match.group(0) + "\n" + match.group(0)
 
         remote = self.temp / "remote.git"
         work = self.temp / "work"
@@ -1686,6 +1689,20 @@ exec bash -s -- "$@"
             subprocess.check_output(["git", "-C", str(local), "rev-parse", "HEAD"], text=True).strip(),
             target_sha,
         )
+
+        # Single-branch fetch refspec excluding main must still fast-forward local main to remote main.
+        subprocess.run(["git", "-C", str(local), "checkout", "main"], check=True, env=git_env)
+        (work / "f").write_text("2b\n")
+        subprocess.run(["git", "-C", str(work), "commit", "-am", "two-b"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(work), "push", "origin", "main"], check=True, env=git_env)
+        sb_sha = subprocess.check_output(["git", "-C", str(work), "rev-parse", "HEAD"], text=True).strip()
+        subprocess.run(["git", "-C", str(local), "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other"], check=True, env=git_env)
+        subprocess.run(["bash", "-c", f"set -Eeuo pipefail; REPO={local!s}; {fn_src}; sync_repo_main"], check=True)
+        self.assertEqual(
+            subprocess.check_output(["git", "-C", str(local), "rev-parse", "HEAD"], text=True).strip(),
+            sb_sha,
+        )
+        subprocess.run(["git", "-C", str(local), "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], check=True, env=git_env)
 
         # Clean diverged main fails loudly instead of swallowing the rejected fast-forward.
         (work / "f").write_text("3\n")
@@ -1965,8 +1982,34 @@ exec bash -s -- "$@"
         log = self.fake_text("log")
         self.assertIn("merge --ff-only -q main2", log)
         self.assertIn("show main2:.claude-plugin/marketplace.json", log)
-        self.assertEqual(log.count("rev-parse --verify -q origin/main"), 1)
+        self.assertIn("fetch -q origin +refs/heads/main:refs/remotes/origin/main", log)
+        self.assertEqual(log.count("rev-parse --verify -q FETCH_HEAD"), 1)
         self.assertRegex(result.stdout, r"fleet demo 0\.3\.0: box-a +PASS claude=0\.3\.0")
+
+    def test_resume_merged_pr_skips_deleted_plugin_and_refreshes_survivor(self):
+        self.main_baseline()
+        self.prepare_gates()
+        (self.fake / "pr-state").write_text("MERGED\n")
+        (self.fake / "changed").write_text("plugins/gone/.claude-plugin/plugin.json\nplugins/demo/.claude-plugin/plugin.json\n")
+        (self.fake / "absent-plugin").write_text("")
+        self.setup_fleet_container("box-a", claude_version="0.2.0")
+        (self.state / "open-pr.tsv").write_text("https://example.invalid/pr/7\tchore/model-refresh-20261101\t0\t\n")
+        result, _ = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("fleet gone: skipped (absent at", result.stdout)
+        self.assertRegex(result.stdout, r"fleet demo 0\.2\.0: box-a +PASS claude=0\.2\.0")
+        self.assertFalse((self.state / "open-pr.tsv").exists())
+
+    def test_resume_open_pr_review_prompt_cites_catalog_new(self):
+        self.main_baseline()
+        self.add_codex_model("gpt-99-resume")
+        self.prepare_gates()
+        (self.state / "open-pr.tsv").write_text("https://example.invalid/pr/7\tchore/model-refresh-20261101\t0\t\n")
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("claude", calls)
+        self.assertIn(f"from CLI catalogs ({self.state / 'catalog.new'})", self.fake_text("review-prompt"))
+        self.assertNotIn(f"from CLI catalogs ({self.state / 'catalog.txt'})", self.fake_text("review-prompt"))
 
     def test_retired_all_installed_codex_models_uses_trusted_runner_with_pr_model(self):
         self.main_baseline()
