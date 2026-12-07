@@ -71,14 +71,22 @@ agy_raw="$(timeout 120 agy models </dev/null | awk -F'\t' 'NF > 1 { print $1 }')
 agy_ids() { sed -E "s/-($levels)\$//" <<<"$agy_raw"; }
 opencode_ids() { timeout 120 opencode models --standalone </dev/null | sed -n 's#^opencode-go/##p'; }
 effort_lines() { # "effort PROVIDER MODEL LEVEL": never mistaken for a model id (has spaces)
-  jq -r '
-    .models[]
-    | select(type == "object" and (.slug | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._:/-]*\\z")))
-    | .slug as $m
-    | (.supported_reasoning_levels // [])[]
-    | select(type == "object" and (.effort | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._:/-]*\\z")))
-    | "effort codex \($m) \(.effort)"
-  ' "$codex_cache"
+  local codex_eff
+  codex_eff="$(jq -r '
+    if ((.models | type) == "array") and all(.models[];
+      type == "object"
+      and (.slug | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._:/-]*\\z"))
+      and ((.supported_reasoning_levels == null)
+           or (((.supported_reasoning_levels | type) == "array")
+               and all(.supported_reasoning_levels[];
+                 type == "object" and (.effort | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._:/-]*\\z")))))
+    ) then
+      .models[] | .slug as $m | (.supported_reasoning_levels // [])[] | "effort codex \($m) \(.effort)"
+    else
+      error("invalid codex supported_reasoning_levels")
+    end
+  ' "$codex_cache")" || return 1
+  [[ -z $codex_eff ]] || printf '%s\n' "$codex_eff"
   sed -nE "s/^(.+)-($levels)\$/effort agy \1 \2/p" <<<"$agy_raw"
 }
 efforts_h='effort levels (codex cache, agy models)'
@@ -257,14 +265,10 @@ ci_gate() { # 0 every CI run of this PR branch at $head passed, 1 a run failed (
     return 1
   done
 }
-codex_effort_for_model() { # model cat_file [exact_only]: best supported run-codex effort, or failure
-  local model=$1 cat_file=$2 exact=${3:-0} listed lvl
-  listed="$(awk -v m="$model" '$1 == "effort" && $2 == "codex" && $3 == m { print $4 }' "$cat_file")"
-  if [[ -z $listed ]]; then
-    [[ $exact == 0 ]] || return 1
-    printf 'medium\n'
-    return 0
-  fi
+codex_effort_for_model() { # model effort_file: best confirmed run-codex effort, or failure
+  local model=$1 effort_file=$2 listed lvl
+  listed="$(awk -v m="$model" '$1 == "effort" && $2 == "codex" && $3 == m { print $4 }' "$effort_file")"
+  [[ -n $listed ]] || return 1
   for lvl in medium high low xhigh max ultra; do
     [[ $lvl != ultra || $model == *-astra ]] || continue
     if grep -qxF -- "$lvl" <<<"$listed"; then
@@ -274,12 +278,12 @@ codex_effort_for_model() { # model cat_file [exact_only]: best supported run-cod
   done
   return 1
 }
-codex_live_from_list() { # catalog_ids cat_file exact_only: reads candidate models on stdin, prints "MODEL<tab>EFFORT"
-  local catalog_ids=$1 cat_file=$2 exact=$3 candidate eff
+codex_live_from_list() { # catalog_ids effort_file: reads candidate models on stdin, prints "MODEL<tab>EFFORT"
+  local catalog_ids=$1 effort_file=$2 candidate eff
   while IFS= read -r candidate; do
     [[ -n $candidate ]] || continue
     [[ $candidate =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*$ ]] || continue
-    if grep -qxF -- "$candidate" <<<"$catalog_ids" && eff="$(codex_effort_for_model "$candidate" "$cat_file" "$exact")"; then
+    if grep -qxF -- "$candidate" <<<"$catalog_ids" && eff="$(codex_effort_for_model "$candidate" "$effort_file")"; then
       printf '%s\t%s\n' "$candidate" "$eff"
       return 0
     fi
@@ -316,7 +320,7 @@ review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error o
     need_fallback=0
     if [[ -n $codex_default ]]; then
       if grep -qxF -- "$codex_default" <<<"$codex_ids_now" && grep -qxF -- "$codex_default" <<<"$mmo_cands"; then
-        if ! codex_effort="$(codex_effort_for_model "$codex_default" "$STATE/live-efforts.txt" 0)"; then
+        if ! codex_effort="$(codex_effort_for_model "$codex_default" "$STATE/live-efforts.txt")"; then
           need_fallback=1
         elif [[ $codex_effort != medium ]]; then
           log "review gate: Codex default $codex_default lacks medium; using effort $codex_effort"
@@ -330,12 +334,12 @@ review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error o
       wt_mmo="$wt/plugins/multi-model-orchestrator/scripts"
       wt_cands="$(codex_wt_candidates "$wt_mmo")"
       found=0
-      if pair="$(codex_live_from_list "$codex_ids_now" "$STATE/live-efforts.txt" 1 <<<"$mmo_cands")"; then
+      if pair="$(codex_live_from_list "$codex_ids_now" "$STATE/live-efforts.txt" <<<"$mmo_cands")"; then
         IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
         log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort)"
         rev_cmd=("$reviewer" --model "$codex_live" --effort "$codex_effort")
         found=1
-      elif pair="$(codex_live_from_list "$codex_ids_now" "$STATE/live-efforts.txt" 1 <<<"$wt_cands")"; then
+      elif pair="$(codex_live_from_list "$codex_ids_now" "$STATE/live-efforts.txt" <<<"$wt_cands")"; then
         IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
         printf 'codex\t%s\tdirect-pin\n' "$codex_live" >"$STATE/review-catalog.tsv"
         log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort) via trusted runner"

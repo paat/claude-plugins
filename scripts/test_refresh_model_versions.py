@@ -2252,6 +2252,63 @@ exec bash -s -- "$@"
         self.assertEqual(self.fake_text("codex-args"), "")
         self.assertTrue((self.state / "open-pr.tsv").exists())
 
+    def test_live_codex_default_without_confirmed_effort_falls_back_to_confirmed_model(self):
+        self.main_baseline()
+        cache = self.temp / "home/.codex/models_cache.json"
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-6.2-astra"},
+                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+            ]
+        }))
+        self.prepare_gates()
+        codex_stub = self.temp / "home/.local/bin/codex"
+        codex_stub.write_text(
+            '#!/usr/bin/env bash\n'
+            'printf "%s\\n" "$*" > "$HOME/fake/codex-args"\n'
+            'out=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi\n'
+            'done\n'
+            'printf "Looks good.\\nAPPROVE\\n" > "$out"\n'
+        )
+        codex_stub.chmod(0o755)
+        env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
+        result, _ = self.main_script(env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("-m gpt-6-astra", self.fake_text("codex-args"))
+        self.assertIn('model_reasoning_effort="high"', self.fake_text("codex-args"))
+        self.assertNotIn("gpt-6.2-astra", self.fake_text("codex-args"))
+
+    def test_malformed_effort_list_skips_snapshot_without_removing_valid_efforts(self):
+        self.main_baseline()
+        cache = self.temp / "home/.codex/models_cache.json"
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "medium"}]},
+                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.1-sol"},
+            ]
+        }))
+        self.prepare_gates()
+        seed, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(seed.returncode, 0, seed.stdout + seed.stderr)
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": "bad"},
+                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.1-sol"},
+            ]
+        }))
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("skip: no effort levels (codex cache, agy models) catalog", result.stdout)
+        self.assertIn("no material model change; zero model calls", result.stdout)
+        self.assertNotIn("claude", calls)
+        self.assertEqual((self.state / "live-efforts.txt").read_text(), "")
+        self.assertEqual((self.state / "catalog-changes.txt").read_text(), "")
+        self.assertIn("effort codex gpt-6-astra high", (self.state / "catalog.txt").read_text())
+
     def test_resume_merged_pr_retains_state_on_diff_failure(self):
         self.main_baseline()
         self.prepare_gates()
