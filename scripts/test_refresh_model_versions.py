@@ -2154,17 +2154,29 @@ exec bash -s -- "$@"
         self.prepare_gates()
         before = (self.state / "catalog.txt").read_bytes()
         cache = self.temp / "home/.codex/models_cache.json"
-        cache.write_text(json.dumps({
-            "models": [
-                {},
-                {"slug": "gpt-6.1-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
-            ]
-        }))
+        for bad_models in (
+            [{}, {"slug": "gpt-6.1-sol", "supported_reasoning_levels": [{"effort": "medium"}]}],
+            [{"slug": "gpt-6.2-astra\n", "supported_reasoning_levels": [{"effort": "medium"}]}],
+        ):
+            cache.write_text(json.dumps({"models": bad_models}))
+            result, calls = self.main_script(env=self.gate_env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("FAIL: empty codex", result.stdout)
+            self.assertNotIn("claude", calls)
+            self.assertEqual((self.state / "catalog.txt").read_bytes(), before)
+
+    def test_new_codex_effort_level_triggers_refresh(self):
+        self.main_baseline()
+        self.prepare_gates()
+        self.set_codex_levels(["medium"])
+        seed, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(seed.returncode, 0, seed.stdout + seed.stderr)
+        self.set_codex_levels(["medium", "extreme"])
         result, calls = self.main_script(env=self.gate_env)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("FAIL: empty codex", result.stdout)
-        self.assertNotIn("claude", calls)
-        self.assertEqual((self.state / "catalog.txt").read_bytes(), before)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls.count("claude"), 1)
+        changes = (self.state / "catalog-changes.txt").read_text()
+        self.assertIn("new_cli_effort\tcodex\tgpt-6-astra\textreme", changes)
 
     def test_proposed_runner_default_outside_pool_or_catalog_fails_closed(self):
         self.main_baseline()
@@ -2207,6 +2219,36 @@ exec bash -s -- "$@"
         result, _ = self.main_script(env=env)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("no live compatible Codex reviewer model found", result.stdout)
+        self.assertEqual(self.fake_text("codex-args"), "")
+        self.assertTrue((self.state / "open-pr.tsv").exists())
+
+    def test_retired_codex_fallback_ignores_carried_forward_effort_section(self):
+        self.main_baseline()
+        # Drop agy effort suffixes too so carry-forward copies prior effort codex rows into catalog.new.
+        agy_bin = self.temp / "home/.local/bin/agy"
+        agy_bin.write_text('#!/usr/bin/env bash\nprintf \'agy\\n\' >> "$EXTERNAL_CALLS"\nprintf \'gemini-3.8-flash\\tGemini\\n\'\n')
+        agy_bin.chmod(0o755)
+        cache = self.temp / "home/.codex/models_cache.json"
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "medium"}]},
+                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.1-sol"},
+            ]
+        }))
+        self.prepare_gates()
+        seed, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(seed.returncode, 0, seed.stdout + seed.stderr)
+        self.assertIn("effort codex gpt-6-astra high", (self.state / "catalog.txt").read_text())
+        cache.write_text(json.dumps({"models": [{"slug": "gpt-6-astra"}]}))
+        codex_stub = self.temp / "home/.local/bin/codex"
+        codex_stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "$HOME/fake/codex-args"\nexit 1\n')
+        codex_stub.chmod(0o755)
+        env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
+        result, _ = self.main_script(env=env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no live compatible Codex reviewer model found", result.stdout)
+        self.assertIn("effort codex gpt-6-astra high", (self.state / "catalog.txt").read_text())
         self.assertEqual(self.fake_text("codex-args"), "")
         self.assertTrue((self.state / "open-pr.tsv").exists())
 

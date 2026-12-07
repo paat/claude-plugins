@@ -58,7 +58,7 @@ codex_cache="$HOME/.codex/models_cache.json"
 codex_ids() {
   jq -er '
     if ((.models | type) == "array") and ((.models | length) > 0) and
-       all(.models[]; type == "object" and (.slug | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._:/-]*$"))) then
+       all(.models[]; type == "object" and (.slug | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._:/-]*\\z"))) then
       .models[].slug
     else
       error("invalid codex models_cache.json")
@@ -71,12 +71,12 @@ agy_raw="$(timeout 120 agy models </dev/null | awk -F'\t' 'NF > 1 { print $1 }')
 agy_ids() { sed -E "s/-($levels)\$//" <<<"$agy_raw"; }
 opencode_ids() { timeout 120 opencode models --standalone </dev/null | sed -n 's#^opencode-go/##p'; }
 effort_lines() { # "effort PROVIDER MODEL LEVEL": never mistaken for a model id (has spaces)
-  jq -r --arg lv "$levels" '
+  jq -r '
     .models[]
-    | select(type == "object" and (.slug | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._:/-]*$")))
+    | select(type == "object" and (.slug | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._:/-]*\\z")))
     | .slug as $m
     | (.supported_reasoning_levels // [])[]
-    | select(type == "object" and (.effort | type == "string" and test("^(" + $lv + ")$")))
+    | select(type == "object" and (.effort | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._:/-]*\\z")))
     | "effort codex \($m) \(.effort)"
   ' "$codex_cache"
   sed -nE "s/^(.+)-($levels)\$/effort agy \1 \2/p" <<<"$agy_raw"
@@ -89,6 +89,10 @@ section "grok (grok models)" grok_ids
 section "agy (agy models)" agy_ids
 section optional "opencode (opencode models)" opencode_ids
 section optional "$efforts_h" effort_lines
+: >"$STATE/live-efforts.txt"
+if grep -qxF "## $efforts_h" "$STATE/catalog.new"; then
+  section_block "$efforts_h" "$STATE/catalog.new" >"$STATE/live-efforts.txt"
+fi
 # First sight of the effort section seeds it, and strips the effort suffix from the stored agy ids
 # so the new agy stems are not all "new"; the old suffixed ids made the same models.
 if grep -qxF "## $efforts_h" "$STATE/catalog.new" && ! grep -qxF "## $efforts_h" "$facts"; then
@@ -312,7 +316,7 @@ review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error o
     need_fallback=0
     if [[ -n $codex_default ]]; then
       if grep -qxF -- "$codex_default" <<<"$codex_ids_now" && grep -qxF -- "$codex_default" <<<"$mmo_cands"; then
-        if ! codex_effort="$(codex_effort_for_model "$codex_default" "$cat_file" 0)"; then
+        if ! codex_effort="$(codex_effort_for_model "$codex_default" "$STATE/live-efforts.txt" 0)"; then
           need_fallback=1
         elif [[ $codex_effort != medium ]]; then
           log "review gate: Codex default $codex_default lacks medium; using effort $codex_effort"
@@ -326,12 +330,12 @@ review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error o
       wt_mmo="$wt/plugins/multi-model-orchestrator/scripts"
       wt_cands="$(codex_wt_candidates "$wt_mmo")"
       found=0
-      if pair="$(codex_live_from_list "$codex_ids_now" "$cat_file" 1 <<<"$mmo_cands")"; then
+      if pair="$(codex_live_from_list "$codex_ids_now" "$STATE/live-efforts.txt" 1 <<<"$mmo_cands")"; then
         IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
         log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort)"
         rev_cmd=("$reviewer" --model "$codex_live" --effort "$codex_effort")
         found=1
-      elif pair="$(codex_live_from_list "$codex_ids_now" "$cat_file" 1 <<<"$wt_cands")"; then
+      elif pair="$(codex_live_from_list "$codex_ids_now" "$STATE/live-efforts.txt" 1 <<<"$wt_cands")"; then
         IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
         printf 'codex\t%s\tdirect-pin\n' "$codex_live" >"$STATE/review-catalog.tsv"
         log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort) via trusted runner"
