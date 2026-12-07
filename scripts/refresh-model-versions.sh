@@ -237,10 +237,11 @@ ci_gate() { # 0 every CI run of this PR branch at $head passed, 1 a run failed (
     return 1
   done
 }
-codex_effort_for_model() { # model cat_file: best supported run-codex effort for model, or failure if incompatible
-  local model=$1 cat_file=$2 listed lvl
+codex_effort_for_model() { # model cat_file [exact_only]: best supported run-codex effort, or failure
+  local model=$1 cat_file=$2 exact=${3:-0} listed lvl
   listed="$(awk -v m="$model" '$1 == "effort" && $2 == "codex" && $3 == m { print $4 }' "$cat_file")"
   if [[ -z $listed ]]; then
+    [[ $exact == 0 ]] || return 1
     printf 'medium\n'
     return 0
   fi
@@ -253,12 +254,12 @@ codex_effort_for_model() { # model cat_file: best supported run-codex effort for
   done
   return 1
 }
-codex_live_from_list() { # catalog_ids cat_file: reads candidate models on stdin, prints "MODEL<tab>EFFORT"
-  local catalog_ids=$1 cat_file=$2 candidate eff
+codex_live_from_list() { # catalog_ids cat_file exact_only: reads candidate models on stdin, prints "MODEL<tab>EFFORT"
+  local catalog_ids=$1 cat_file=$2 exact=$3 candidate eff
   while IFS= read -r candidate; do
     [[ -n $candidate ]] || continue
     [[ $candidate =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*$ ]] || continue
-    if grep -qxF -- "$candidate" <<<"$catalog_ids" && eff="$(codex_effort_for_model "$candidate" "$cat_file")"; then
+    if grep -qxF -- "$candidate" <<<"$catalog_ids" && eff="$(codex_effort_for_model "$candidate" "$cat_file" "$exact")"; then
       printf '%s\t%s\n' "$candidate" "$eff"
       return 0
     fi
@@ -277,25 +278,44 @@ codex_wt_candidates() { # wt_mmo: extract candidate Codex model IDs purely as da
   fi
 }
 review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error or no final verdict line
-  local intent last cat_file codex_default codex_ids_now pair codex_live codex_effort wt_mmo
+  local intent last cat_file codex_default codex_ids_now pair codex_live codex_effort wt_mmo need_fallback mmo_cands wt_cands exact
   local -a rev_cmd=("$reviewer")
   if [[ $reviewer == "$mmo/run-codex.sh" ]]; then
     cat_file="$STATE/catalog.new"
     [[ -s $cat_file ]] || cat_file="$facts"
     codex_default="$(cli_default_id codex)"
     codex_ids_now="$(cli_section_ids "codex (~/.codex/models_cache.json)" "$cat_file")"
-    if [[ -n $codex_default ]] && ! grep -qxF -- "$codex_default" <<<"$codex_ids_now"; then
-      wt_mmo="$wt/plugins/multi-model-orchestrator/scripts"
-      if pair="$(bash -c '. "$1/lib-catalog.sh" && mmo_catalog_models codex' _ "$mmo" 2>/dev/null | codex_live_from_list "$codex_ids_now" "$cat_file")"; then
-        IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
-        log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort)"
-        rev_cmd=("$reviewer" --model "$codex_live" --effort "$codex_effort")
-      elif pair="$(codex_wt_candidates "$wt_mmo" | codex_live_from_list "$codex_ids_now" "$cat_file")"; then
-        IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
-        printf 'codex\t%s\tdirect-pin\n' "$codex_live" >"$STATE/review-catalog.tsv"
-        log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort) via trusted runner"
-        rev_cmd=(env "MMO_MODEL_CATALOG=$STATE/review-catalog.tsv" "$reviewer" --model "$codex_live" --effort "$codex_effort")
+    need_fallback=0
+    if [[ -n $codex_default ]]; then
+      if grep -qxF -- "$codex_default" <<<"$codex_ids_now"; then
+        if ! codex_effort="$(codex_effort_for_model "$codex_default" "$cat_file" 0)"; then
+          need_fallback=1
+        elif [[ $codex_effort != medium ]]; then
+          log "review gate: Codex default $codex_default lacks medium; using effort $codex_effort"
+          rev_cmd=("$reviewer" --effort "$codex_effort")
+        fi
+      else
+        need_fallback=1
       fi
+    fi
+    if [[ $need_fallback == 1 ]]; then
+      wt_mmo="$wt/plugins/multi-model-orchestrator/scripts"
+      mmo_cands="$(bash -c '. "$1/lib-catalog.sh" && mmo_catalog_models codex' _ "$mmo" 2>/dev/null || true)"
+      wt_cands="$(codex_wt_candidates "$wt_mmo")"
+      for exact in 1 0; do
+        if pair="$(codex_live_from_list "$codex_ids_now" "$cat_file" "$exact" <<<"$mmo_cands")"; then
+          IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
+          log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort)"
+          rev_cmd=("$reviewer" --model "$codex_live" --effort "$codex_effort")
+          break
+        elif pair="$(codex_live_from_list "$codex_ids_now" "$cat_file" "$exact" <<<"$wt_cands")"; then
+          IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
+          printf 'codex\t%s\tdirect-pin\n' "$codex_live" >"$STATE/review-catalog.tsv"
+          log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort) via trusted runner"
+          rev_cmd=(env "MMO_MODEL_CATALOG=$STATE/review-catalog.tsv" "$reviewer" --model "$codex_live" --effort "$codex_effort")
+          break
+        fi
+      done
     fi
   fi
   intent="$(gh pr view "$pr" --json title,body -q '.title + "\n\n" + .body')" || return 2
@@ -431,8 +451,17 @@ fleet_refresh() { # old new: refresh each plugin whose version changed between t
   if [[ $failed == 1 ]]; then log 'FAIL: fleet refresh; the merge stands'; return 1; fi
 }
 sync_repo_main() { # fast-forward clean main checkout so host/container marketplaces see merged commits
-  [[ $(git -C "$REPO" branch --show-current 2>/dev/null) == main ]] || return 0
-  [[ -z $(git -C "$REPO" status --porcelain 2>/dev/null) ]] || return 0
+  local cur_branch status_out
+  if ! cur_branch="$(git -C "$REPO" branch --show-current 2>/dev/null)"; then
+    log "FAIL: could not inspect $REPO branch; the merge stands"
+    return 1
+  fi
+  [[ $cur_branch == main ]] || return 0
+  if ! status_out="$(git -C "$REPO" status --porcelain 2>/dev/null)"; then
+    log "FAIL: could not inspect $REPO status; the merge stands"
+    return 1
+  fi
+  [[ -z $status_out ]] || return 0
   if ! git -C "$REPO" fetch -q origin main || ! git -C "$REPO" merge --ff-only -q origin/main; then
     log "FAIL: could not fast-forward $REPO main; the merge stands"
     return 1

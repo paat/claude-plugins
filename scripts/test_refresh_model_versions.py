@@ -1686,6 +1686,26 @@ exec bash -s -- "$@"
         self.assertNotEqual(diverged.returncode, 0)
         self.assertIn("FAIL: could not fast-forward", diverged.stdout)
 
+        # Git inspection failures (branch or status exit non-zero with empty stdout) must fail loudly.
+        bad_git_dir = self.temp / "bad-git"
+        bad_git_dir.mkdir()
+        (bad_git_dir / "git").write_text('#!/usr/bin/env bash\nexit 128\n')
+        (bad_git_dir / "git").chmod(0o755)
+        bad_branch = subprocess.run(
+            ["bash", "-c", f"set -Eeuo pipefail; PATH={bad_git_dir!s}:$PATH; REPO={local!s}; log() {{ printf '%s\\n' \"$*\"; }}; {fn_src}; sync_repo_main"],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(bad_branch.returncode, 0)
+        self.assertIn("FAIL: could not inspect", bad_branch.stdout)
+        (bad_git_dir / "git").write_text('#!/usr/bin/env bash\nif [[ $* == *"branch --show-current"* ]]; then echo main; exit 0; fi\nexit 128\n')
+        (bad_git_dir / "git").chmod(0o755)
+        bad_status = subprocess.run(
+            ["bash", "-c", f"set -Eeuo pipefail; PATH={bad_git_dir!s}:$PATH; REPO={local!s}; log() {{ printf '%s\\n' \"$*\"; }}; {fn_src}; sync_repo_main"],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(bad_status.returncode, 0)
+        self.assertIn("FAIL: could not inspect", bad_status.stdout)
+
     def test_sync_repo_main_failure_retains_pr_state_and_retries_on_resume(self):
         self.main_baseline()
         self.add_codex_model()
@@ -1793,6 +1813,57 @@ exec bash -s -- "$@"
         self.assertNotIn("gpt-6.2-astra", self.fake_text("codex-args"))
         self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
         self.assertEqual(calls.count("claude"), 1)
+
+    def test_retired_codex_default_prefers_confirmed_effort_and_handles_live_default_without_medium(self):
+        self.main_baseline()
+        self.prepare_gates()
+        codex_stub = self.temp / "home/.local/bin/codex"
+        codex_stub.write_text(
+            '#!/usr/bin/env bash\n'
+            'printf "%s\\n" "$*" > "$HOME/fake/codex-args"\n'
+            'out="" model="" effort=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  case "$1" in\n'
+            '    -o) out="$2"; shift 2 ;;\n'
+            '    -m) model="$2"; shift 2 ;;\n'
+            '    -c) case "$2" in model_reasoning_effort=*) effort="${2#model_reasoning_effort=}"; effort="${effort//\\"/}" ;; esac; shift 2 ;;\n'
+            '    *) shift ;;\n'
+            '  esac\n'
+            'done\n'
+            'jq -e --arg m "$model" --arg e "$effort" \\\n'
+            '  \'.models[] | select(.slug == $m) | (.supported_reasoning_levels // []) | any(.effort == $e)\' \\\n'
+            '  "$HOME/.codex/models_cache.json" >/dev/null || { echo "unsupported $model/$effort" >&2; exit 1; }\n'
+            'printf "Looks good.\\nAPPROVE\\n" > "$out"\n'
+        )
+        codex_stub.chmod(0o755)
+        env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
+
+        # Case 1: gpt-6-astra lacks effort metadata while gpt-6.2-sol explicitly supports medium.
+        cache = self.temp / "home/.codex/models_cache.json"
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-6-astra"},
+                {"slug": "gpt-6.2-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
+            ]
+        }))
+        r1, _ = self.main_script(env=env)
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        self.assertIn("using live model gpt-6.2-sol (medium)", r1.stdout)
+        self.assertIn("-m gpt-6.2-sol", self.fake_text("codex-args"))
+
+        # Case 2: live default gpt-6.2-astra drops medium, supporting only high.
+        (self.fake / "pr-opened").unlink(missing_ok=True)
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.1-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
+            ]
+        }))
+        r2, _ = self.main_script(env=env)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertIn("Codex default gpt-6.2-astra lacks medium; using effort high", r2.stdout)
+        self.assertIn("-m gpt-6.2-astra", self.fake_text("codex-args"))
+        self.assertIn('model_reasoning_effort="high"', self.fake_text("codex-args"))
 
     def test_retired_all_installed_codex_models_uses_trusted_runner_with_pr_model(self):
         self.main_baseline()
