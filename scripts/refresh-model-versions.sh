@@ -237,23 +237,47 @@ ci_gate() { # 0 every CI run of this PR branch at $head passed, 1 a run failed (
     return 1
   done
 }
-codex_live_for_dir() { # scripts_dir catalog_ids: first supported codex model present in catalog_ids
-  local dir=$1 catalog_ids=$2 candidate
-  [[ -r $dir/lib-catalog.sh ]] || return 1
-  while IFS= read -r candidate; do
-    [[ -n $candidate ]] || continue
-    if grep -qxF -- "$candidate" <<<"$catalog_ids"; then
-      printf '%s\n' "$candidate"
+codex_effort_for_model() { # model cat_file: best supported run-codex effort for model, or failure if incompatible
+  local model=$1 cat_file=$2 listed lvl
+  listed="$(awk -v m="$model" '$1 == "effort" && $2 == "codex" && $3 == m { print $4 }' "$cat_file")"
+  if [[ -z $listed ]]; then
+    printf 'medium\n'
+    return 0
+  fi
+  for lvl in medium high low xhigh max ultra; do
+    [[ $lvl != ultra || $model == *-astra ]] || continue
+    if grep -qxF -- "$lvl" <<<"$listed"; then
+      printf '%s\n' "$lvl"
       return 0
     fi
-  done < <(
-    sed -nE 's/^model="\$\{MMO_[A-Z]+_MODEL:-([^}]+)\}"$/\1/p' "$dir/run-codex.sh" 2>/dev/null || true
-    bash -c '. "$1/lib-catalog.sh" && mmo_catalog_models codex' _ "$dir" 2>/dev/null || true
-  )
+  done
   return 1
 }
+codex_live_from_list() { # catalog_ids cat_file: reads candidate models on stdin, prints "MODEL<tab>EFFORT"
+  local catalog_ids=$1 cat_file=$2 candidate eff
+  while IFS= read -r candidate; do
+    [[ -n $candidate ]] || continue
+    [[ $candidate =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*$ ]] || continue
+    if grep -qxF -- "$candidate" <<<"$catalog_ids" && eff="$(codex_effort_for_model "$candidate" "$cat_file")"; then
+      printf '%s\t%s\n' "$candidate" "$eff"
+      return 0
+    fi
+  done
+  return 1
+}
+codex_wt_candidates() { # wt_mmo: extract candidate Codex model IDs purely as data (no script execution)
+  local dir=$1
+  sed -nE 's/^model="\$\{MMO_[A-Z]+_MODEL:-([A-Za-z0-9][A-Za-z0-9._:\/-]*)\}"$/\1/p' "$dir/run-codex.sh" 2>/dev/null || true
+  if [[ -r $dir/pool-tiers.tsv ]]; then
+    awk -F '\t' '!/^[[:space:]]*(#|$)/ && $2 == "codex" { m[$1] = m[$1] $3 "\n" }
+      END { split("T4 T3 T2 T1", t, " "); for (i = 1; i <= 4; i++) printf "%s", m[t[i]] }' "$dir/pool-tiers.tsv"
+  fi
+  if [[ -r $dir/model-catalog.tsv ]]; then
+    awk -F '\t' '!/^[[:space:]]*(#|$)/ && $1 == "codex" && $2 != "*" { print $2 }' "$dir/model-catalog.tsv"
+  fi
+}
 review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error or no final verdict line
-  local intent last cat_file codex_default codex_ids_now codex_live wt_mmo
+  local intent last cat_file codex_default codex_ids_now pair codex_live codex_effort wt_mmo
   local -a rev_cmd=("$reviewer")
   if [[ $reviewer == "$mmo/run-codex.sh" ]]; then
     cat_file="$STATE/catalog.new"
@@ -262,12 +286,15 @@ review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error o
     codex_ids_now="$(cli_section_ids "codex (~/.codex/models_cache.json)" "$cat_file")"
     if [[ -n $codex_default ]] && ! grep -qxF -- "$codex_default" <<<"$codex_ids_now"; then
       wt_mmo="$wt/plugins/multi-model-orchestrator/scripts"
-      if codex_live="$(codex_live_for_dir "$mmo" "$codex_ids_now")"; then
-        log "review gate: retired Codex default $codex_default; using live model $codex_live"
-        rev_cmd=("$reviewer" --model "$codex_live")
-      elif codex_live="$(codex_live_for_dir "$wt_mmo" "$codex_ids_now")"; then
-        log "review gate: retired Codex default $codex_default; using live model $codex_live from PR worktree"
-        rev_cmd=("$wt_mmo/run-codex.sh" --model "$codex_live")
+      if pair="$(bash -c '. "$1/lib-catalog.sh" && mmo_catalog_models codex' _ "$mmo" 2>/dev/null | codex_live_from_list "$codex_ids_now" "$cat_file")"; then
+        IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
+        log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort)"
+        rev_cmd=("$reviewer" --model "$codex_live" --effort "$codex_effort")
+      elif pair="$(codex_wt_candidates "$wt_mmo" | codex_live_from_list "$codex_ids_now" "$cat_file")"; then
+        IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
+        printf 'codex\t%s\tdirect-pin\n' "$codex_live" >"$STATE/review-catalog.tsv"
+        log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort) via trusted runner"
+        rev_cmd=(env "MMO_MODEL_CATALOG=$STATE/review-catalog.tsv" "$reviewer" --model "$codex_live" --effort "$codex_effort")
       fi
     fi
   fi

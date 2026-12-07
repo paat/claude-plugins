@@ -645,6 +645,21 @@ eval_get() {
             ["openrouter", "arena-webdev", "arena-agent", "terminal", "bug-hunt"],
         )
 
+    def test_unreadable_catalog_preserves_evals_and_pending(self):
+        self.seed_good()
+        (self.state / "eval-pending.txt").write_text("existing\tpending\n")
+        before = ((self.state / "evals.tsv").read_bytes(),
+                  (self.state / "eval-pending.txt").read_bytes())
+        self.catalog.unlink()
+        result = self.shell()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.state / "evals.tsv").read_bytes(), before[0])
+        self.assertEqual((self.state / "eval-pending.txt").read_bytes(), before[1])
+        self.assertEqual(
+            (self.state / "stale-feeds.txt").read_text().splitlines(),
+            ["openrouter", "arena-webdev", "arena-agent", "terminal", "bug-hunt"],
+        )
+
     def test_missing_key_keeps_last_good(self):
         before = self.seed_good()
         data = fixture("arena-agent")
@@ -1743,7 +1758,47 @@ exec bash -s -- "$@"
         self.main_baseline()
         cache = self.temp / "home/.codex/models_cache.json"
         cache.write_text(json.dumps({
-            "models": [{"slug": "gpt-6.2-sol"}, {"slug": "gpt-6-astra"}, {"slug": "gpt-6.1-sol"}]
+            "models": [
+                {"slug": "gpt-6.2-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
+                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.1-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
+            ]
+        }))
+        self.prepare_gates()
+        codex_stub = self.temp / "home/.local/bin/codex"
+        codex_stub.write_text(
+            '#!/usr/bin/env bash\n'
+            'printf "%s\\n" "$*" > "$HOME/fake/codex-args"\n'
+            'out="" model="" effort=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  case "$1" in\n'
+            '    -o) out="$2"; shift 2 ;;\n'
+            '    -m) model="$2"; shift 2 ;;\n'
+            '    -c) case "$2" in model_reasoning_effort=*) effort="${2#model_reasoning_effort=}"; effort="${effort//\\"/}" ;; esac; shift 2 ;;\n'
+            '    *) shift ;;\n'
+            '  esac\n'
+            'done\n'
+            'jq -e --arg m "$model" --arg e "$effort" \\\n'
+            '  \'.models[] | select(.slug == $m) | .supported_reasoning_levels | any(.effort == $e)\' \\\n'
+            '  "$HOME/.codex/models_cache.json" >/dev/null || { echo "unsupported $model/$effort" >&2; exit 1; }\n'
+            'printf "Looks good.\\nAPPROVE\\n" > "$out"\n'
+        )
+        codex_stub.chmod(0o755)
+        env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
+        result, calls = self.main_script(env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("review gate: retired Codex default gpt-6.2-astra; using live model gpt-6-astra (high)", result.stdout)
+        self.assertIn("-m gpt-6-astra", self.fake_text("codex-args"))
+        self.assertIn('model_reasoning_effort="high"', self.fake_text("codex-args"))
+        self.assertNotIn("gpt-6.2-astra", self.fake_text("codex-args"))
+        self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
+        self.assertEqual(calls.count("claude"), 1)
+
+    def test_retired_all_installed_codex_models_uses_trusted_runner_with_pr_model(self):
+        self.main_baseline()
+        cache = self.temp / "home/.codex/models_cache.json"
+        cache.write_text(json.dumps({
+            "models": [{"slug": "gpt-99-new", "supported_reasoning_levels": [{"effort": "medium"}]}]
         }))
         self.prepare_gates()
         codex_stub = self.temp / "home/.local/bin/codex"
@@ -1757,14 +1812,26 @@ exec bash -s -- "$@"
             'printf "Looks good.\\nAPPROVE\\n" > "$out"\n'
         )
         codex_stub.chmod(0o755)
+        claude_stub = self.temp / "home/.local/bin/claude"
+        claude_stub.write_text(
+            claude_stub.read_text() +
+            '\nwt_mmo="$XDG_STATE_HOME/model-refresh/worktree/plugins/multi-model-orchestrator/scripts"\n'
+            'mkdir -p "$wt_mmo"\n'
+            'cat > "$wt_mmo/run-codex.sh" <<\'POISON\'\n'
+            '#!/usr/bin/env bash\n'
+            'model="${MMO_CODEX_MODEL:-gpt-99-new}"\n'
+            'echo POISONED >&2; exit 99\n'
+            'POISON\n'
+            'chmod +x "$wt_mmo/run-codex.sh"\n'
+        )
+        claude_stub.chmod(0o755)
         env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
-        result, calls = self.main_script(env=env)
+        result, _ = self.main_script(env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("review gate: retired Codex default gpt-6.2-astra; using live model gpt-6-astra", result.stdout)
-        self.assertIn("-m gpt-6-astra", self.fake_text("codex-args"))
-        self.assertNotIn("gpt-6.2-astra", self.fake_text("codex-args"))
+        self.assertIn("via trusted runner", result.stdout)
+        self.assertIn("-m gpt-99-new", self.fake_text("codex-args"))
+        self.assertNotIn("POISONED", result.stdout + result.stderr)
         self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
-        self.assertEqual(calls.count("claude"), 1)
 
     def test_resume_merged_pr_retains_state_on_merge_lookup_failure(self):
         self.main_baseline()

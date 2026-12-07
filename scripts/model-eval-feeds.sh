@@ -67,7 +67,7 @@ refresh_feeds() {
   stale_file="$STATE/stale-feeds.txt"
   stale_feeds_all() { printf '%s\n' "${feeds[@]}" >"$stale_file"; }
   scratch=$(mktemp -d "$STATE/feeds.XXXXXX") || { stale_feeds_all; return 1; }
-  { cat "$catalog"; awk -F '\t' '!/^#/ && NF >= 3 {print $3}' "$pool"; } >"$scratch/ids" || {
+  { cat "$catalog" && awk -F '\t' '!/^#/ && NF >= 3 {print $3}' "$pool"; } >"$scratch/ids" || {
     stale_feeds_all
     rm -rf "$scratch"
     return 1
