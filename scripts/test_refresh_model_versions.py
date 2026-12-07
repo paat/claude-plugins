@@ -1865,6 +1865,22 @@ exec bash -s -- "$@"
         self.assertIn("-m gpt-6.2-astra", self.fake_text("codex-args"))
         self.assertIn('model_reasoning_effort="high"', self.fake_text("codex-args"))
 
+        # Case 3: MMO_CODEX_MODEL override selects gpt-6.1-sol (medium) while gpt-6.2-astra lacks medium.
+        (self.fake / "pr-opened").unlink(missing_ok=True)
+        (self.fake / "codex-args").unlink(missing_ok=True)
+        cache.write_text(json.dumps({
+            "models": [
+                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.1-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
+                {"slug": "gpt-6-sol"},
+            ]
+        }))
+        r3, _ = self.main_script(env={**env, "MMO_CODEX_MODEL": "gpt-6.1-sol"})
+        self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+        self.assertIn("-m gpt-6.1-sol", self.fake_text("codex-args"))
+        self.assertIn('model_reasoning_effort="medium"', self.fake_text("codex-args"))
+        self.assertNotIn("lacks medium", r3.stdout)
+
     def test_retired_all_installed_codex_models_uses_trusted_runner_with_pr_model(self):
         self.main_baseline()
         cache = self.temp / "home/.codex/models_cache.json"

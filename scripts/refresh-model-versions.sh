@@ -283,7 +283,7 @@ review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error o
   if [[ $reviewer == "$mmo/run-codex.sh" ]]; then
     cat_file="$STATE/catalog.new"
     [[ -s $cat_file ]] || cat_file="$facts"
-    codex_default="$(cli_default_id codex)"
+    codex_default="${MMO_CODEX_MODEL:-$(cli_default_id codex)}"
     codex_ids_now="$(cli_section_ids "codex (~/.codex/models_cache.json)" "$cat_file")"
     need_fallback=0
     if [[ -n $codex_default ]]; then
@@ -292,7 +292,7 @@ review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error o
           need_fallback=1
         elif [[ $codex_effort != medium ]]; then
           log "review gate: Codex default $codex_default lacks medium; using effort $codex_effort"
-          rev_cmd=("$reviewer" --effort "$codex_effort")
+          rev_cmd=("$reviewer" --model "$codex_default" --effort "$codex_effort")
         fi
       else
         need_fallback=1
