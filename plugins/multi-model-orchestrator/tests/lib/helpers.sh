@@ -429,6 +429,10 @@ if [ -n "$debug_file" ]; then
       ;;
   esac
 fi
+# Call 1 only. A later resume must not repeat it, so failure class follows the final call.
+if [ "$call_n" -eq 1 ] && [ -n "${STUB_GROK_STDERR:-}" ]; then
+  printf '%s\n' "$STUB_GROK_STDERR" >&2
+fi
 if [ "${STUB_GROK_RESULT:-ok}" = maxturns ]; then
   if [ "$call_n" -le "${STUB_GROK_MAXTURNS_FIRST:-999}" ]; then
     if [ -n "${STUB_GROK_TOUCH:-}" ] && { [ -z "${STUB_GROK_TOUCH_ONCE:-}" ] || [ "$call_n" -eq 1 ]; }; then

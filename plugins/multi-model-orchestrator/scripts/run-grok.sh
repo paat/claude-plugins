@@ -130,13 +130,18 @@ case "$output_file" in
   /dev/*) out_dev="$output_file"; output_file="$runtime_dir/out.txt"; user_out=0 ;;
   *) output_file="$(realpath -m "$output_file")" ;;
 esac
+defaulted_stream=0
 if [ "$stream_log_set" -eq 0 ] && [ "$user_out" -eq 1 ] && { [ "$mode" = review ] || [ "$mode" = advise ] || [ "$mode" = probe ]; }; then
   stream_file="${output_file}.stream"
   stream_log_set=1
+  defaulted_stream=1
 fi
 if [ "$stream_log_set" -eq 1 ]; then
   case "$stream_file" in /dev/*) ;; *) stream_file="$(realpath -m "$stream_file")" ;; esac
 fi
+# leg_paths was captured before this default. Without the stream, a probe --out
+# inside the repo fails rc 7 on its own transcript and a later review diffs it.
+[ "$defaulted_stream" -eq 0 ] || leg_paths+=("$stream_file")
 
 writeback_auth() {
   provider_grok_auth_writeback "$isolated_auth" "$host_auth" "$start_auth_snapshot" run-grok
@@ -160,9 +165,18 @@ provider_grok_write_isolated_config "$isolated_grok_home/config.toml"
 cat > "$request_file"
 [ -s "$request_file" ] || { printf 'run-grok: empty prompt\n' >&2; exit 2; }
 
-# A {timeout} harness-adjustment line reaches only legs with a timeout below the 1200-second default.
+# 240s synthesis reserve: low-effort resumes took 66s, 73s and 146s; medium took 190s (grok-4.7, 2026-12-08).
+# Computed before the prompt so the wall-clock line names the inspection watchdog, not the full --timeout.
+grok_synthesis_reserve=240
+inspect_secs=$run_timeout
+reserve_synthesis=0
+if { [ "$mode" = review ] || [ "$mode" = advise ]; } && [ "$continue_n" -gt 0 ] && [ "$run_timeout" -ge 600 ]; then
+  inspect_secs=$((run_timeout - grok_synthesis_reserve))
+  reserve_synthesis=1
+fi
+# {timeout} reaches the prompt only when that inspection budget is below the 1200s default.
 short_timeout=""
-[ "$run_timeout" -ge 1200 ] || short_timeout="$run_timeout"
+[ "$inspect_secs" -ge 1200 ] || short_timeout="$inspect_secs"
 
 case "$mode" in
   review)
@@ -281,66 +295,6 @@ run_grok_call() {  # run_grok_call SECONDS PROMPT_FILE [extra grok args...]
   cat "$call_err" >> "${output_file}.stderr"
 }
 
-session_id=""
-before=""
-continues=0
-truncated=""
-set +e
-: > "${output_file}.stderr"
-[ "$stream_log_set" -eq 0 ] || : > "$stream_file"
-if [ "$continue_n" -gt 0 ]; then
-  session_id="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
-  session_id="${session_id:0:8}-${session_id:8:4}-4${session_id:13:3}-a${session_id:17:3}-${session_id:20:12}"
-  [ "$mode" != implement ] || before="$(mmo_tree_state "$repo_dir" "${leg_paths[@]}")"
-fi
-[ "$mode" != probe ] || tree_before="$(mmo_tree_state "$repo_dir" "${leg_paths[@]}")"
-# 240s synthesis reserve: low-effort resumes took 66s, 73s and 146s; medium took 190s (grok-4.7, 2026-12-08).
-grok_synthesis_reserve=240
-inspect_secs=$run_timeout
-reserve_synthesis=0
-if { [ "$mode" = review ] || [ "$mode" = advise ]; } && [ "$continue_n" -gt 0 ] && [ "$run_timeout" -ge 600 ]; then
-  inspect_secs=$((run_timeout - grok_synthesis_reserve))
-  reserve_synthesis=1
-fi
-started=$SECONDS
-run_grok_call "$inspect_secs" "$prompt_file" ${inspect_args[@]+"${inspect_args[@]}"} ${session_id:+--session-id "$session_id"}
-inspect_rc=$rc
-hit_turn_cap() {
-  case "$mode:$rc" in review:124|advise:124) return 1 ;; esac
-  [ "$rc" -ne 0 ] && grep -qi 'max turns reached' "$call_err"
-}
-if [ "$mode" != implement ] && hit_turn_cap; then
-  truncated=turns
-fi
-while [ "$continues" -lt "$continue_n" ] && hit_turn_cap; do
-  left=$((run_timeout - (SECONDS - started)))
-  [ "$left" -ge 30 ] || break
-  if [ "$mode" = implement ]; then
-    now="$(mmo_tree_state "$repo_dir" "${leg_paths[@]}")"
-    [ "$now" != "$before" ] || break
-    before="$now"
-  fi
-  continues=$((continues + 1))
-  run_grok_call "$left" "$resume_prompt" ${resume_args[@]+"${resume_args[@]}"} --resume "$session_id"
-done
-if [ "$reserve_synthesis" -eq 1 ] && [ "$inspect_rc" -eq 124 ] && [ "$continues" -lt "$continue_n" ]; then
-  truncated=timeout
-  left=$((run_timeout - (SECONDS - started)))
-  if [ "$left" -ge 1 ]; then
-    continues=$((continues + 1))
-    run_grok_call "$left" "$resume_prompt" ${resume_args[@]+"${resume_args[@]}"} --resume "$session_id" --reasoning-effort low
-  fi
-fi
-if hit_turn_cap; then
-  if [ "$mode" = implement ]; then
-    printf 'run-grok: max turns reached (%s); work may be partial and uncommitted — salvage like a timeout, or raise --max-turns (--mode %s cap %s)\n' "$max_turns" "$mode" "$turns_cap" >&2
-    rc=76
-  else
-    printf 'run-grok: max turns reached (%s) in --mode %s; no verdict\n' "$max_turns" "$mode" >&2
-    rc=78
-  fi
-fi
-set -e
 allowlist_enforced() {
   awk -v expected="$allowed_tools" '
     function trim(value) {
@@ -392,6 +346,71 @@ allowlist_enforced() {
     }
   ' "$1" 2>/dev/null
 }
+
+# True when DEBUG_FILE is non-empty and its last allowlist record is the expected set.
+allowlist_debug_ok() {
+  [ -s "$1" ] && allowlist_enforced "$1"
+}
+
+session_id=""
+before=""
+continues=0
+truncated=""
+set +e
+: > "${output_file}.stderr"
+[ "$stream_log_set" -eq 0 ] || : > "$stream_file"
+if [ "$continue_n" -gt 0 ]; then
+  session_id="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
+  session_id="${session_id:0:8}-${session_id:8:4}-4${session_id:13:3}-a${session_id:17:3}-${session_id:20:12}"
+  [ "$mode" != implement ] || before="$(mmo_tree_state "$repo_dir" "${leg_paths[@]}")"
+fi
+[ "$mode" != probe ] || tree_before="$(mmo_tree_state "$repo_dir" "${leg_paths[@]}")"
+started=$SECONDS
+run_grok_call "$inspect_secs" "$prompt_file" ${inspect_args[@]+"${inspect_args[@]}"} ${session_id:+--session-id "$session_id"}
+inspect_rc=$rc
+hit_turn_cap() {
+  # A wall-clock kill (124 after mmo_provider_rc) beats a "max turns reached" line in every mode.
+  [ "$rc" -eq 124 ] && return 1
+  [ "$rc" -ne 0 ] && grep -qi 'max turns reached' "$call_err"
+}
+if [ "$mode" != implement ] && hit_turn_cap; then
+  truncated=turns
+fi
+while [ "$continues" -lt "$continue_n" ] && hit_turn_cap; do
+  left=$((run_timeout - (SECONDS - started)))
+  [ "$left" -ge 30 ] || break
+  if [ "$mode" = implement ]; then
+    now="$(mmo_tree_state "$repo_dir" "${leg_paths[@]}")"
+    [ "$now" != "$before" ] || break
+    before="$now"
+  fi
+  continues=$((continues + 1))
+  run_grok_call "$left" "$resume_prompt" ${resume_args[@]+"${resume_args[@]}"} --resume "$session_id"
+done
+if [ "$reserve_synthesis" -eq 1 ] && [ "$inspect_rc" -eq 124 ] && [ "$continues" -lt "$continue_n" ]; then
+  # The inspection debug file is already final. Do not start the resume when it
+  # cannot pass the allowlist gate (missing, empty, or not enforced).
+  if [ -n "$allowed_tools" ] && ! allowlist_debug_ok "$debug_file"; then
+    rc=7
+  else
+    truncated=timeout
+    left=$((run_timeout - (SECONDS - started)))
+    if [ "$left" -ge 1 ]; then
+      continues=$((continues + 1))
+      run_grok_call "$left" "$resume_prompt" ${resume_args[@]+"${resume_args[@]}"} --resume "$session_id" --reasoning-effort low
+    fi
+  fi
+fi
+if hit_turn_cap; then
+  if [ "$mode" = implement ]; then
+    printf 'run-grok: max turns reached (%s); work may be partial and uncommitted — salvage like a timeout, or raise --max-turns (--mode %s cap %s)\n' "$max_turns" "$mode" "$turns_cap" >&2
+    rc=76
+  else
+    printf 'run-grok: max turns reached (%s) in --mode %s; no verdict\n' "$max_turns" "$mode" >&2
+    rc=78
+  fi
+fi
+set -e
 if [ "$mode" = probe ] && [ "$(mmo_tree_state "$repo_dir" "${leg_paths[@]}")" != "$tree_before" ]; then
   printf 'run-grok: the %s leg changed %s; inspect git status before trusting it\n' "$mode" "$repo_dir" >&2
   rc=7
@@ -447,15 +466,26 @@ if [ "$stream_log_set" -eq 1 ]; then log_path="$stream_file"; else log_path="${o
 
 classify_file="$runtime_dir/provider-failure.txt"
 : > "$classify_file"
-# Grok stderr is error-only in real captures; classify it whole.
-[ ! -s "${output_file}.stderr" ] || cp "${output_file}.stderr" "$classify_file"
+# ${output_file}.stderr stays the combined log of every call. Classify only the
+# final call so an inspection 429 cannot mask a resume auth failure.
+[ ! -s "$call_err" ] || cp "$call_err" "$classify_file"
 finish_kv=("model=$model" "effort=$effort" "mode=$mode" "log=$log_path")
 [ "$continues" -eq 0 ] || finish_kv+=("continues=$continues")
-case "$mode" in review|advise)
-  if [ "$rc" -eq 124 ]; then
-    truncated=timeout
-    : > "$output_file"  # The stream keeps progress. Only a finished report belongs in --out.
-  fi
+case "$mode" in
+  review|advise)
+    if [ "$rc" -eq 124 ]; then
+      truncated=timeout
+      : > "$output_file"  # The stream keeps progress. Only a finished report belongs in --out.
+    elif [ "$rc" -eq 7 ]; then
+      : > "$output_file"  # An allowlist failure must not leave a report review-gate can approve. The stream keeps the raw text.
+    fi
+    ;;
+  probe|research)
+    if [ "$rc" -eq 124 ]; then
+      truncated=timeout
+      : > "$output_file"  # Same as review/advise: the stream keeps progress.
+    fi
+    ;;
 esac
 [ -z "$truncated" ] || finish_kv+=("truncated=$truncated")
 mmo_finish run-grok "$rc" "$classify_file" "${finish_kv[@]}"

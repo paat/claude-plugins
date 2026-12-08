@@ -224,7 +224,7 @@ the provider-specific prompt lines: every runner adds the lines whose provider, 
 pattern on the exact model id) and mode (`implement`, `review`, `research`, `advise`, `*`) match
 to that leg's prompt. `{budget}` becomes the leg's turn or step cap (Grok, Muse, Vibe; Claude only
 with `--max-turns`, else the line is skipped with a warning). `{timeout}` becomes a Grok review
-leg's `--timeout` when it is below the 1200 s default; otherwise the line is left out. Each row cites the friction it answers
+leg's inspection budget (its `--timeout`, minus the 240 s synthesis reserve when that reserve is kept) when the budget is below the 1200 s default; otherwise the line is left out. Each row cites the friction it answers
 and a calendar date. The test suite rejects a malformed row, a mode its runner does not take, and
 `{budget}` for a runner without one; runners skip such a row with a warning. Probe prompts take none.
 
@@ -402,7 +402,7 @@ Only selected providers are required; `pool.sh` skips a provider whose CLI is no
 Defaults can be overridden without editing the plugin. Overrides must remain in the strict current
 catalog.
 
-Check `truncated=` on the exit line of every Grok review or advise leg. Advice marked `truncated=turns` is partial even on exit 0. On `truncated=timeout`, exit 0 is a report from a partial inspection that cannot approve (its findings are real); exit 124 means no report — rerun with a larger `--timeout` or use another reviewer.
+Check `truncated=` on the exit line of every Grok review or advise leg. Advice marked `truncated=turns` is partial even on exit 0. On `truncated=timeout`, exit 0 is a report from a partial inspection that cannot approve (its findings are real); exit 124 means no report — rerun with a larger `--timeout` or use another reviewer. Probe and research timeouts also exit 124 with `truncated=timeout` and an empty report.
 
 | Variable | Default | Purpose |
 |---|---|---|
