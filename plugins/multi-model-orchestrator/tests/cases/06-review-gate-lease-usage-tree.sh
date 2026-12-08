@@ -265,7 +265,7 @@ pass 'Context watch warns a meta-orchestrator once past MMO_CONTEXT_WARN_TOKENS'
 
 # Runner legs forward MMO_RUNNER_LEG=1; verify commands and vibe --version do not.
 RL="$WORK/runner-leg"
-mkdir -p "$RL/bin"
+mkdir -p "$RL/bin" "$RL/agy-calls" "$RL/muse-calls" "$RL/vibe-calls"
 : > "$RL/log"
 install_leg_wrap() {
   local name="$1" real="$2"
@@ -314,11 +314,11 @@ run_leg env PATH="$RL/bin:$PATH" bash "$PLUGIN_ROOT/scripts/run-grok.sh" --mode 
 expect_leg_line 'run-grok leg' 'grok 1'
 run_leg env PATH="$RL/bin:$PATH" bash "$PLUGIN_ROOT/scripts/run-grok.sh" --mode implement --repo "$WORK/repo" --stream-log "$RL/grok.stream" --timeout 30
 expect_leg_line 'run-grok stream leg' 'grok 1'
-run_leg "${agy_env[@]}" PATH="$RL/bin:$AG/bin:$PATH" bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30
+run_leg "${agy_env[@]}" STUB_AGY_CALLS="$RL/agy-calls" PATH="$RL/bin:$AG/bin:$PATH" bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30
 expect_leg_line 'run-agy leg' 'agy 1'
-run_leg "${muse_env[@]}" PATH="$RL/bin:$MU/bin:$PATH" bash "$MUSE_RUN" --mode implement --repo "$MR" --timeout 30
+run_leg "${muse_env[@]}" STUB_MUSE_CALLS="$RL/muse-calls" PATH="$RL/bin:$MU/bin:$PATH" bash "$MUSE_RUN" --mode implement --repo "$MR" --timeout 30
 expect_leg_line 'run-muse leg' 'muse 1'
-run_leg "${vibe_env[@]}" PATH="$RL/bin:$VB/bin:$PATH" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+run_leg "${vibe_env[@]}" STUB_VIBE_CALLS="$RL/vibe-calls" PATH="$RL/bin:$VB/bin:$PATH" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
 expect_leg_line 'vibe --version stays unflagged' 'vibe 0'
 expect_leg_line 'run-vibe leg' 'vibe 1'
 run_leg "${outcome_env[@]}" MMO_QWEN_LOCAL_RUN="$RL/qwen-wrapper.sh" bash "$QL_RUN" --mode implement --repo "$outcome_repo" --timeout 30
