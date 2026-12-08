@@ -116,9 +116,7 @@ agy, and Vibe reviews remain advisory except agy `claude-opus-5-5` (paat/ai-over
 Hydrogen is the default agy model and a T2 `medium` worker; Neon, Hydrogen, and Carbon (behind Hydrogen, not preferred) are T3 implementation candidates, in that order. agy Sonnet 5.5 (T2) and Opus
 5.5 (T3) follow the same model's Claude plan/API rows: a tight usage window enables API overflow;
 a plan leg returning `75` with `failure=limit` enables matching API overflow; transient
-failures fall through to agy. agy's three
-quota pools (Gemini Flash, Claude, Argon) each gate only their own models (no routed model is in the Flash or Argon pool since 2026-12-01); `/usage` reported no
-Hydrogen pool on 2026-11-14, so none of the three gates Hydrogen. The same three pools do not name Carbon, so none gates Carbon. `/usage` reported no Neon pool on 2026-11-22, so none gates Neon. None of agy's routes is
+failures fall through to agy. agy has two quota pools: Gemini models (`5h_gemini`/`7d_gemini`, every agy `gemini-*` row: Neon, Hydrogen, and Carbon) and Claude/GPT models (`5h_claude`/`7d_claude`, agy `claude-*` rows only). None of agy's routes is
 a T4 route. For reviewer independence an `agy/claude-*` worker counts as Claude: its reviewer must
 be another vendor.
 

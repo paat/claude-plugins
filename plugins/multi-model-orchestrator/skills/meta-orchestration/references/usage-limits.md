@@ -16,8 +16,9 @@ exit 75. Not before every leg.
 - Codex: `usage.sh` reads the newest `rate_limits` event among the 20 newest session logs from
   the last 8 days (free). `as-of` is that event's timestamp and may be hours old; a window whose
   reset passed since then reads 0%.
-- agy: `usage.sh` asks its local `/usage` command (free) and prints one window per quota pool:
-  `5h_flash`/`7d_flash` (Gemini), `5h_claude`/`7d_claude` (Claude), `7d_argon` (Argon).
+- agy: `usage.sh` asks its local `/usage` command (free) and prints one window per quota pool.
+  Two pools: Gemini models (`5h_gemini`/`7d_gemini`, every agy `gemini-*` row) and Claude/GPT
+  models (`5h_claude`/`7d_claude`).
 - Muse: `usage.sh --muse-log <run-muse.sh stream>` (repeatable; newest `as_of_ms` wins) reads
   `run.usage` `payload.allowance`. `weekly` prints as `7d`. The payload's `window` prints as `5h`
   so `pool.sh` can bind it; that 5-hour length is assumed from the reset distance, not documented
@@ -38,7 +39,7 @@ A window is **tight** at ≥ 90% used when it resets after the leg would finish 
 
 - Pass the saved file to every `pool.sh pick|run` as `--usage <file>`; the pool skips tight
   provider-wide windows and tight per-model windows (Claude `7d_opus` binds Opus only; agy
-  `5h_claude` binds agy's Claude models only). A Claude
+  `5h_gemini`/`7d_gemini` bind every agy `gemini-*` row; `5h_claude`/`7d_claude` bind agy's Claude models only). A Claude
   window seen only through `get_usage` goes into the saved file as a line in that format (e.g.
   `claude 7d_opus 95% resets <UTC>`). A fix-cycle
   delta stays with the SAME reviewer; if that reviewer is tight, finish the cycle and let exit 75
