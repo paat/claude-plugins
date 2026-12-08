@@ -1142,6 +1142,33 @@ esac
         self.assertEqual(after_muse, ["muse-spark-1.3" + before_muse[0][len("muse-spark-1.3-contributor"):]])
         self.assertEqual((self.state / "eval-pending.txt").read_text(), "")
 
+    def test_main_failed_retirement_feed_next_success_is_not_unmapped(self):
+        # X was stored, the retirement run failed this feed (rows carried byte-identical),
+        # then the same body succeeds while the catalog still lacks X.
+        self.prepare_main()
+        self.add_openrouter_model("openai/gpt-9-phantom")
+        self.add_retired_ids("gpt-9-phantom")
+        seeded, _ = self.main_script("--feeds-only")
+        self.assertEqual(seeded.returncode, 0, seeded.stdout + seeded.stderr)
+        before = (self.state / "evals.tsv").read_text()
+        before_openrouter = self.rows_for(before, "openrouter")
+        phantom = [line for line in before_openrouter if line.startswith("gpt-9-phantom\t")]
+        self.assertEqual(len(phantom), 1)
+        failed, _ = self.main_script(fail="openrouter")
+        self.assertEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+        self.assertIn("keeping last good rows for failed feeds (openrouter)", failed.stdout)
+        carried = (self.state / "evals.tsv").read_text()
+        self.assertEqual(self.rows_for(carried, "openrouter"), before_openrouter)
+        catalog = "\n" + (self.state / "catalog.txt").read_text()
+        self.assertNotIn("\ngpt-9-phantom\n", catalog)
+        result, calls = self.main_script()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("no material model change; zero model calls", result.stdout)
+        self.assertIn("0 pending rows", result.stdout)
+        self.assertNotIn("claude", calls)
+        self.assertNotIn("\ngpt-9-phantom\n", "\n" + (self.state / "catalog.txt").read_text())
+        self.assertEqual((self.state / "eval-pending.txt").read_text().splitlines(), [])
+
     def test_main_catalog_addition_of_unmapped_row_still_new_model(self):
         self.prepare_main()
         self.add_openrouter_model("openai/gpt-9-review")

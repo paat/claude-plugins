@@ -3,7 +3,10 @@
 # Fetch into scratch space; publish a full initial TSV only after every feed validates,
 # or carry forward failed feeds' last good rows on incremental runs.
 # refresh_feeds's optional 3rd arg is the previous catalog (default: the current one).
-# Each fetched feed is parsed against both, so a retired catalog id is not a feed change.
+# Each fetched feed is parsed against the current catalog and against base ids: the previous
+# catalog, the pool ids, and every non-empty model id already stored in evals.tsv. Those stored
+# ids were valid when the table was written, so a feed that failed on the retirement run and kept
+# its id is not a feed change when it next succeeds against a catalog that no longer lists it.
 # A failed feed's carried rows are copied as its base rows and are not re-resolved.
 eval_get() { curl --fail --silent --show-error --location --max-time 45 "$@"; }
 
@@ -32,6 +35,13 @@ eval_arena() {
   jq -e 'group_by(.category) | all(.[]; map(.leaderboard_publish_date)|unique|length == 1)' "$dest" >/dev/null
 }
 
+eval_parse() { # FEED SCRATCH IDS OUT AS_OF
+  local feed=$1 scratch=$2 ids=$3 out=$4 as_of=$5
+  jq -er --arg feed "$feed" --arg as_of "$as_of" \
+    --rawfile aliases "$REPO/scripts/model-eval-aliases.tsv" --rawfile catalog "$ids" \
+    -f "$REPO/scripts/model-eval-parse.jq" "$scratch/$feed.json" >"$out"
+}
+
 eval_fetch_one() {
   local feed=$1 scratch=$2 ids=$3 as_of=${4:-$(date -u +%F)}
   case "$feed" in
@@ -57,9 +67,7 @@ eval_fetch_one() {
       ;;
     *) return 2 ;;
   esac
-  jq -er --arg feed "$feed" --arg as_of "$as_of" \
-    --rawfile aliases "$REPO/scripts/model-eval-aliases.tsv" --rawfile catalog "$ids" \
-    -f "$REPO/scripts/model-eval-parse.jq" "$scratch/$feed.json" >"$scratch/$feed.tsv" || return
+  eval_parse "$feed" "$scratch" "$ids" "$scratch/$feed.tsv" "$as_of" || return
 }
 
 refresh_feeds() {
@@ -75,7 +83,12 @@ refresh_feeds() {
     rm -rf "$scratch"
     return 1
   }
-  { cat "$base_catalog" && awk -F '\t' '!/^#/ && NF >= 3 {print $3}' "$pool"; } >"$scratch/base-ids" || {
+  # Stored column-1 ids stay resolvable on the base side after a failed retirement run.
+  {
+    cat "$base_catalog" &&
+      awk -F '\t' '!/^#/ && NF >= 3 {print $3}' "$pool" &&
+      if [[ -f $old ]]; then awk -F '\t' 'NR > 1 && $1 != "" {print $1}' "$old"; fi
+  } >"$scratch/base-ids" || {
     stale_feeds_all
     rm -rf "$scratch"
     return 1
@@ -111,9 +124,7 @@ refresh_feeds() {
         return 1
       }
       log "FAIL: eval feed $feed fetch/schema; keeping last good $feed rows"
-    elif ! jq -er --arg feed "$feed" --arg as_of "$as_of" \
-      --rawfile aliases "$REPO/scripts/model-eval-aliases.tsv" --rawfile catalog "$scratch/base-ids" \
-      -f "$REPO/scripts/model-eval-parse.jq" "$scratch/$feed.json" >"$scratch/$feed.base.tsv"; then
+    elif ! eval_parse "$feed" "$scratch" "$scratch/base-ids" "$scratch/$feed.base.tsv" "$as_of"; then
       stale_feeds_all
       log 'FAIL: eval comparison; keeping last good evals.tsv'
       rm -rf "$scratch"
