@@ -692,6 +692,7 @@ active_model = "mistral-large-4-0"
 [[models]]
 name = "mistral-large-4-0"
 alias = "mistral-large-4-0"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0
@@ -699,6 +700,7 @@ cached_input_price = 0
 [[models]]
 name = "mistral-large-4-0"
 alias = "mistral-large-4"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0
@@ -706,6 +708,7 @@ cached_input_price = 0
 [[models]]
 name = "mistral-medium-3.5"
 alias = "mistral-medium-3.5"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0
@@ -713,6 +716,7 @@ cached_input_price = 0
 [[models]]
 name = "nope"
 alias = "nope"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0

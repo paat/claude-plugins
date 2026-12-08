@@ -379,14 +379,18 @@ active_model = "paid-model"
 [[models]]
 name = "paid-model"
 alias = "paid-model"
+provider = "mistral"
 input_price = 0.5
 output_price = 1.5
+cached_input_price = 0
 
 [[models]]
 name = "paid-model"
 alias = "paid-alias"
+provider = "mistral"
 input_price = 0.5
 output_price = 1.5
+cached_input_price = 0
 EOF
 for vibe_mode in implement advise review; do
   before="$(vibe_calls)"
@@ -416,8 +420,10 @@ noact="$VB/noactive-home"; mkdir -p "$noact"
 cat > "$noact/config.toml" <<'EOF'
 [[models]]
 name = "mistral-large-4-0"
+provider = "mistral"
 input_price = 0
 output_price = 0
+cached_input_price = 0
 EOF
 before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$noact" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
@@ -432,6 +438,7 @@ active_model = "free-alias"
 [[models]]
 name = "real-name"
 alias = "free-alias"
+provider = "mistral"
 input_price = 0
 output_price = 0.0
 cached_input_price = 0
@@ -453,6 +460,7 @@ active_model = "mistral-large-4-0"
 [[models]]
 name = "mistral-large-4-0"
 alias = "local-large"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0
@@ -464,17 +472,77 @@ vibe_same_calls "$before"
 
 table_home="$VB/table-home"; mkdir -p "$table_home"
 cat > "$table_home/config.toml" <<'EOF'
-active_model = "table-free"
+active_model = "mistral-large-4-0"
 
-[models.table-free]
-input_price = 0.0
+[models.mistral-large-4-0]
+input_price = 0
 output_price = 0
 cached_input_price = 0
 EOF
 before="$(vibe_calls)"
-vibe_rc 0 env VIBE_HOME="$table_home" bash "$VIBE_RUN" --mode advise --repo "$VR" --timeout 30
-[ "$(vibe_calls)" = "$((before + 1))" ] || fail '[models.X] zero prices did not launch'
-absent "$VB/calls/call.${before}.args" '--model' '[models.X] active_model passes no --model'
+vibe_rc 77 env VIBE_HOME="$table_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $table_home/config.toml" 'a price-only [models.X] table is unverified'
+vibe_same_calls "$before"
+
+last_paid="$VB/last-paid-home"; mkdir -p "$last_paid"
+cat > "$last_paid/config.toml" <<'EOF'
+active_model = "same-name"
+
+[[models]]
+name = "same-name"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "same-name"
+provider = "mistral"
+input_price = 0.5
+output_price = 1.5
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$last_paid" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" 'vibe model same-name is a paid route' 'the later name-keyed row wins when it is priced'
+vibe_same_calls "$before"
+
+last_free="$VB/last-free-home"; mkdir -p "$last_free"
+cat > "$last_free/config.toml" <<'EOF'
+active_model = "same-name"
+
+[[models]]
+name = "same-name"
+provider = "mistral"
+input_price = 0.5
+output_price = 1.5
+cached_input_price = 0
+
+[[models]]
+name = "same-name"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$last_free" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'the later free name-keyed row did not launch'
+
+missing_provider="$VB/missing-provider-home"; mkdir -p "$missing_provider"
+cat > "$missing_provider/config.toml" <<'EOF'
+active_model = "no-provider"
+
+[[models]]
+name = "no-provider"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$missing_provider" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $missing_provider/config.toml" 'a row without provider is unverified'
+vibe_same_calls "$before"
 
 cat_home="$VB/catalog-home"; mkdir -p "$cat_home"
 cat > "$cat_home/config.toml" <<'EOF'
@@ -483,6 +551,7 @@ active_model = "other-free"
 [[models]]
 name = "catalog-id"
 alias = "catalog-id"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0
@@ -490,6 +559,7 @@ cached_input_price = 0
 [[models]]
 name = "other-free"
 alias = "other-free"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0
@@ -510,6 +580,7 @@ active_model = "half-priced"
 [[models]]
 name = "half-priced"
 alias = "half-priced"
+provider = "mistral"
 input_price = 0
 EOF
 before="$(vibe_calls)"
@@ -524,6 +595,7 @@ active_model = "free-alias"
 [[models]]
 name = "real-name"
 alias = "free-alias"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0
@@ -541,6 +613,7 @@ active_model = "free-alias"
 [[models]]
 name = "real-name"
 alias = "free-alias"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0
@@ -559,6 +632,7 @@ active_model = "direct-free"
 [[models]]
 name = "direct-free"
 alias = "direct-free"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0
@@ -663,33 +737,6 @@ grep -q '^VIBE_HOME=' "$VB/calls/call.${before}.env" || fail 'VIBE_HOME was not 
 grep -q '^MISTRAL_API_KEY=mistral-test-key$' "$VB/calls/call.${before}.env" \
   || fail 'MISTRAL_API_KEY was not forwarded'
 
-dup="$VB/dup-home"; mkdir -p "$dup"
-cat > "$dup/config.toml" <<'EOF'
-active_model = "paid-alias"
-
-[[models]]
-name = "shared"
-alias = "paid-alias"
-input_price = 0.5
-output_price = 1.5
-
-[[models]]
-name = "shared"
-alias = "shared"
-input_price = 0
-output_price = 0
-cached_input_price = 0
-EOF
-cat > "$dup/model_catalog_cache.json" <<'EOF'
-[
-  {"payload": {"models": [{"id": "shared", "aliases": ["paid-alias"]}]}}
-]
-EOF
-before="$(vibe_calls)"
-vibe_rc 77 env VIBE_HOME="$dup" bash "$VIBE_RUN" --mode implement --model paid-alias --repo "$VR" --timeout 30
-contains "$VB/err" 'paid route' 'a free duplicate name does not mask the priced alias'
-vibe_same_calls "$before"
-
 cached_paid="$VB/cached-paid-home"; mkdir -p "$cached_paid"
 cat > "$cached_paid/config.toml" <<'EOF'
 active_model = "cached-paid"
@@ -697,6 +744,7 @@ active_model = "cached-paid"
 [[models]]
 name = "cached-paid"
 alias = "cached-paid"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0.1
@@ -713,6 +761,7 @@ active_model = "cached-free"
 [[models]]
 name = "cached-free"
 alias = "cached-free"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0
@@ -728,6 +777,7 @@ active_model = "omit-cached"
 [[models]]
 name = "omit-cached"
 alias = "omit-cached"
+provider = "mistral"
 input_price = 0
 output_price = 0
 EOF
@@ -744,6 +794,7 @@ allowed_models = []
 [[models]]
 name = "allowed-free"
 alias = "allowed-free"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0
@@ -760,13 +811,16 @@ active_model = "chosen"
 
 [[models]]
 name = "expensive"
+provider = "mistral"
 alias="chosen" # primary
 input_price = 0.5
 output_price = 1.5
+cached_input_price = 0
 
 [[models]]
 name = "chosen"
 alias = "decoy"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0
@@ -784,6 +838,7 @@ active_model = "qcache"
 [[models]]
 name = "qcache"
 alias = "qcache"
+provider = "mistral"
 input_price = 0
 output_price = 0
 "cached_input_price"=0.1
@@ -800,6 +855,7 @@ active_model = "sci-free"
 [[models]]
 name = "sci-free"
 alias = "sci-free"
+provider = "mistral"
 input_price = 0e0
 output_price = 0e0
 cached_input_price = 0e0
@@ -881,6 +937,14 @@ printf 'MISTRAL_API_KEY=mistral-test-key\n' > "$dotenv_home/.env"
 before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
 [ "$(vibe_calls)" = "$((before + 1))" ] || fail '.env with only MISTRAL_API_KEY did not launch'
+printf '# VIBE_ACTIVE_MODEL=x\n' > "$dotenv_home/.env"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'a commented VIBE_ACTIVE_MODEL in .env did not launch'
+printf 'SUBVIBE_FOO=1\n' > "$dotenv_home/.env"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'SUBVIBE_FOO in .env did not launch'
 
 malformed="$VB/malformed-home"; mkdir -p "$malformed"
 printf 'active_model = "unterminated\n' > "$malformed/config.toml"
@@ -936,6 +1000,7 @@ active_model = "mistral-large-4-0"
 [[models]]
 name = "mistral-large-4-0"
 alias = "mistral-large-4-0"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0

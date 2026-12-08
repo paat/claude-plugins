@@ -35,7 +35,7 @@ mmo_vibe_project_config() {
   return 1
 }
 
-# argv: requested-model home. Exit 0 when every matching entry is numerically free.
+# argv: requested-model home. Exit 0 when the last matching [[models]] row is numerically free.
 # shellcheck disable=SC2016
 read -r -d '' MMO_VIBE_PRICE_PY <<'PY' || true
 import json, os, re, sys
@@ -77,8 +77,8 @@ def trusted(path, allow_missing):
         return allow_missing
     return os.path.isfile(path) and os.access(path, os.R_OK)
 
-# vibe startup loads this file. A key containing vibe_ selects a model after this
-# gate. A symlink or unreadable file is unverified.
+# vibe startup loads this file. A key that starts with vibe_ selects a model after
+# this gate. A comment line is ignored. A symlink or unreadable file is unverified.
 def dotenv_blocks(path):
     if not os.path.lexists(path):
         return False
@@ -92,6 +92,8 @@ def dotenv_blocks(path):
     if text.startswith("\ufeff"):
         text = text[1:]
     for line in re.split(r"\r\n|\n|\r", text):
+        if line.lstrip().startswith("#"):
+            continue
         if "=" not in line:
             continue
         key = line.split("=", 1)[0].strip()
@@ -99,7 +101,7 @@ def dotenv_blocks(path):
             key = key[6:].strip()
         if len(key) >= 2 and key[0] == key[-1] and key[0] in "\"'":
             key = key[1:-1]
-        if "vibe_" in key.lower():
+        if key.lower().startswith("vibe_"):
             return True
     return False
 
@@ -142,8 +144,9 @@ else:
         die_unverified(want, config)
 if not trusted(catalog, True):
     die_unverified(want, config)
-cands = {want}
 # Missing catalog is fine. A regular readable file that is not a JSON list is unverified.
+# The catalog supplies an id only when no [[models]] row is already keyed by want.
+catalog_id = None
 if os.path.isfile(catalog) and not os.path.islink(catalog):
     try:
         with open(catalog, encoding="utf-8") as fh:
@@ -153,74 +156,66 @@ if os.path.isfile(catalog) and not os.path.islink(catalog):
     if not isinstance(data, list):
         die_unverified(want, config)
     for item in data:
+        if catalog_id is not None:
+            break
         payload = item.get("payload") if isinstance(item, dict) else None
-        models = payload.get("models") if isinstance(payload, dict) else None
-        if not isinstance(models, list):
+        listed = payload.get("models") if isinstance(payload, dict) else None
+        if not isinstance(listed, list):
             continue
-        for model in models:
+        for model in listed:
             if not isinstance(model, dict):
                 continue
             mid = model.get("id")
             aliases = model.get("aliases") if isinstance(model.get("aliases"), list) else []
             if mid == want or want in aliases:
-                if isinstance(mid, str):
-                    cands.add(mid)
-                for alias in aliases:
-                    if isinstance(alias, str):
-                        cands.add(alias)
+                catalog_id = mid
+                break
 
-def idents(key, entry):
-    # resolve_model_name keys self.models by alias, or by the [models.X] table key.
-    # The backend `name` is not a lookup key.
-    found = []
-    if isinstance(key, str):
-        found.append(key)
-    if isinstance(entry, dict):
-        val = entry.get("alias")
-        if isinstance(val, str) and val not in found:
-            found.append(val)
-    return found
-
-rows = []
-models = doc.get("models")
-items = []
-if isinstance(models, list):
-    items = [(None, entry) for entry in models]
-elif isinstance(models, dict):
-    items = list(models.items())
-for key, entry in items:
-    if not any(ident in cands for ident in idents(key, entry)):
-        continue
-    if isinstance(entry, dict):
-        rows.append(entry)
-paid = None
-missing = not rows
-for entry in rows:
-    if "input_price" not in entry or "output_price" not in entry:
-        missing = True
-        continue
-    inp, out = as_num(entry["input_price"]), as_num(entry["output_price"])
-    has_cached = "cached_input_price" in entry
-    # Omitted cached_input_price inherits the built-in rate (for example 0.07).
-    cached = as_num(entry["cached_input_price"]) if has_cached else None
-    if inp is None or out is None or not has_cached or cached is None:
-        missing = True
-        if inp is not None and out is not None and (
-            inp != 0 or out != 0 or (cached is not None and cached != 0)
-        ):
-            paid = (show(entry["input_price"]), show(entry["output_price"]),
-                    show(entry["cached_input_price"]) if has_cached and cached not in (None, 0) else None)
-        continue
-    if inp != 0 or out != 0 or cached != 0:
-        paid = (show(entry["input_price"]), show(entry["output_price"]),
-                show(entry["cached_input_price"]) if cached != 0 else None)
-if paid:
-    die_paid(want, paid[0], paid[1], paid[2])
-if missing:
+# vibe keeps [[models]] rows in one map: alias, or name when alias is absent.
+# The last row for a key wins. A [models.X] table is discarded, so it is unverified.
+configured = doc.get("models")
+if configured is not None and not isinstance(configured, list):
     die_unverified(want, config)
+
+def row_key(row):
+    alias = row.get("alias")
+    if isinstance(alias, str) and alias:
+        return alias
+    name = row.get("name")
+    return name if isinstance(name, str) else None
+
+rows = [row for row in (configured or []) if isinstance(row, dict)]
+keys = [row_key(row) for row in rows]
+if want in keys:
+    target = want
+elif isinstance(catalog_id, str) and catalog_id in keys:
+    target = catalog_id
+else:
+    die_unverified(want, config)
+chosen = None
+for key, row in zip(keys, rows):
+    if key == target:
+        chosen = row
+if not isinstance(chosen.get("name"), str) or not isinstance(chosen.get("provider"), str):
+    die_unverified(want, config)
+prices = []
+for field in ("input_price", "output_price", "cached_input_price"):
+    if field not in chosen:
+        die_unverified(want, config)
+    number = as_num(chosen[field])
+    if number is None:
+        die_unverified(want, config)
+    prices.append(number)
+if prices[0] != 0 or prices[1] != 0 or prices[2] != 0:
+    die_paid(
+        want,
+        show(chosen["input_price"]),
+        show(chosen["output_price"]),
+        None if prices[2] == 0 else show(chosen["cached_input_price"]),
+    )
 PY
 
-# Resolve the effective model and refuse unless every matching entry is explicitly free.
+# Resolve the effective model and refuse unless the last matching [[models]] row is explicitly free.
 # repo_dir is the repository root: a project .vibe/config.toml there or in any ancestor
 # (other than the user config) can override the model, so it refuses before launch.
 # Prints the reason and returns 1 when the route must not launch.

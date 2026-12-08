@@ -16,10 +16,10 @@
 # the first priced call on a fresh budget and stops the next one. Prices may be set
 # to 0 only when the account behind the key is plan-funded or free, never for a
 # pay-as-you-go key. Before launch, the effective model — the --model alias, or for
-# default the top-level active_model in ${VIBE_HOME:-$HOME/.vibe}/config.toml — must
-# match at least one entry, and every match must set input_price, output_price, and
-# cached_input_price explicitly to zero (an omitted cached_input_price is unverified;
-# a non-zero one is paid). A config that sets allowed_models is unverified. No
+# default the top-level active_model in ${VIBE_HOME:-$HOME/.vibe}/config.toml — is the
+# last [[models]] row keyed by alias, or by name when alias is absent (a [models.X]
+# table is unverified; that row needs a string provider and zero input, output, and
+# cached prices). A config that sets allowed_models is unverified. No
 # active_model means the built-in mistral-large-4-0 (input 0.7 / output 2.1) and is
 # refused. A paid or unverified route exits 77 and does not invoke vibe. No flag or
 # env var raises the cap.
