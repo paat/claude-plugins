@@ -188,16 +188,15 @@ else
 fi
 
 # agy print-mode /usage answers locally (0 tokens): command.data.groups[].buckets[] with
-# id, remaining_fraction, reset_time. Each quota pool gets <window>_<model fragment>, so pool.sh
-# binds it only to that pool's models: Gemini (Flash), "Claude and GPT models" (3p), Argon.
-# Unknown bucket ids are skipped.
+# id, remaining_fraction, reset_time. Two pools, named so pool.sh binds every model in the pool:
+# Gemini models (gemini-5h/gemini-weekly → 5h_gemini/7d_gemini) and Claude/GPT models
+# (3p-5h/3p-weekly → 5h_claude/7d_claude). Unknown bucket ids are skipped.
 if command -v agy >/dev/null 2>&1; then
   agy_dir=$(mktemp -d)
   agy_rows=$( (cd "$agy_dir" && timeout -k 5 60 agy -p=/usage --output-format json </dev/null 2>/dev/null) | jq -r '
     [.command.data.groups[]?.buckets[]?
      | select((.id | type) == "string" and (.remaining_fraction | type) == "number")
-     | ({"gemini-5h": "5h_flash", "gemini-weekly": "7d_flash", "3p-5h": "5h_claude", "3p-weekly": "7d_claude",
-         "gemini-argon-wtu-weekly": "7d_argon"}[.id] // empty) as $w
+     | ({"gemini-5h": "5h_gemini", "gemini-weekly": "7d_gemini", "3p-5h": "5h_claude", "3p-weekly": "7d_claude"}[.id] // empty) as $w
      | ((.reset_time // "") | try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch empty) as $r
      | [$w, ((1 - .remaining_fraction) * 100 | round), $r]]
     | .[] | @tsv' 2>/dev/null) || agy_rows=""

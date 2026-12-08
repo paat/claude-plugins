@@ -354,12 +354,12 @@ cat > "$U/bin/agy" <<STUB
 printf '%s' '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","remaining_fraction":0.97,"reset_time":"$(iso "$future")Z"},{"id":"gemini-5h","remaining_fraction":0.84,"reset_time":"$(iso "$future").250Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-5h","remaining_fraction":0.5,"reset_time":"$(iso "$future")Z"},{"id":"3p-weekly","remaining_fraction":0.91,"reset_time":"$(iso "$future")Z"}]},{"name":"Gemini 4 Argon","buckets":[{"id":"gemini-argon-wtu-weekly","remaining_fraction":0.99,"reset_time":"$(iso "$future")Z"},{"id":"mystery-bucket","remaining_fraction":0.2,"reset_time":"$(iso "$future")Z"}]}]}}}'
 STUB
 out=$(CODEX_HOME="$U/none" bash "$USAGE_SH")
-case "$out" in *"agy 7d_flash 3% resets"*) ;; *) fail "usage.sh reads the agy Gemini weekly bucket: $out" ;; esac
-case "$out" in *"agy 5h_flash 16% resets"*) ;; *) fail "usage.sh parses a fractional-second agy reset: $out" ;; esac
+case "$out" in *"agy 7d_gemini 3% resets"*) ;; *) fail "usage.sh reads the agy Gemini weekly bucket: $out" ;; esac
+case "$out" in *"agy 5h_gemini 16% resets"*) ;; *) fail "usage.sh parses a fractional-second agy reset: $out" ;; esac
 case "$out" in *"agy 5h_claude 50% resets"*) ;; *) fail "usage.sh reads the agy Claude 5h bucket: $out" ;; esac
 case "$out" in *"agy 7d_claude 9% resets"*) ;; *) fail "usage.sh reads the agy Claude weekly bucket: $out" ;; esac
-case "$out" in *"agy 7d_argon 1% resets"*) ;; *) fail "usage.sh reads the agy Argon weekly bucket: $out" ;; esac
-[ "$(printf '%s\n' "$out" | grep -c '^agy ')" -eq 5 ] || fail "usage.sh skips an unknown agy bucket id: $out"
+case "$out" in *7d_argon*|*gemini-argon*) fail "a stray gemini-argon-wtu-weekly bucket emits nothing: $out" ;; esac
+[ "$(printf '%s\n' "$out" | grep -c '^agy ')" -eq 4 ] || fail "usage.sh skips an unknown agy bucket id: $out"
 case "$out" in *"80%"*|*mystery*|*"agy 5h "*|*"agy 7d "*) fail "usage.sh emits only per-pool agy windows: $out" ;; esac
 printf '#!/usr/bin/env bash\nexit 1\n' > "$U/bin/agy"
 out=$(CODEX_HOME="$U/none" bash "$USAGE_SH")
