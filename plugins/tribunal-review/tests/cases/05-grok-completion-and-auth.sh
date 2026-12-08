@@ -465,6 +465,41 @@ EOF
     echo "    out: $(cat "$work/out-i2.json" 2>/dev/null || true)" >&2
   fi
 
+  # Nested metadata.name is not the plugin id. The removed grep fallback matched
+  # this shape whenever jq was absent; schema-only roots still match without jq.
+  # jq lives next to bash on PATH, so hide it with an empty directory and invoke
+  # bash by its absolute path (command -v must not see jq).
+  local meta_foreign="$work/meta-foreign" no_jq="$work/bin-no-jq" bash_bin
+  mkdir -p "$meta_foreign/.claude-plugin" "$no_jq"
+  bash_bin="$(command -v bash)"
+  # lib.sh resolves its directory with dirname at source time. Keep that one
+  # external, and nothing else, so command -v jq fails.
+  ln -s "$(command -v dirname)" "$no_jq/dirname"
+  cat > "$meta_foreign/.claude-plugin/plugin.json" <<'EOF'
+{
+  "name": "foreign",
+  "metadata": {"name": "tribunal-review"}
+}
+EOF
+
+  if (
+    set -euo pipefail
+    . "$PLUGIN_ROOT/scripts/lib.sh"
+    if _tribunal_is_plugin_root "$meta_foreign"; then exit 1; fi
+    if PATH="$no_jq" command -v jq >/dev/null 2>&1; then exit 1; fi
+    PATH="$no_jq" "$bash_bin" -c '
+      set -euo pipefail
+      . "$1"
+      if _tribunal_is_plugin_root "$2"; then exit 1; fi
+      _tribunal_is_plugin_root "$3"
+    ' _ "$PLUGIN_ROOT/scripts/lib.sh" "$meta_foreign" "$schema_only"
+  ); then
+    echo -e "  ${GREEN}PASS${NC} nested metadata name is not a plugin root without jq"; PASS=$((PASS+1))
+  else
+    echo -e "  ${RED}FAIL${NC} nested metadata name is not a plugin root without jq"; FAIL=$((FAIL+1))
+    FAILURES+=("nested metadata name is not a plugin root without jq")
+  fi
+
   # Foreign first ambient var is skipped; the next verified root is used.
   # The orphan copy has no sibling schema, so success requires CODEX_PLUGIN_ROOT.
   if (

@@ -61,9 +61,10 @@ tribunal_grok_auth_writeback() {
   provider_grok_auth_writeback "${1:-}" "${2:-}" "" tribunal-grok
 }
 
-# True when dir is this plugin: the review schema is present, or a harness
-# manifest's .name is exactly tribunal-review. A description that merely
-# mentions the name is not an identity match.
+# True when dir is this plugin: the review schema is present, or (only when jq
+# is on PATH) a harness manifest's top-level .name is exactly tribunal-review.
+# A description, or a nested metadata.name, is not an identity match. Missing
+# jq returns non-match for manifests and still accepts the schema file.
 _tribunal_is_plugin_root() {
   local dir="${1:-}" manifest
   [ -n "$dir" ] && [ -d "$dir" ] || return 1
@@ -75,8 +76,6 @@ _tribunal_is_plugin_root() {
     [ -f "$manifest" ] || continue
     if command -v jq >/dev/null 2>&1; then
       jq -e '.name == "tribunal-review"' "$manifest" >/dev/null 2>&1 && return 0
-    else
-      grep -Eq '"name"[[:space:]]*:[[:space:]]*"tribunal-review"' "$manifest" 2>/dev/null && return 0
     fi
   done
   return 1
