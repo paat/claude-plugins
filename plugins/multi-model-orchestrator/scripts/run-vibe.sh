@@ -21,7 +21,8 @@
 # (input 0.7 / output 2.1) and is refused. A paid or unverified route exits 77 and
 # does not invoke vibe. No flag or env var raises the cap.
 # Also refuses, in every mode, a .vibe/config.toml in the repo or any ancestor (except
-# the user config) and any VIBE_* override other than VIBE_HOME.
+# the user config). VIBE_* overrides other than VIBE_HOME are stripped before launch,
+# including names and VIBE_* patterns listed in MMO_LEG_ENV, and are not forwarded.
 # Remote/admin config layers are not inspected; --max-price 0 remains the backstop.
 # Flags and the export/stream shapes were checked against vibe 3.1.3 on 2026-11-19.
 #
@@ -40,6 +41,27 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/lib-outcomes.sh"
 # shellcheck source=lib-vibe-price.sh
 . "$SCRIPT_DIR/lib-vibe-price.sh"
+
+# MMO_LEG_ENV is appended to the scrubbed allowlist. Drop every VIBE_* token other
+# than VIBE_HOME so a passthrough cannot select a model the price gate did not check.
+mmo_vibe_strip_leg_overrides() {
+  [ -n "${MMO_LEG_ENV:-}" ] || return 0
+  local name
+  local -a kept=() parts=()
+  read -r -a parts <<< "${MMO_LEG_ENV}"
+  for name in "${parts[@]}"; do
+    case "$name" in
+      VIBE_HOME) kept+=("$name") ;;
+      VIBE_*) ;;
+      *) kept+=("$name") ;;
+    esac
+  done
+  if [ "${#kept[@]}" -eq 0 ]; then
+    MMO_LEG_ENV=""
+  else
+    MMO_LEG_ENV="${kept[*]}"
+  fi
+}
 
 usage() {
   printf '%s\n' 'Usage: run-vibe.sh --mode advise|implement|review [--repo DIR|--dir DIR] [--base REF] [--model default|ALIAS] [--effort default|off|low|medium|high|xhigh|max] [--max-turns N] [--timeout SECONDS] [--out FILE]'
@@ -91,6 +113,7 @@ repo_dir="$(git -C "$repo_dir" rev-parse --show-toplevel)" || exit 2
 # Every mode: read_file reaches an untracked .env* in the repository.
 mmo_guard_env_files run-vibe "$repo_dir" || exit 2
 # vibe 2 has no --prompt-file, --output-dir or run export.
+mmo_vibe_strip_leg_overrides
 ver="$(mmo_leg_env VIBE_HOME -- vibe --version 2>/dev/null)" || ver=""
 if ! [[ "$ver" =~ ^[^0-9]*([0-9]+)\. ]] || [ "${BASH_REMATCH[1]}" -lt 3 ]; then
   printf 'run-vibe: needs Mistral Vibe 3 or newer; found %s\n' "${ver:-none}" >&2

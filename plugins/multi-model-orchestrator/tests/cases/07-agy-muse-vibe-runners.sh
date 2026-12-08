@@ -671,5 +671,100 @@ EOF
 before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$cached_free" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
 [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'cached_input_price = 0 still launches'
+
+# A free entry named like the alias must not hide a paid entry whose quoted alias has a comment.
+commented="$VB/comment-alias-home"; mkdir -p "$commented"
+cat > "$commented/config.toml" <<'EOF'
+active_model = "chosen"
+
+[[models]]
+name = "expensive"
+alias="chosen" # primary
+input_price = 0.5
+output_price = 1.5
+
+[[models]]
+name = "chosen"
+alias = "decoy"
+input_price = 0
+output_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$commented" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" 'vibe model chosen is a paid route' 'quoted alias with a trailing comment still matches the paid entry'
+contains "$VB/err" 'input_price=0.5' 'quoted alias with a trailing comment reports the paid input price'
+vibe_same_calls "$before"
+
+quoted_key="$VB/quoted-cached-home"; mkdir -p "$quoted_key"
+cat > "$quoted_key/config.toml" <<'EOF'
+active_model = "qcache"
+
+[[models]]
+name = "qcache"
+alias = "qcache"
+input_price = 0
+output_price = 0
+"cached_input_price"=0.1
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$quoted_key" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" 'cached_input_price=0.1' 'a quoted cached_input_price key is paid'
+vibe_same_calls "$before"
+
+sci_free="$VB/sci-free-home"; mkdir -p "$sci_free"
+cat > "$sci_free/config.toml" <<'EOF'
+active_model = "sci-free"
+
+[[models]]
+name = "sci-free"
+alias = "sci-free"
+input_price = 0e0
+output_price = 0e0
+cached_input_price = 0e0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$sci_free" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'cached_input_price = 0e0 did not launch'
+
+# STUB_* stays so the stub records the scrubbed environment. VIBE_* is stripped, not refused.
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_ACTIVE_MODEL=paid OTHER_OK=kept MMO_LEG_ENV='STUB_* VIBE_ACTIVE_MODEL OTHER_OK' \
+  bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'stripping VIBE_ACTIVE_MODEL from MMO_LEG_ENV did not launch the free route'
+! grep -q '^VIBE_ACTIVE_MODEL=' "$VB/calls/call.${before}.env" \
+  || fail 'MMO_LEG_ENV forwarded VIBE_ACTIVE_MODEL to the vibe task'
+! grep -q '^VIBE_ACTIVE_MODEL=' "$VB/calls/version.env" \
+  || fail 'MMO_LEG_ENV forwarded VIBE_ACTIVE_MODEL to vibe --version'
+grep -q '^OTHER_OK=kept$' "$VB/calls/call.${before}.env" \
+  || fail 'MMO_LEG_ENV dropped a non-VIBE passthrough'
+grep -q '^VIBE_HOME=' "$VB/calls/call.${before}.env" || fail 'VIBE_HOME was not forwarded'
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_ACTIVE_MODEL=paid MMO_LEG_ENV='STUB_* VIBE_*' \
+  bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'stripping a VIBE_* MMO_LEG_ENV pattern did not launch'
+! grep -q '^VIBE_ACTIVE_MODEL=' "$VB/calls/call.${before}.env" \
+  || fail 'MMO_LEG_ENV VIBE_* pattern forwarded VIBE_ACTIVE_MODEL'
+! grep -q '^VIBE_ACTIVE_MODEL=' "$VB/calls/version.env" \
+  || fail 'MMO_LEG_ENV VIBE_* pattern forwarded VIBE_ACTIVE_MODEL to vibe --version'
+
+malformed="$VB/malformed-home"; mkdir -p "$malformed"
+printf 'active_model = "unterminated\n' > "$malformed/config.toml"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$malformed" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $malformed/config.toml" 'malformed TOML is unverified'
+vibe_same_calls "$before"
+
+nopy="$VB/nopy"
+mkdir -p "$nopy"
+for tool in bash env git jq timeout cksum find wc mktemp sed tr grep head tail cat cp date \
+  readlink dirname basename tee touch chmod rm mkdir ln ls stat cut paste awk uname id xargs realpath; do
+  src="$(command -v "$tool" 2>/dev/null || true)"
+  [ -n "$src" ] && ln -sfn "$src" "$nopy/$tool"
+done
+ln -sfn "$VB/bin/vibe" "$nopy/vibe"
+before="$(vibe_calls)"
+vibe_rc 77 env PATH="$nopy" VIBE_HOME="$free_alias" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $free_alias/config.toml" 'python3 missing from PATH is unverified'
+vibe_same_calls "$before"
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 
