@@ -518,6 +518,36 @@ contains "$WORK/722/rev-again.err" 'truncated=timeout' '#722: failed timeout res
 contains "$WORK/722/rev-again.out.stream" 'Inspection progress only.' '#722: failed timeout resume keeps stream progress'
 [ ! -s "$WORK/722/rev-again.stdout" ] && [ ! -s "$WORK/722/rev-again.out" ] || fail '#722: failed timeout resume empties the report'
 
+# T-001: a timeout resume that prints VERDICT: APPROVE and then exits non-zero
+# must not leave an approvable --out. The stream keeps the raw text.
+: > "$STUB_GROK_CALLS"
+rc=0
+printf 'review timeout resume approve then max turns\n' | STUB_GROK_RESULT=timeout \
+  STUB_GROK_RESUME_RESULT=verdict_approve_maxturns \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD --timeout 600 \
+  --out "$WORK/722/rev-resume-78.out" >/dev/null 2>"$WORK/722/rev-resume-78.err" || rc=$?
+[ "$rc" -eq 78 ] || fail "#722 T-001: timeout resume max turns rc=$rc want 78 ($(cat "$WORK/722/rev-resume-78.err"))"
+[ "$(wc -l < "$STUB_GROK_CALLS")" -eq 2 ] || fail '#722 T-001: timeout resume max turns still makes the one resume call'
+[ ! -s "$WORK/722/rev-resume-78.out" ] || fail '#722 T-001: timeout resume max turns must empty --out'
+contains "$WORK/722/rev-resume-78.out.stream" 'VERDICT: APPROVE' '#722 T-001: stream keeps the resume approval'
+rc=0
+gout="$(bash "$PLUGIN_ROOT/scripts/review-gate.sh" --leg "codex=$WORK/722/rev-resume-78.out" 2>/dev/null)" || rc=$?
+[ "$rc" -ne 0 ] && [ "$gout" != APPROVE ] || fail "#722 T-001: review-gate must not APPROVE a max-turns resume ($rc/$gout)"
+
+: > "$STUB_GROK_CALLS"
+rc=0
+printf 'review timeout resume approve then 429\n' | STUB_GROK_RESULT=timeout \
+  STUB_GROK_RESUME_RESULT=verdict_approve_transient \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD --timeout 600 \
+  --out "$WORK/722/rev-resume-75.out" >/dev/null 2>"$WORK/722/rev-resume-75.err" || rc=$?
+[ "$rc" -eq 75 ] || fail "#722 T-001: timeout resume 429 rc=$rc want 75 ($(cat "$WORK/722/rev-resume-75.err"))"
+[ "$(wc -l < "$STUB_GROK_CALLS")" -eq 2 ] || fail '#722 T-001: timeout resume 429 still makes the one resume call'
+[ ! -s "$WORK/722/rev-resume-75.out" ] || fail '#722 T-001: timeout resume 429 must empty --out'
+contains "$WORK/722/rev-resume-75.out.stream" 'VERDICT: APPROVE' '#722 T-001: stream keeps the 429 resume approval'
+rc=0
+gout="$(bash "$PLUGIN_ROOT/scripts/review-gate.sh" --leg "codex=$WORK/722/rev-resume-75.out" 2>/dev/null)" || rc=$?
+[ "$rc" -ne 0 ] && [ "$gout" != APPROVE ] || fail "#722 T-001: review-gate must not APPROVE a 429 resume ($rc/$gout)"
+
 : > "$STUB_GROK_CALLS"
 rc=0
 printf 'advise timeout resume ok\n' | STUB_GROK_RESULT=timeout STUB_GROK_RESUME_RESULT=ok \

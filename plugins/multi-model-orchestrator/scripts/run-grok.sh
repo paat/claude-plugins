@@ -473,11 +473,14 @@ finish_kv=("model=$model" "effort=$effort" "mode=$mode" "log=$log_path")
 [ "$continues" -eq 0 ] || finish_kv+=("continues=$continues")
 case "$mode" in
   review|advise)
+    # Only a finished report (rc 0 or 6) stays in --out. Any other exit, including
+    # a timeout resume that printed VERDICT: APPROVE and then died (75, 78, …),
+    # would be approvable. The stream keeps that progress.
     if [ "$rc" -eq 124 ]; then
       truncated=timeout
-      : > "$output_file"  # The stream keeps progress. Only a finished report belongs in --out.
-    elif [ "$rc" -eq 7 ]; then
-      : > "$output_file"  # An allowlist failure must not leave a report review-gate can approve. The stream keeps the raw text.
+    fi
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 6 ]; then
+      : > "$output_file"
     fi
     ;;
   probe)

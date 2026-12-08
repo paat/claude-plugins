@@ -492,6 +492,17 @@ case "$result_mode" in
   progress) printf 'Let me inspect the files.\n' ;;
   approved) printf 'grok findings\nAPPROVED\n' ;;
   verdict_approve) printf 'grok findings\nVERDICT: APPROVE\n' ;;
+  # Approval text, then a non-zero provider exit (timeout-resume regressions).
+  verdict_approve_maxturns)
+    printf 'grok findings\nVERDICT: APPROVE\n'
+    printf 'Conversation compacted. Max turns reached\nError: max turns reached\n' >&2
+    exit 1
+    ;;
+  verdict_approve_transient)
+    printf 'grok findings\nVERDICT: APPROVE\n'
+    printf '429 Too Many Requests\n' >&2
+    exit 1
+    ;;
   verdict_needs_work) printf 'grok findings\nVERDICT: NEEDS_WORK\n' ;;
   needs_work_space) printf 'grok findings\nNEEDS WORK\n' ;;
   prose_approve) printf 'This section still needs work before ship.\n' ;;
