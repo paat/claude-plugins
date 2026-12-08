@@ -691,6 +691,13 @@ active_model = "mistral-large-4-0"
 
 [[models]]
 name = "mistral-large-4-0"
+alias = "mistral-large-4-0"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-large-4-0"
 alias = "mistral-large-4"
 input_price = 0
 output_price = 0

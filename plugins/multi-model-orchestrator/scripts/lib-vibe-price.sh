@@ -77,12 +77,8 @@ def trusted(path, allow_missing):
         return allow_missing
     return os.path.isfile(path) and os.access(path, os.R_OK)
 
-# vibe startup loads this file (optional "export ", dotenv keys). A vibe_* key
-# selects a model after this gate. A symlink or unreadable file is unverified.
-_DOTENV_KEY = re.compile(
-    r"^[^\S\r\n]*(?:export[^\S\r\n]+)?('([^']+)'|([^=#\s]+))[^\S\r\n]*="
-)
-
+# vibe startup loads this file. A key containing vibe_ selects a model after this
+# gate. A symlink or unreadable file is unverified.
 def dotenv_blocks(path):
     if not os.path.lexists(path):
         return False
@@ -96,11 +92,14 @@ def dotenv_blocks(path):
     if text.startswith("\ufeff"):
         text = text[1:]
     for line in re.split(r"\r\n|\n|\r", text):
-        match = _DOTENV_KEY.match(line)
-        if not match:
+        if "=" not in line:
             continue
-        key = match.group(2) if match.group(2) is not None else match.group(3)
-        if key.lower().startswith("vibe_"):
+        key = line.split("=", 1)[0].strip()
+        if len(key) > 6 and key.startswith("export") and key[6].isspace():
+            key = key[6:].strip()
+        if len(key) >= 2 and key[0] == key[-1] and key[0] in "\"'":
+            key = key[1:-1]
+        if "vibe_" in key.lower():
             return True
     return False
 
@@ -171,14 +170,15 @@ if os.path.isfile(catalog) and not os.path.islink(catalog):
                         cands.add(alias)
 
 def idents(key, entry):
+    # resolve_model_name keys self.models by alias, or by the [models.X] table key.
+    # The backend `name` is not a lookup key.
     found = []
     if isinstance(key, str):
         found.append(key)
     if isinstance(entry, dict):
-        for field in ("name", "alias"):
-            val = entry.get(field)
-            if isinstance(val, str) and val not in found:
-                found.append(val)
+        val = entry.get("alias")
+        if isinstance(val, str) and val not in found:
+            found.append(val)
     return found
 
 rows = []

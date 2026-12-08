@@ -378,6 +378,12 @@ active_model = "paid-model"
 
 [[models]]
 name = "paid-model"
+alias = "paid-model"
+input_price = 0.5
+output_price = 1.5
+
+[[models]]
+name = "paid-model"
 alias = "paid-alias"
 input_price = 0.5
 output_price = 1.5
@@ -438,6 +444,24 @@ before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$free_alias" bash "$VIBE_RUN" --mode implement --model free-alias --repo "$VR" --timeout 30
 exact_line "$VB/calls/call.${before}.args" 'free-alias' 'explicit --model matches alias ='
 
+# The backend name is not a vibe model key. A free entry whose name equals
+# active_model still misses when its alias is different.
+name_only="$VB/name-only-home"; mkdir -p "$name_only"
+cat > "$name_only/config.toml" <<'EOF'
+active_model = "mistral-large-4-0"
+
+[[models]]
+name = "mistral-large-4-0"
+alias = "local-large"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$name_only" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $name_only/config.toml" 'active_model equal only to the backend name is unverified'
+vibe_same_calls "$before"
+
 table_home="$VB/table-home"; mkdir -p "$table_home"
 cat > "$table_home/config.toml" <<'EOF'
 active_model = "table-free"
@@ -458,7 +482,7 @@ active_model = "other-free"
 
 [[models]]
 name = "catalog-id"
-alias = "not-the-request"
+alias = "catalog-id"
 input_price = 0
 output_price = 0
 cached_input_price = 0
@@ -485,6 +509,7 @@ active_model = "half-priced"
 
 [[models]]
 name = "half-priced"
+alias = "half-priced"
 input_price = 0
 EOF
 before="$(vibe_calls)"
@@ -826,6 +851,16 @@ before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
 contains "$VB/err" "$dotenv_home/.env" 'export vibe_active_model in .env is unverified'
 vibe_same_calls "$before"
+printf '"VIBE_ACTIVE_MODEL"=paid\n' > "$dotenv_home/.env"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "$dotenv_home/.env" 'quoted VIBE_ACTIVE_MODEL in .env is unverified'
+vibe_same_calls "$before"
+printf 'export "vibe_active_model"=paid\n' > "$dotenv_home/.env"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "$dotenv_home/.env" 'export with a quoted vibe_active_model in .env is unverified'
+vibe_same_calls "$before"
 rm -f "$dotenv_home/.env"
 ln -s "$dotenv_home/config.toml" "$dotenv_home/.env"
 before="$(vibe_calls)"
@@ -900,7 +935,7 @@ active_model = "mistral-large-4-0"
 
 [[models]]
 name = "mistral-large-4-0"
-alias = "mistral-large-4"
+alias = "mistral-large-4-0"
 input_price = 0
 output_price = 0
 cached_input_price = 0
