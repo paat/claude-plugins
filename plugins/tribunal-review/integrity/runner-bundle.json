@@ -58,7 +58,7 @@
     },
     {
       "path": "scripts/lib.sh",
-      "sha256": "16b83ecbc97f83492e745e026dc4ff29778a6ffa993f2a55557636f6f385c97f"
+      "sha256": "f70878a5cde821ec3991a865d1a88c00418632378ee1c0b10d895e305544c073"
     },
     {
       "path": "scripts/review-panel.tsv",

@@ -184,6 +184,29 @@ cw_case() { printf '%s\n%s\n' "$cw_over" "$2" > "$CW/case.jsonl"; watch "$1" "$C
 [ -n "$(cw_case sl4 '{"type":"user","message":"$multi-model-orchestrator:meta-orchestrate epic"}')" ] || fail 'Context watch warns on a $-prefixed Codex invocation'
 [ -n "$(cw_case sl5 '{"type":"user","message":"# /multi-model-orchestrator:meta-orchestrate Codex Workflow"}')" ] || fail 'Context watch warns on the loaded Codex workflow heading'
 [ -z "$(cw_case sl6 '{"type":"user","message":"Explain \"/multi-model-orchestrator:meta-orchestrate\" without running it"}')" ] || fail 'Context watch ignores a quoted mention of the command'
+# Issue #765: --unbuffered lets head -n 1 stop on the newest usage record.
+real_jq="$(command -v jq)"
+[ -n "$real_jq" ] || fail 'Context watch unbuffered regression needs jq on PATH'
+mkdir -p "$CW/bin"
+jq_log="$CW/jq-argv.log"
+cat > "$CW/bin/jq" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$jq_log"
+exec "$real_jq" "\$@"
+EOF
+chmod +x "$CW/bin/jq"
+rm -f "$jq_log"
+printf '%s\n' \
+  '{"type":"user","message":{"content":"/multi-model-orchestrator:meta-orchestrate epic"}}' \
+  '{"type":"assistant","message":{"usage":{"input_tokens":250000}}}' \
+  '{"type":"assistant","message":{"usage":{"input_tokens":160000}}}' \
+  > "$CW/multi.jsonl"
+unbuf_out="$(printf '{"session_id":"unbuf","transcript_path":"%s"}' "$CW/multi.jsonl" | PATH="$CW/bin:$PATH" MMO_CONTEXT_WARN_TOKENS=100000 bash "$WATCH")"
+case "$unbuf_out" in
+  *'"hookEventName":"PostToolUse"'*'160000 tokens'*) ;;
+  *) fail "Context watch emits the latest token warning with unbuffered jq: $unbuf_out" ;;
+esac
+grep -q -- '--unbuffered' "$jq_log" || fail 'Context watch passes --unbuffered to jq'
 contains "$PLUGIN_ROOT/hooks/hooks.json" 'hooks/context-watch.sh' 'Context watch runs as a PostToolUse hook'
 # Multi-harness hooks: agy (root hooks.json + protojson), Grok (camelCase + GROK_PLUGIN_ROOT), Muse (MUSE_PLUGIN_ROOT)
 [ -z "$(jq -nc --arg r "$R" '{conversationId:"agy-s1",cwd:$r,workspacePaths:[$r]}' | bash "$REANCHOR")" ] || fail 'Reanchor hook stays silent without source=compact'
