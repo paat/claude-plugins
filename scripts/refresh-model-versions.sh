@@ -69,7 +69,6 @@ grok_ids() { timeout 120 grok models </dev/null | sed -nE 's/^ +[-*] ([^ ]+).*/\
 # agy lists one id per model and effort (<model>-<effort>): the model section keeps the stem.
 agy_raw="$(timeout 120 agy models </dev/null | awk -F'\t' 'NF > 1 { print $1 }')" || agy_raw=''
 agy_ids() { sed -E "s/-($levels)\$//" <<<"$agy_raw"; }
-opencode_ids() { timeout 120 opencode models --standalone </dev/null | sed -n 's#^opencode-go/##p'; }
 effort_lines() { # "effort PROVIDER MODEL LEVEL": never mistaken for a model id (has spaces)
   local codex_eff
   codex_eff="$(jq -r '
@@ -95,7 +94,6 @@ efforts_h='effort levels (codex cache, agy models)'
 section "codex (~/.codex/models_cache.json)" codex_ids
 section "grok (grok models)" grok_ids
 section "agy (agy models)" agy_ids
-section optional "opencode (opencode models)" opencode_ids
 section optional "$efforts_h" effort_lines
 : >"$STATE/live-efforts.txt"
 if grep -qxF "## $efforts_h" "$STATE/catalog.new"; then
@@ -108,7 +106,7 @@ if grep -qxF "## $efforts_h" "$STATE/catalog.new" && ! grep -qxF "## $efforts_h"
 fi
 # First sight of an optional section seeds state so current entries are not all "new";
 # a skipped sight carries the last block over so the baseline is not dropped.
-for name in 'opencode (opencode models)' "$efforts_h"; do
+for name in "$efforts_h"; do
   if grep -qxF "## $name" "$STATE/catalog.new"; then
     if ! grep -qxF "## $name" "$facts"; then
       section_block "$name" "$STATE/catalog.new" >>"$facts"
@@ -187,7 +185,7 @@ CLIS
 # Every run: live CLI IDs of a pool vendor family that no routing table names. Recomputed from
 # the full catalog (not the diff), so a model left unrouted is surfaced again on every run.
 routed="$(awk -F '\t' '!/^#/ && NF > 2 {print $3}' "$pool" "$panel" | sed -E "s/-($levels)\$//" | sort -u)"
-awk '/^## / { cli = ($2 == "codex" || $2 == "grok" || $2 == "agy" || $2 == "opencode"); next } cli' \
+awk '/^## / { cli = ($2 == "codex" || $2 == "grok" || $2 == "agy"); next } cli' \
   "$STATE/catalog.new" | sort -u | comm -23 - <(printf '%s\n' "$routed") |
   while IFS= read -r id; do
     if [[ -n $id ]] && pool_family "$id"; then printf 'unrouted_cli_model\t%s\n' "$id"; fi
@@ -664,8 +662,8 @@ or a clear margin.
    agent and command frontmatter, README or doc lines stating a current default)
    where the catalog lists a newer version of the same family and tier, e.g.
    gpt-6-astra -> gpt-6.1-astra. The new ID must be listed for the CLI that
-   runs the pin: a Codex pin needs the codex section, an OpenCode pin the
-   opencode section. Leave pins for CLIs without a catalog section unchanged.
+   runs the pin: a Codex pin needs the codex section. Leave pins for CLIs
+   without a catalog section unchanged.
    For pool-tiers.tsv, apply the evidence rule above.
 2. Never change family or tier (opus -> fable, flash -> pro, sol -> astra), local
    model names, Muse pins (do not follow the CLI catalog default), changelog or history text, or
