@@ -2,7 +2,7 @@
 # Exit codes: 0 ok; 2 usage; 3 nothing to review; 4 diff over the cap; 5 empty final
 # message; 6 review or probe without APPROVE/NEEDS_WORK; 7 allowlist debug evidence missing or
 # not enforced, or a probe leg changed the repository; 75 transient or plan limit; 76 implement max turns reached; 77 auth;
-# 78 review/advise/probe/research leg ended on the turn cap without a report; 124 timeout; 127 git/grok missing.
+# 78 review/advise/probe/research leg ended on the turn cap without a report; 124 timeout with no report; 127 git/grok missing.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -294,8 +294,17 @@ if [ "$continue_n" -gt 0 ]; then
   [ "$mode" != implement ] || before="$(mmo_tree_state "$repo_dir" "${leg_paths[@]}")"
 fi
 [ "$mode" != probe ] || tree_before="$(mmo_tree_state "$repo_dir" "${leg_paths[@]}")"
+# 240s synthesis reserve: low-effort resumes took 66s, 73s and 146s; medium took 190s (grok-4.7, 2026-12-08).
+grok_synthesis_reserve=240
+inspect_secs=$run_timeout
+reserve_synthesis=0
+if { [ "$mode" = review ] || [ "$mode" = advise ]; } && [ "$continue_n" -gt 0 ] && [ "$run_timeout" -ge 600 ]; then
+  inspect_secs=$((run_timeout - grok_synthesis_reserve))
+  reserve_synthesis=1
+fi
 started=$SECONDS
-run_grok_call "$run_timeout" "$prompt_file" ${inspect_args[@]+"${inspect_args[@]}"} ${session_id:+--session-id "$session_id"}
+run_grok_call "$inspect_secs" "$prompt_file" ${inspect_args[@]+"${inspect_args[@]}"} ${session_id:+--session-id "$session_id"}
+inspect_rc=$rc
 hit_turn_cap() {
   case "$mode:$rc" in review:124|advise:124) return 1 ;; esac
   [ "$rc" -ne 0 ] && grep -qi 'max turns reached' "$call_err"
@@ -314,6 +323,14 @@ while [ "$continues" -lt "$continue_n" ] && hit_turn_cap; do
   continues=$((continues + 1))
   run_grok_call "$left" "$resume_prompt" ${resume_args[@]+"${resume_args[@]}"} --resume "$session_id"
 done
+if [ "$reserve_synthesis" -eq 1 ] && [ "$inspect_rc" -eq 124 ] && [ "$continues" -lt "$continue_n" ]; then
+  truncated=timeout
+  left=$((run_timeout - (SECONDS - started)))
+  if [ "$left" -ge 1 ]; then
+    continues=$((continues + 1))
+    run_grok_call "$left" "$resume_prompt" ${resume_args[@]+"${resume_args[@]}"} --resume "$session_id" --reasoning-effort low
+  fi
+fi
 if hit_turn_cap; then
   if [ "$mode" = implement ]; then
     printf 'run-grok: max turns reached (%s); work may be partial and uncommitted — salvage like a timeout, or raise --max-turns (--mode %s cap %s)\n' "$max_turns" "$mode" "$turns_cap" >&2
@@ -410,12 +427,16 @@ if [ "$rc" -eq 0 ] && { [ "$mode" = review ] || [ "$mode" = probe ]; } && ! mmo_
   printf 'run-grok: %s completed without APPROVE or NEEDS_WORK\n' "$mode" >&2
   rc=6
 fi
+trunc_note=""
 if [ "$truncated" = turns ] && [ "$rc" -eq 0 ]; then
   printf 'run-grok: max turns reached (%s) in --mode %s; synthesized from truncated inspection\n' "$max_turns" "$mode" >&2
-  if { [ "$mode" = review ] || [ "$mode" = probe ]; } && [ "$(mmo_terminal_verdict "$output_file")" = APPROVE ]; then
-    printf '\nInspection truncated at the turn cap (%s turns): an approval from a partial inspection is not accepted.\nVERDICT: NEEDS_WORK\n' "$max_turns" >> "$output_file"
-    printf 'run-grok: inspection truncated at the turn cap (%s turns): an approval from a partial inspection is not accepted; overriding APPROVE to NEEDS_WORK\n' "$max_turns" >&2
-  fi
+  trunc_note="the turn cap ($max_turns turns)"
+elif [ "$truncated" = timeout ] && [ "$rc" -eq 0 ]; then
+  trunc_note="the timeout"
+fi
+if [ -n "$trunc_note" ] && { [ "$mode" = review ] || [ "$mode" = probe ]; } && [ "$(mmo_terminal_verdict "$output_file")" = APPROVE ]; then
+  printf '\nInspection truncated at %s: an approval from a partial inspection is not accepted.\nVERDICT: NEEDS_WORK\n' "$trunc_note" >> "$output_file"
+  printf 'run-grok: inspection truncated at %s: an approval from a partial inspection is not accepted; overriding APPROVE to NEEDS_WORK\n' "$trunc_note" >&2
 fi
 # Expose body on success and on verdict-format failure (rc=6) so controllers
 # can inspect useful review text; --out already holds the body either way.
