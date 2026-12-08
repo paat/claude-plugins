@@ -77,6 +77,33 @@ def trusted(path, allow_missing):
         return allow_missing
     return os.path.isfile(path) and os.access(path, os.R_OK)
 
+# vibe startup loads this file (optional "export ", dotenv keys). A vibe_* key
+# selects a model after this gate. A symlink or unreadable file is unverified.
+_DOTENV_KEY = re.compile(
+    r"^[^\S\r\n]*(?:export[^\S\r\n]+)?('([^']+)'|([^=#\s]+))[^\S\r\n]*="
+)
+
+def dotenv_blocks(path):
+    if not os.path.lexists(path):
+        return False
+    if os.path.islink(path) or not os.path.isfile(path):
+        return True
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return True
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    for line in re.split(r"\r\n|\n|\r", text):
+        match = _DOTENV_KEY.match(line)
+        if not match:
+            continue
+        key = match.group(2) if match.group(2) is not None else match.group(3)
+        if key.lower().startswith("vibe_"):
+            return True
+    return False
+
 def load_doc(path, model):
     try:
         import tomllib
@@ -90,6 +117,9 @@ def load_doc(path, model):
 
 name_ok = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*").fullmatch
 requested, home = sys.argv[1], sys.argv[2]
+env_file = os.path.join(home, ".env")
+if dotenv_blocks(env_file):
+    die_unverified(requested, env_file)
 config = os.path.join(home, "config.toml")
 catalog = os.path.join(home, "model_catalog_cache.json")
 if not trusted(config, False):

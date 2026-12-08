@@ -726,26 +726,69 @@ before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$sci_free" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
 [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'cached_input_price = 0e0 did not launch'
 
-# STUB_* stays so the stub records the scrubbed environment. VIBE_* is stripped, not refused.
+# The runner unsets vibe_* (any case) except VIBE_HOME, so a passthrough cannot forward one.
+vibe_assert_model_scrubbed() {
+  local label="$1"
+  ! grep -q '^VIBE_ACTIVE_MODEL=' "$VB/calls/call.${before}.env" \
+    || fail "$label forwarded VIBE_ACTIVE_MODEL to the vibe task"
+  ! grep -q '^VIBE_ACTIVE_MODEL=' "$VB/calls/version.env" \
+    || fail "$label forwarded VIBE_ACTIVE_MODEL to vibe --version"
+  grep -q '^VIBE_HOME=' "$VB/calls/call.${before}.env" || fail "$label dropped VIBE_HOME from the task env"
+  grep -q '^VIBE_HOME=' "$VB/calls/version.env" || fail "$label dropped VIBE_HOME from vibe --version"
+}
 before="$(vibe_calls)"
-vibe_rc 0 env VIBE_ACTIVE_MODEL=paid OTHER_OK=kept MMO_LEG_ENV='STUB_* VIBE_ACTIVE_MODEL OTHER_OK' \
+vibe_rc 0 env VIBE_ACTIVE_MODEL=paid MMO_LEG_ENV='*' \
   bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
-[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'stripping VIBE_ACTIVE_MODEL from MMO_LEG_ENV did not launch the free route'
-! grep -q '^VIBE_ACTIVE_MODEL=' "$VB/calls/call.${before}.env" \
-  || fail 'MMO_LEG_ENV forwarded VIBE_ACTIVE_MODEL to the vibe task'
-! grep -q '^VIBE_ACTIVE_MODEL=' "$VB/calls/version.env" \
-  || fail 'MMO_LEG_ENV forwarded VIBE_ACTIVE_MODEL to vibe --version'
-grep -q '^OTHER_OK=kept$' "$VB/calls/call.${before}.env" \
-  || fail 'MMO_LEG_ENV dropped a non-VIBE passthrough'
-grep -q '^VIBE_HOME=' "$VB/calls/call.${before}.env" || fail 'VIBE_HOME was not forwarded'
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'MMO_LEG_ENV=* with VIBE_ACTIVE_MODEL did not launch the free route'
+vibe_assert_model_scrubbed 'MMO_LEG_ENV=*'
 before="$(vibe_calls)"
-vibe_rc 0 env VIBE_ACTIVE_MODEL=paid MMO_LEG_ENV='STUB_* VIBE_*' \
+vibe_rc 0 env VIBE_ACTIVE_MODEL=paid MMO_LEG_ENV='V*' \
   bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
-[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'stripping a VIBE_* MMO_LEG_ENV pattern did not launch'
-! grep -q '^VIBE_ACTIVE_MODEL=' "$VB/calls/call.${before}.env" \
-  || fail 'MMO_LEG_ENV VIBE_* pattern forwarded VIBE_ACTIVE_MODEL'
-! grep -q '^VIBE_ACTIVE_MODEL=' "$VB/calls/version.env" \
-  || fail 'MMO_LEG_ENV VIBE_* pattern forwarded VIBE_ACTIVE_MODEL to vibe --version'
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'MMO_LEG_ENV=V* with VIBE_ACTIVE_MODEL did not launch the free route'
+vibe_assert_model_scrubbed 'MMO_LEG_ENV=V*'
+before="$(vibe_calls)"
+vibe_rc 0 env vibe_active_model=paid MMO_LEG_ENV='*' \
+  bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'lowercase vibe_active_model with MMO_LEG_ENV=* did not launch'
+! grep -qi '^vibe_active_model=' "$VB/calls/call.${before}.env" \
+  || fail 'lowercase vibe_active_model was forwarded to the vibe task'
+! grep -qi '^vibe_active_model=' "$VB/calls/version.env" \
+  || fail 'lowercase vibe_active_model was forwarded to vibe --version'
+
+# ${VIBE_HOME}/.env is loaded by vibe itself. A vibe_* assignment is unverified.
+dotenv_home="$VB/dotenv-home"
+mkdir -p "$dotenv_home"
+cp "$VB/home/config.toml" "$dotenv_home/config.toml"
+printf 'VIBE_ACTIVE_MODEL=paid\n' > "$dotenv_home/.env"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "$dotenv_home/.env" 'VIBE_ACTIVE_MODEL in .env is named and unverified'
+vibe_same_calls "$before"
+printf 'export vibe_active_model=paid\n' > "$dotenv_home/.env"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "$dotenv_home/.env" 'export vibe_active_model in .env is unverified'
+vibe_same_calls "$before"
+rm -f "$dotenv_home/.env"
+ln -s "$dotenv_home/config.toml" "$dotenv_home/.env"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "$dotenv_home/.env" 'a symlinked .env is unverified'
+vibe_same_calls "$before"
+rm -f "$dotenv_home/.env"
+printf 'MISTRAL_API_KEY=mistral-test-key\n' > "$dotenv_home/.env"
+chmod a-r "$dotenv_home/.env"
+if [ ! -r "$dotenv_home/.env" ]; then
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+  contains "$VB/err" "$dotenv_home/.env" 'an unreadable .env is unverified'
+  vibe_same_calls "$before"
+fi
+chmod u+r "$dotenv_home/.env"
+printf 'MISTRAL_API_KEY=mistral-test-key\n' > "$dotenv_home/.env"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail '.env with only MISTRAL_API_KEY did not launch'
 
 malformed="$VB/malformed-home"; mkdir -p "$malformed"
 printf 'active_model = "unterminated\n' > "$malformed/config.toml"
