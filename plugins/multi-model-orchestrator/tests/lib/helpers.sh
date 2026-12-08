@@ -429,6 +429,35 @@ if [ -n "$debug_file" ]; then
       ;;
   esac
 fi
+# Call 1 only. A later resume must not repeat it, so failure class follows the final call.
+if [ "$call_n" -eq 1 ] && [ -n "${STUB_GROK_STDERR:-}" ]; then
+  printf '%s\n' "$STUB_GROK_STDERR" >&2
+fi
+# Opt-in: record the first call's timeout(1) watchdog. Reading the parent cmdline
+# does not replace timeout on PATH, so other cases keep the real watchdog.
+# Presence of the file, not the shared call log, marks the first call of this run.
+if [ -n "${STUB_GROK_WATCH:-}" ] && [ ! -e "$STUB_GROK_WATCH" ]; then
+  pid=$PPID
+  watchdog=""
+  hops=0
+  while [ "$pid" -gt 1 ] && [ "$hops" -lt 12 ]; do
+    hops=$((hops + 1))
+    cmd=""
+    [ -r "/proc/$pid/cmdline" ] && cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline")"
+    case "$cmd" in
+      timeout\ *|*/timeout\ *)
+        watchdog="$(printf '%s\n' "$cmd" | awk '{
+          for (i = 1; i <= NF; i++) if ($i == "-k" || $i == "--kill-after") { print $(i + 2); exit }
+        }')"
+        break
+        ;;
+    esac
+    next="$(awk '/^PPid:/ {print $2}' "/proc/$pid/status" 2>/dev/null || true)"
+    [ -n "$next" ] && [ "$next" != "$pid" ] || break
+    pid=$next
+  done
+  printf '%s\n' "$watchdog" > "$STUB_GROK_WATCH"
+fi
 if [ "${STUB_GROK_RESULT:-ok}" = maxturns ]; then
   if [ "$call_n" -le "${STUB_GROK_MAXTURNS_FIRST:-999}" ]; then
     if [ -n "${STUB_GROK_TOUCH:-}" ] && { [ -z "${STUB_GROK_TOUCH_ONCE:-}" ] || [ "$call_n" -eq 1 ]; }; then
@@ -463,6 +492,17 @@ case "$result_mode" in
   progress) printf 'Let me inspect the files.\n' ;;
   approved) printf 'grok findings\nAPPROVED\n' ;;
   verdict_approve) printf 'grok findings\nVERDICT: APPROVE\n' ;;
+  # Approval text, then a non-zero provider exit (timeout-resume regressions).
+  verdict_approve_maxturns)
+    printf 'grok findings\nVERDICT: APPROVE\n'
+    printf 'Conversation compacted. Max turns reached\nError: max turns reached\n' >&2
+    exit 1
+    ;;
+  verdict_approve_transient)
+    printf 'grok findings\nVERDICT: APPROVE\n'
+    printf '429 Too Many Requests\n' >&2
+    exit 1
+    ;;
   verdict_needs_work) printf 'grok findings\nVERDICT: NEEDS_WORK\n' ;;
   needs_work_space) printf 'grok findings\nNEEDS WORK\n' ;;
   prose_approve) printf 'This section still needs work before ship.\n' ;;

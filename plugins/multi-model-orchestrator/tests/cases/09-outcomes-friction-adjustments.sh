@@ -365,14 +365,16 @@ for bad_row in $'codex\t*\timplement\tAt most {budget} turns.\tev\t2026-11-01' $
   ! MMO_HARNESS_ADJUSTMENTS="$FR/adj-nobudget.tsv" mmo_adjustment_rows check 2>"$FR/adj.err" || fail "check accepts {budget} without a budget: ${bad_row//$'\t'/|}"
   contains "$FR/adj.err" 'has no turn or step budget for {budget}' 'the missing budget is named'
 done
-# A {timeout} row reaches only a Grok leg whose --timeout is below the 1200 s default.
+# {timeout} is the inspection budget: full --timeout below 600s, else --timeout minus the 240s reserve.
+# A 1200s review therefore shows 960s, not the full timeout and not a skipped row.
 for t in 300 1200; do
   printf x | "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD \
     --model grok-4.7 --effort high --timeout "$t" >/dev/null 2>"$FR/grok-t.err" || fail "run-grok review --timeout $t: $(cat "$FR/grok-t.err")"
   if [ "$t" = 300 ]; then
     grep -qF 'Your wall-clock limit is 300 seconds:' "$STUB_GROK_PROMPT" || fail 'a 300 s Grok 4.7 review gets the short-review line'
   else
-    ! grep -qF 'Your wall-clock limit' "$STUB_GROK_PROMPT" || fail 'a default-timeout high-effort Grok 4.7 review omits the short-review line'
+    grep -qF 'Your wall-clock limit is 960 seconds:' "$STUB_GROK_PROMPT" || fail 'a 1200 s Grok 4.7 review shows the 960 s inspection budget'
+    ! grep -qF '1200 seconds' "$STUB_GROK_PROMPT" || fail 'a 1200 s review must not show the full timeout'
   fi
 done
 for bad_row in $'codex\t*\treview\tWithin {timeout} s.\tev\t2026-11-01' $'grok\t*\tresearch\tWithin {timeout} s.\tev\t2026-11-01'; do

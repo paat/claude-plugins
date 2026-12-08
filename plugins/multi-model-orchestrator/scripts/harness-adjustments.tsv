@@ -2,7 +2,7 @@
 # Runners add matching lines to implement, review, research and advise prompts; no match adds nothing.
 # model_glob is a bash pattern on the exact model id; mode is implement, review, research, advise or *.
 # {budget} in line becomes the leg's turn or step cap (Grok, Muse, Vibe; Claude with --max-turns).
-# {timeout} becomes a Grok review leg's --timeout when below the 1200 s default; otherwise the row is skipped.
+# {timeout} becomes a Grok review leg's inspection budget (full --timeout, or --timeout minus the 240 s synthesis reserve) when that budget is below the 1200 s default; otherwise the row is skipped.
 # evidence: friction-report row, issue URL or dated observation. as_of: YYYY-MM-DD.
 # Remove a row once friction-report.sh no longer flags its friction.
 # Override the whole table with MMO_HARNESS_ADJUSTMENTS=<file> in the same format.

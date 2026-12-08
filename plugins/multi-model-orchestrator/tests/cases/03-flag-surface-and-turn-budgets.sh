@@ -466,6 +466,236 @@ printf 'slow inspect\n' | STUB_GROK_RESULT=slow_cap "$PLUGIN_ROOT/scripts/run-gr
 contains "$WORK/716/hard.err" 'truncated=timeout' '#722: hard deadline is marked'
 contains "$WORK/716/hard.out.stream" 'Inspection progress only.' '#722: partial text survives SIGTERM'
 [ ! -s "$WORK/716/hard.stdout" ] || fail '#722: interrupted progress cannot pass as a review'
+
+# timeout >= 600 reserves synthesis and resumes one timed-out review/advise inspect.
+mkdir -p "$WORK/722"
+: > "$STUB_GROK_CALLS"
+rc=0
+printf 'review timeout resume needs_work\n' | STUB_GROK_RESULT=timeout STUB_GROK_RESUME_RESULT=verdict_needs_work \
+  STUB_GROK_PROGRESS='Inspection progress only.' \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD --timeout 600 \
+  --out "$WORK/722/rev-nw.out" > "$WORK/722/rev-nw.stdout" 2> "$WORK/722/rev-nw.err" || rc=$?
+[ "$rc" -eq 0 ] || fail "#722: review timeout + resume NEEDS_WORK rc=$rc want 0 ($(cat "$WORK/722/rev-nw.err"))"
+[ "$(wc -l < "$STUB_GROK_CALLS")" -eq 2 ] || fail '#722: review timeout resumes once (2 calls)'
+contains "$WORK/722/rev-nw.err" 'truncated=timeout' '#722: review timeout resume marks truncated=timeout'
+contains "$WORK/722/rev-nw.err" 'continues=1' '#722: review timeout resume uses the one resume budget'
+printf 'grok findings\nVERDICT: NEEDS_WORK\n' | cmp -s - "$WORK/722/rev-nw.out" \
+  || fail "#722: resumed NEEDS_WORK report must be left untouched ($(cat "$WORK/722/rev-nw.out"))"
+resume_call="$(sed -n '2p' "$STUB_GROK_CALLS")"
+printf '%s\n' "$resume_call" | grep -F -- '--resume ' >/dev/null || fail "#722: second call missing --resume ($resume_call)"
+printf '%s\n' "$resume_call" | grep -F -- '--reasoning-effort low' >/dev/null \
+  || fail "#722: second call missing --reasoning-effort low ($resume_call)"
+printf '%s\n' "$resume_call" | grep -F -- '--tools read_file,list_dir,grep' >/dev/null \
+  || fail "#722: second call missing read-only allowlist ($resume_call)"
+exact_line "$WORK/grok.args" '--resume' '#722: resume call passes --resume'
+exact_line "$WORK/grok.args" 'low' '#722: resume call passes reasoning-effort low'
+exact_line "$WORK/grok.args" 'read_file,list_dir,grep' '#722: resume call keeps read_file,list_dir,grep'
+! grep -qx '' "$WORK/grok.args" || fail '#722: resume call must never pass an empty argument'
+
+: > "$STUB_GROK_CALLS"
+rc=0
+printf 'review timeout resume approve\n' | STUB_GROK_RESULT=timeout STUB_GROK_RESUME_RESULT=verdict_approve \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD --timeout 600 \
+  --out "$WORK/722/rev-approve.out" > "$WORK/722/rev-approve.stdout" 2> "$WORK/722/rev-approve.err" || rc=$?
+[ "$rc" -eq 0 ] || fail "#722: review timeout + resume APPROVE rc=$rc want 0 ($(cat "$WORK/722/rev-approve.err"))"
+printf 'grok findings\nVERDICT: APPROVE\n\nInspection truncated at the timeout: an approval from a partial inspection is not accepted.\nVERDICT: NEEDS_WORK\n' \
+  | cmp -s - "$WORK/722/rev-approve.out" \
+  || fail "#722: timeout APPROVE must end as NEEDS_WORK ($(cat "$WORK/722/rev-approve.out"))"
+[ "$(grep -E 'VERDICT:' "$WORK/722/rev-approve.out" | tail -1)" = 'VERDICT: NEEDS_WORK' ] \
+  || fail '#722: terminal verdict of a timed-out review must be NEEDS_WORK'
+cmp -s "$WORK/722/rev-approve.stdout" "$WORK/722/rev-approve.out" \
+  || fail '#722: stdout must include the timeout truncation note'
+
+: > "$STUB_GROK_CALLS"
+rc=0
+printf 'review timeout resume timeout\n' | STUB_GROK_RESULT=timeout STUB_GROK_RESUME_RESULT=timeout \
+  STUB_GROK_PROGRESS='Inspection progress only.' \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD --timeout 600 \
+  --out "$WORK/722/rev-again.out" > "$WORK/722/rev-again.stdout" 2> "$WORK/722/rev-again.err" || rc=$?
+[ "$rc" -eq 124 ] || fail "#722: review timeout + resume timeout rc=$rc want 124 ($(cat "$WORK/722/rev-again.err"))"
+[ "$(wc -l < "$STUB_GROK_CALLS")" -eq 2 ] || fail '#722: failed timeout resume still makes the one resume call'
+contains "$WORK/722/rev-again.err" 'truncated=timeout' '#722: failed timeout resume stays truncated=timeout'
+contains "$WORK/722/rev-again.out.stream" 'Inspection progress only.' '#722: failed timeout resume keeps stream progress'
+[ ! -s "$WORK/722/rev-again.stdout" ] && [ ! -s "$WORK/722/rev-again.out" ] || fail '#722: failed timeout resume empties the report'
+
+# T-001: a timeout resume that prints VERDICT: APPROVE and then exits non-zero
+# must not leave an approvable --out. The stream keeps the raw text.
+: > "$STUB_GROK_CALLS"
+rc=0
+printf 'review timeout resume approve then max turns\n' | STUB_GROK_RESULT=timeout \
+  STUB_GROK_RESUME_RESULT=verdict_approve_maxturns \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD --timeout 600 \
+  --out "$WORK/722/rev-resume-78.out" >/dev/null 2>"$WORK/722/rev-resume-78.err" || rc=$?
+[ "$rc" -eq 78 ] || fail "#722 T-001: timeout resume max turns rc=$rc want 78 ($(cat "$WORK/722/rev-resume-78.err"))"
+[ "$(wc -l < "$STUB_GROK_CALLS")" -eq 2 ] || fail '#722 T-001: timeout resume max turns still makes the one resume call'
+[ ! -s "$WORK/722/rev-resume-78.out" ] || fail '#722 T-001: timeout resume max turns must empty --out'
+contains "$WORK/722/rev-resume-78.out.stream" 'VERDICT: APPROVE' '#722 T-001: stream keeps the resume approval'
+rc=0
+gout="$(bash "$PLUGIN_ROOT/scripts/review-gate.sh" --leg "codex=$WORK/722/rev-resume-78.out" 2>/dev/null)" || rc=$?
+[ "$rc" -ne 0 ] && [ "$gout" != APPROVE ] || fail "#722 T-001: review-gate must not APPROVE a max-turns resume ($rc/$gout)"
+
+: > "$STUB_GROK_CALLS"
+rc=0
+printf 'review timeout resume approve then 429\n' | STUB_GROK_RESULT=timeout \
+  STUB_GROK_RESUME_RESULT=verdict_approve_transient \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD --timeout 600 \
+  --out "$WORK/722/rev-resume-75.out" >/dev/null 2>"$WORK/722/rev-resume-75.err" || rc=$?
+[ "$rc" -eq 75 ] || fail "#722 T-001: timeout resume 429 rc=$rc want 75 ($(cat "$WORK/722/rev-resume-75.err"))"
+[ "$(wc -l < "$STUB_GROK_CALLS")" -eq 2 ] || fail '#722 T-001: timeout resume 429 still makes the one resume call'
+[ ! -s "$WORK/722/rev-resume-75.out" ] || fail '#722 T-001: timeout resume 429 must empty --out'
+contains "$WORK/722/rev-resume-75.out.stream" 'VERDICT: APPROVE' '#722 T-001: stream keeps the 429 resume approval'
+rc=0
+gout="$(bash "$PLUGIN_ROOT/scripts/review-gate.sh" --leg "codex=$WORK/722/rev-resume-75.out" 2>/dev/null)" || rc=$?
+[ "$rc" -ne 0 ] && [ "$gout" != APPROVE ] || fail "#722 T-001: review-gate must not APPROVE a 429 resume ($rc/$gout)"
+
+: > "$STUB_GROK_CALLS"
+rc=0
+printf 'advise timeout resume ok\n' | STUB_GROK_RESULT=timeout STUB_GROK_RESUME_RESULT=ok \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode advise --repo "$WORK/repo" --timeout 600 \
+  --out "$WORK/722/adv-ok.out" >/dev/null 2> "$WORK/722/adv-ok.err" || rc=$?
+[ "$rc" -eq 0 ] || fail "#722: advise timeout + resume ok rc=$rc want 0 ($(cat "$WORK/722/adv-ok.err"))"
+[ -s "$WORK/722/adv-ok.out" ] || fail '#722: advise timeout resume must write a report'
+contains "$WORK/722/adv-ok.err" 'truncated=timeout' '#722: advise timeout resume marks truncated=timeout'
+absent "$WORK/722/adv-ok.out" 'Inspection truncated' '#722: advise report is not rewritten into a verdict'
+
+: > "$STUB_GROK_CALLS"
+rc=0
+printf 'implement timeout\n' | STUB_GROK_RESULT=timeout \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode implement --repo "$WORK/repo" --timeout 600 \
+  --out "$WORK/722/impl.out" >/dev/null 2> "$WORK/722/impl.err" || rc=$?
+[ "$rc" -eq 124 ] || fail "#722: implement timeout rc=$rc want 124 ($(cat "$WORK/722/impl.err"))"
+[ "$(wc -l < "$STUB_GROK_CALLS")" -eq 1 ] || fail '#722: implement timeout must not resume'
+absent "$WORK/722/impl.err" 'truncated=timeout' '#722: implement timeout does not mark truncated=timeout'
+
+# Allowlist failure after a timeout resume must not leave a report review-gate can approve.
+: > "$STUB_GROK_CALLS"
+rc=0
+printf 'review timeout resume absent debug\n' | STUB_GROK_RESULT=timeout STUB_GROK_RESUME_RESULT=verdict_approve \
+  STUB_GROK_RESUME_DEBUG=absent STUB_GROK_PROGRESS='Inspection progress only.' \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD --timeout 600 \
+  --out "$WORK/722/rev-nodbg.out" >/dev/null 2> "$WORK/722/rev-nodbg.err" || rc=$?
+[ "$rc" -eq 7 ] || fail "#722: timeout resume without allowlist debug rc=$rc want 7 ($(cat "$WORK/722/rev-nodbg.err"))"
+[ "$(wc -l < "$STUB_GROK_CALLS")" -eq 2 ] || fail '#722: allowlist is checked after the timeout resume'
+[ ! -s "$WORK/722/rev-nodbg.out" ] || fail '#722: allowlist failure must empty --out'
+contains "$WORK/722/rev-nodbg.out.stream" 'VERDICT: APPROVE' '#722: stream keeps the raw resume text'
+rc=0
+gout="$(bash "$PLUGIN_ROOT/scripts/review-gate.sh" --leg "codex=$WORK/722/rev-nodbg.out" 2>/dev/null)" || rc=$?
+[ "$rc" -ne 0 ] && [ "$gout" != APPROVE ] || fail "#722: review-gate must not APPROVE an allowlist failure ($rc/$gout)"
+
+# T-002: a missing or empty inspection debug file is not an allowlist failure.
+# Skip the resume and keep the timeout (rc 124, truncated=timeout, empty --out).
+for debug_case in absent empty; do
+  : > "$STUB_GROK_CALLS"
+  rc=0
+  out="$WORK/722/rev-debug-$debug_case.out"
+  printf 'review timeout %s debug\n' "$debug_case" | STUB_GROK_RESULT=timeout STUB_GROK_DEBUG="$debug_case" \
+    "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD --timeout 600 \
+    --out "$out" >/dev/null 2>"$out.err" || rc=$?
+  [ "$rc" -eq 124 ] || fail "#722 T-002: timeout with $debug_case debug rc=$rc want 124 ($(cat "$out.err"))"
+  [ "$(wc -l < "$STUB_GROK_CALLS")" -eq 1 ] || fail "#722 T-002: timeout with $debug_case debug must not resume (1 call)"
+  contains "$out.err" 'truncated=timeout' "#722 T-002: timeout with $debug_case debug stays truncated=timeout"
+  [ ! -s "$out" ] || fail "#722 T-002: timeout with $debug_case debug must empty --out"
+done
+
+# A failed inspection allowlist blocks the timeout resume.
+: > "$STUB_GROK_CALLS"
+rc=0
+printf 'review timeout unresolvable\n' | STUB_GROK_RESULT=timeout STUB_GROK_DEBUG=unresolvable \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD --timeout 600 \
+  --out "$WORK/722/rev-unres.out" >/dev/null 2> "$WORK/722/rev-unres.err" || rc=$?
+[ "$rc" -eq 7 ] || fail "#722: unresolvable inspect debug rc=$rc want 7 ($(cat "$WORK/722/rev-unres.err"))"
+[ "$(wc -l < "$STUB_GROK_CALLS")" -eq 1 ] || fail '#722: unresolvable inspect debug must not start the timeout resume'
+
+# Same allowlist failure, but stderr also says max turns and stdout is an approval.
+# The turn-cap block must not replace rc 7 with 78 or leave a report review-gate can approve.
+: > "$STUB_GROK_CALLS"
+rc=0
+printf 'review timeout approve and max turns\n' | STUB_GROK_RESULT=timeout \
+  STUB_GROK_PROGRESS='VERDICT: APPROVE' STUB_GROK_STDERR='Max turns reached' \
+  STUB_GROK_DEBUG=unresolvable \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD --timeout 600 \
+  --out "$WORK/722/rev-cap-allow.out" >/dev/null 2>"$WORK/722/rev-cap-allow.err" || rc=$?
+[ "$rc" -eq 7 ] || fail "#722: allowlist failure before timeout resume rc=$rc want 7 ($(cat "$WORK/722/rev-cap-allow.err"))"
+[ "$(wc -l < "$STUB_GROK_CALLS")" -eq 1 ] || fail '#722: allowlist failure before timeout resume makes 1 grok call'
+[ ! -s "$WORK/722/rev-cap-allow.out" ] || fail '#722: allowlist failure before timeout resume must empty --out'
+rc=0
+gout="$(bash "$PLUGIN_ROOT/scripts/review-gate.sh" --leg "codex=$WORK/722/rev-cap-allow.out" 2>/dev/null)" || rc=$?
+[ "$rc" -ne 0 ] && [ "$gout" != APPROVE ] || fail "#722: review-gate must not APPROVE a pre-resume allowlist failure ($rc/$gout)"
+
+# Classify the final call. An inspection 429 must not mask resume auth.
+: > "$STUB_GROK_CALLS"
+rc=0
+printf 'review timeout then auth\n' | STUB_GROK_RESULT=timeout STUB_GROK_STDERR='429 Too Many Requests' \
+  STUB_GROK_RESUME_RESULT=auth \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD --timeout 600 \
+  --out "$WORK/722/rev-auth.out" >/dev/null 2> "$WORK/722/rev-auth.err" || rc=$?
+[ "$rc" -eq 77 ] || fail "#722: resume auth rc=$rc want 77 ($(cat "$WORK/722/rev-auth.err"))"
+contains "$WORK/722/rev-auth.err" 'exit=77' '#722: resume auth exit line is exit=77'
+contains "$WORK/722/rev-auth.err" 'failure=auth' '#722: resume auth classifies as auth'
+absent "$WORK/722/rev-auth.err" 'failure=transient' '#722: inspection 429 must not classify the resume'
+contains "$WORK/722/rev-auth.out.stderr" '429 Too Many Requests' '#722: combined stderr keeps the inspection 429'
+contains "$WORK/722/rev-auth.out.stderr" 'Not signed in' '#722: combined stderr keeps the resume auth error'
+
+# The prompt names the inspection watchdog (timeout minus 240), not the full --timeout.
+# STUB_GROK_WATCH reads the parent timeout(1) cmdline; it does not shim timeout on PATH.
+rm -f "$WORK/722/watchdog.txt"
+printf 'review budget line\n' | STUB_GROK_WATCH="$WORK/722/watchdog.txt" \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD \
+  --timeout 600 >/dev/null 2>"$WORK/722/budget.err" || fail "#722: review --timeout 600 failed ($(cat "$WORK/722/budget.err"))"
+contains "$WORK/grok.prompt" '360 seconds' '#722: a 600 s review prompt shows the 360 s inspection budget'
+absent "$WORK/grok.prompt" '600 seconds' '#722: a 600 s review prompt must not show the full timeout'
+[ "$(cat "$WORK/722/watchdog.txt" 2>/dev/null || true)" = 360 ] \
+  || fail "#722: first call watchdog is 360 s at --timeout 600 (got $(cat "$WORK/722/watchdog.txt" 2>/dev/null || printf missing))"
+
+# A probe --out inside the repo must not trip rc 7 on its own default stream.
+rc=0
+printf 'probe inside repo\n' | STUB_GROK_RESULT=ok \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode probe --repo "$WORK/repo" --timeout 30 \
+  --out "$WORK/repo/probe-leg.out" >/dev/null 2>"$WORK/722/probe-inrepo.err" || rc=$?
+[ "$rc" -eq 0 ] || fail "#722: probe --out inside the repo rc=$rc want 0 ($(cat "$WORK/722/probe-inrepo.err"))"
+rm -f "$WORK/repo/probe-leg.out" "$WORK/repo/probe-leg.out.stream" "$WORK/repo/probe-leg.out.stderr"
+
+# <out>.stream is a leg output. <out>.stream.stream is not, so a probe that appends to it is rc 7.
+printf 'seed\n' > "$WORK/repo/transcript.stream.stream"
+rc=0
+printf 'probe sibling stream\n' | STUB_GROK_RESULT=maxturns STUB_GROK_TOUCH="$WORK/repo/transcript.stream.stream" \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode probe --repo "$WORK/repo" --timeout 10 \
+  --out "$WORK/repo/transcript" >/dev/null 2>"$WORK/722/probe-sibling.err" || rc=$?
+[ "$rc" -eq 7 ] || fail "#722: probe append to transcript.stream.stream rc=$rc want 7 ($(cat "$WORK/722/probe-sibling.err"))"
+rm -f "$WORK/repo/transcript" "$WORK/repo/transcript.stream" "$WORK/repo/transcript.stderr" \
+  "$WORK/repo/transcript.stream.stderr" "$WORK/repo/transcript.stream.stream" "$WORK/repo/transcript.exit"
+
+# A wall-clock kill beats "max turns reached" in every mode, not only review/advise.
+for mode in probe research implement; do
+  : > "$STUB_GROK_CALLS"
+  rc=0
+  printf x | STUB_GROK_RESULT=slow_cap \
+    "$PLUGIN_ROOT/scripts/run-grok.sh" --mode "$mode" --repo "$WORK/repo" --timeout 1 \
+    --out "$WORK/722/$mode-slow.out" >/dev/null 2>"$WORK/722/$mode-slow.err" || rc=$?
+  [ "$rc" -eq 124 ] || fail "#722: $mode wall-clock kill rc=$rc want 124 not 78/76 ($(cat "$WORK/722/$mode-slow.err"))"
+done
+
+# Probe timeouts empty --out; the default stream keeps progress. Research has no default
+# stream, so a timeout keeps that progress in --out and still marks truncated=timeout.
+: > "$STUB_GROK_CALLS"
+out="$WORK/722/probe-timeout.out"
+rc=0
+printf x | STUB_GROK_RESULT=timeout STUB_GROK_PROGRESS='VERDICT: APPROVE' \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode probe --repo "$WORK/repo" --timeout 30 \
+  --out "$out" >/dev/null 2>"$out.err" || rc=$?
+[ "$rc" -eq 124 ] || fail "#722: probe timeout rc=$rc want 124 ($(cat "$out.err"))"
+contains "$out.err" 'truncated=timeout' '#722: probe timeout is marked truncated=timeout'
+[ ! -s "$out" ] || fail '#722: probe timeout must empty --out'
+contains "$out.stream" 'VERDICT: APPROVE' '#722: probe stream keeps timeout progress'
+: > "$STUB_GROK_CALLS"
+out="$WORK/722/research-timeout.out"
+rc=0
+printf x | STUB_GROK_RESULT=timeout STUB_GROK_PROGRESS='VERDICT: APPROVE' \
+  "$PLUGIN_ROOT/scripts/run-grok.sh" --mode research --repo "$WORK/repo" --timeout 30 \
+  --out "$out" >/dev/null 2>"$out.err" || rc=$?
+[ "$rc" -eq 124 ] || fail "#722: research timeout rc=$rc want 124 ($(cat "$out.err"))"
+contains "$out.err" 'truncated=timeout' '#722: research timeout is marked truncated=timeout'
+contains "$out" 'VERDICT: APPROVE' '#722: research timeout keeps progress in --out'
 pass '#722: high-effort turn budgets and honest review/advise timeouts'
 
 # #621: --out /dev/stdout success path must exit 0 with the verdict on its own line.
