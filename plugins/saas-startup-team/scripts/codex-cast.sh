@@ -84,7 +84,7 @@ COMMIT_SHA=$(git -C "$WORKTREE" rev-parse HEAD) || die "could not read HEAD" 4
 DIRTY_BEFORE=$(git -C "$WORKTREE" status --porcelain=v1 --untracked-files=all)
 
 if [ "$UNRESTRICTED" -eq 1 ]; then
-  SANDBOX_ARGS=(--dangerously-bypass-approvals-and-sandbox)
+  SANDBOX_ARGS=(--dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust)
 else
   case "$MODE" in
     review) SANDBOX_ARGS=(-s read-only) ;;

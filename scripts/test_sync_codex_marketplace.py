@@ -331,6 +331,34 @@ class SyncCodexMarketplaceTests(unittest.TestCase):
             rc, _, stderr = run_sync(root, check=True)
             self.assertEqual(rc, 0, stderr)
 
+    def test_generated_workflow_skills_bypass_hook_trust(self) -> None:
+        flag = (
+            "codex exec --dangerously-bypass-approvals-and-sandbox "
+            "--dangerously-bypass-hook-trust"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            command = Path(directory) / "demo.md"
+            command.write_text(
+                "---\nname: demo\ndescription: Demo workflow.\n---\n# /demo\n",
+                encoding="utf-8",
+            )
+            default = SYNC.render_command_skill(
+                plugin_name="demo-plugin",
+                command_name="demo",
+                command_path=command,
+                metadata={"description": "Demo workflow."},
+                skill_name="demo-plugin-demo-workflow",
+            )
+            read_only = SYNC.render_command_skill(
+                plugin_name="demo-plugin",
+                command_name="demo",
+                command_path=command,
+                metadata={"description": "Demo workflow.", "codex-role": "read-only"},
+                skill_name="demo-plugin-demo-workflow",
+            )
+        self.assertIn(flag, default)
+        self.assertIn(flag, read_only)
+
 
 class PrePushHookTests(unittest.TestCase):
     def _git(self, cwd: Path, *args: str) -> str:

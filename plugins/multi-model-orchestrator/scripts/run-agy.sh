@@ -116,7 +116,7 @@ jq -cn --rawfile c "$prompt_file" '{event: "user", message: {content: $c}}' > "$
 
 run_cli() {
   cd "$work_dir" || return
-  mmo_leg_env GEMINI_API_KEY -- timeout -k 10 "$run_timeout" agy --input-format stream-json --output-format stream-json \
+  mmo_runner_leg_env GEMINI_API_KEY -- timeout -k 10 "$run_timeout" agy --input-format stream-json --output-format stream-json \
   --model "$model-$effort" ${agy_args[@]+"${agy_args[@]}"} \
   < "$runtime_dir/input.jsonl" > "$stream_file" 2> "$runtime_dir/stderr.txt"
 }

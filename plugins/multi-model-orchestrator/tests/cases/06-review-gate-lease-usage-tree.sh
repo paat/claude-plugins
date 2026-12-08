@@ -237,7 +237,96 @@ jq -nc --arg cwd "$SG_REPO" '{tool_name:"Bash",tool_input:{command:"echo \"toolC
 sg_trunc_rc=0
 jq -nc --arg cwd "$SG_REPO" '{toolName:"run_terminal_command",toolInput:{command:"echo hi"},toolInputTruncated:true,cwd:$cwd}' | bash "$PLUGIN_ROOT/hooks/ship-gates.sh" >/dev/null 2>&1 || sg_trunc_rc=$?
 [ "$sg_trunc_rc" -eq 2 ] || fail "ship-gates must block Grok toolInputTruncated=true with exit 2 (got $sg_trunc_rc)"
+# A runner leg must not warn or arm the marker, even on a meta-orchestrate transcript over the threshold.
+cw_claude 120000
+leg_watch() { # session runtime extra-env...
+  local session="$1" runtime="${2:-}"
+  if [ "$#" -ge 2 ]; then shift 2; else shift; fi
+  if [ "$runtime" = agy ]; then
+    printf '{"conversationId":"%s","transcriptPath":"%s"}' "$session" "$CW/agy.jsonl" | env HOOK_RUNTIME=agy MMO_CONTEXT_WARN_TOKENS=100000 "$@" bash "$WATCH"
+  elif [ "$runtime" = codex ]; then
+    printf '{"session_id":"%s","transcript_path":"%s"}' "$session" "$CW/codex.jsonl" | env MMO_CONTEXT_WARN_TOKENS=100000 "$@" bash "$WATCH"
+  else
+    printf '{"session_id":"%s","transcript_path":"%s"}' "$session" "$CW/claude.jsonl" | env MMO_CONTEXT_WARN_TOKENS=100000 "$@" bash "$WATCH"
+  fi
+}
+[ -n "$(leg_watch leg-claude-open)" ] || fail 'Context watch still warns a Claude meta-orchestrator outside a runner leg'
+leg_out="$(leg_watch leg-claude-runner '' MMO_RUNNER_LEG=1)"
+[ -z "$leg_out" ] || fail "MMO_RUNNER_LEG=1 must keep context-watch silent for Claude (got $leg_out)"
+[ ! -e "${TMPDIR}/mmo-context-warned-leg-claude-runner" ] || fail 'MMO_RUNNER_LEG=1 must not create a Claude context-watch marker'
+[ -n "$(leg_watch leg-codex-open codex)" ] || fail 'Context watch still warns a Codex meta-orchestrator outside a runner leg'
+leg_out="$(leg_watch leg-codex-runner codex MMO_RUNNER_LEG=1)"
+[ -z "$leg_out" ] || fail "MMO_RUNNER_LEG=1 must keep context-watch silent for Codex (got $leg_out)"
+[ ! -e "${TMPDIR}/mmo-context-warned-leg-codex-runner" ] || fail 'MMO_RUNNER_LEG=1 must not create a Codex context-watch marker'
+leg_out="$(leg_watch leg-agy-runner agy MMO_RUNNER_LEG=1)"
+[ "$leg_out" = '{}' ] || fail "MMO_RUNNER_LEG=1 must emit {} for agy context-watch (got $leg_out)"
+[ ! -e "${TMPDIR}/mmo-context-warned-leg-agy-runner" ] || fail 'MMO_RUNNER_LEG=1 must not create an agy context-watch marker'
 pass 'Context watch warns a meta-orchestrator once past MMO_CONTEXT_WARN_TOKENS'
+
+# Runner legs forward MMO_RUNNER_LEG=1; verify commands and vibe --version do not.
+RL="$WORK/runner-leg"
+mkdir -p "$RL/bin"
+: > "$RL/log"
+install_leg_wrap() {
+  local name="$1" real="$2"
+  cat > "$RL/bin/$name" <<EOF
+#!/usr/bin/env bash
+printf '%s %s\n' "$name" "\${MMO_RUNNER_LEG:-0}" >> "$RL/log"
+exec $(printf '%q' "$real") "\$@"
+EOF
+  chmod +x "$RL/bin/$name"
+}
+install_leg_wrap codex "$WORK/bin/codex"
+install_leg_wrap claude "$WORK/bin/claude"
+install_leg_wrap grok "$WORK/bin/grok"
+mmo_ensure_agy_stub
+mmo_ensure_muse_stub
+mmo_ensure_vibe_stub
+mmo_ensure_qwen_stub
+mmo_ensure_outcome_repo
+install_leg_wrap agy "$AG/bin/agy"
+install_leg_wrap muse "$MU/bin/muse"
+install_leg_wrap vibe "$VB/bin/vibe"
+cat > "$RL/qwen-wrapper.sh" <<EOF
+#!/usr/bin/env bash
+printf '%s %s\n' qwen "\${MMO_RUNNER_LEG:-0}" >> "$RL/log"
+exec $(printf '%q' "$WORK/bin/qwen-wrapper.sh") "\$@"
+EOF
+chmod +x "$RL/qwen-wrapper.sh"
+expect_leg_line() {
+  local label="$1" line="$2"
+  grep -qx "$line" "$RL/log" || fail "$label: expected '$line' in $(cat "$RL/log") err=$(cat "$RL/err" 2>/dev/null)"
+}
+run_leg() {
+  : > "$RL/log"
+  set +e
+  printf 'task\n' | "$@" >"$RL/out" 2>"$RL/err"
+  set -e
+}
+run_leg env PATH="$RL/bin:$PATH" bash "$PLUGIN_ROOT/scripts/run-codex.sh" --mode implement --repo "$WORK/repo" --timeout 30
+expect_leg_line 'run-codex leg' 'codex 1'
+run_leg env PATH="$RL/bin:$PATH" bash "$PLUGIN_ROOT/scripts/run-claude.sh" --mode advise --repo "$WORK/repo" --model claude-fable-5-2 --timeout 30
+expect_leg_line 'run-claude leg' 'claude 1'
+printf 'sk-test' > "$RL/api-key"
+run_leg env PATH="$RL/bin:$PATH" MMO_CLAUDE_API_KEY_FILE="$RL/api-key" bash "$PLUGIN_ROOT/scripts/run-claude.sh" --api --mode advise --repo "$WORK/repo" --model claude-fable-5-2 --timeout 30
+expect_leg_line 'run-claude --api leg' 'claude 1'
+run_leg env PATH="$RL/bin:$PATH" bash "$PLUGIN_ROOT/scripts/run-grok.sh" --mode implement --repo "$WORK/repo" --timeout 30
+expect_leg_line 'run-grok leg' 'grok 1'
+run_leg env PATH="$RL/bin:$PATH" bash "$PLUGIN_ROOT/scripts/run-grok.sh" --mode implement --repo "$WORK/repo" --stream-log "$RL/grok.stream" --timeout 30
+expect_leg_line 'run-grok stream leg' 'grok 1'
+run_leg "${agy_env[@]}" PATH="$RL/bin:$AG/bin:$PATH" bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30
+expect_leg_line 'run-agy leg' 'agy 1'
+run_leg "${muse_env[@]}" PATH="$RL/bin:$MU/bin:$PATH" bash "$MUSE_RUN" --mode implement --repo "$MR" --timeout 30
+expect_leg_line 'run-muse leg' 'muse 1'
+run_leg "${vibe_env[@]}" PATH="$RL/bin:$VB/bin:$PATH" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+expect_leg_line 'vibe --version stays unflagged' 'vibe 0'
+expect_leg_line 'run-vibe leg' 'vibe 1'
+run_leg "${outcome_env[@]}" MMO_QWEN_LOCAL_RUN="$RL/qwen-wrapper.sh" bash "$QL_RUN" --mode implement --repo "$outcome_repo" --timeout 30
+expect_leg_line 'run-qwen-local leg' 'qwen 1'
+grep -q 'mmo_runner_leg_env' "$PLUGIN_ROOT/scripts/leg-check.sh" && fail 'leg-check must stay on mmo_leg_env'
+grep -q 'mmo_leg_env --' "$PLUGIN_ROOT/scripts/leg-check.sh" || fail 'leg-check verify dropped mmo_leg_env'
+grep -q 'ver="$(mmo_leg_env ' "$PLUGIN_ROOT/scripts/run-vibe.sh" || fail 'vibe --version must stay on mmo_leg_env'
+pass 'Runner legs pass MMO_RUNNER_LEG=1 into the leg environment'
 
 USAGE_SH="$PLUGIN_ROOT/scripts/usage.sh"
 U="$WORK/usage"; mkdir -p "$U/codex/sessions/2026/01/01" "$U/bin"

@@ -21,6 +21,8 @@ unset MMO_GROK_MODEL MMO_GROK_EFFORT MMO_GROK_MAX_TURNS MMO_GROK_CONTINUE_ON_MAX
 unset MMO_HARNESS_ADJUSTMENTS
 # API regressions supply their own dummy key; legacy pool fixtures must not opt in via the host.
 unset MMO_CLAUDE_API_KEY_FILE
+# Running the suite from inside a runner leg must not silence context-watch.
+unset MMO_RUNNER_LEG
 REAL_GROK="${MMO_TEST_REAL_GROK-$(command -v grok || true)}"
 GROK_RESEARCH_TOOLS='web_search,web_fetch'
 # ASK-76 dropped this provider; split so the plugin tree never names it outside these regressions.
@@ -138,6 +140,14 @@ case "${STUB_CODEX_RESULT:-ok}" in
     msg="ERROR: You${apos}ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 20th, 2026 10:18 AM."
     printf '%s\n' "$msg" "$msg" >&2
     printf 'tokens used\n94,032\n' >&2
+    exit 1
+    ;;
+  limit_trailer_hook)
+    apos=$(printf '\342\200\231')
+    msg="ERROR: You${apos}ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 20th, 2026 10:18 AM."
+    printf '%s\n' "$msg" "$msg" >&2
+    printf 'tokens used\n94,032\n' >&2
+    printf 'hook: Stop Completed\n' >&2
     exit 1
     ;;
   limit_last)

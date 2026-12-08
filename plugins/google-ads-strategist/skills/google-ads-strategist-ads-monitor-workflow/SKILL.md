@@ -21,7 +21,7 @@ Source command: `../../commands/ads-monitor.md`
 7. When the source command contains a Claude-only primitive, use the Codex replacement:
    - `AskUserQuestion` -> ask the user directly; in non-interactive runs, stop and report the exact required input.
    - Claude slash-command execution -> invoke this skill or the corresponding plugin skill.
-   - Claude `Task` / `Agent` / `TeamCreate` dispatch -> use Codex-native multi-agent tooling or `codex exec --dangerously-bypass-approvals-and-sandbox`; the role prompt must prohibit repository and account mutations. The dev container, not a nested Codex sandbox, is the security boundary.
+   - Claude `Task` / `Agent` / `TeamCreate` dispatch -> use Codex-native multi-agent tooling or `codex exec --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust`; the role prompt must prohibit repository and account mutations. The dev container, not a nested Codex sandbox, is the security boundary.
    - `ScheduleWakeup` -> use Codex session continuation or an explicit user-visible status checkpoint; do not depend on a Claude lifecycle hook.
 
 ## Command Metadata
