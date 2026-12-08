@@ -2,6 +2,11 @@
 # Sourced by refresh-model-versions.sh. Public API shapes probed 2026-10-30.
 # Fetch into scratch space; publish a full initial TSV only after every feed validates,
 # or carry forward failed feeds' last good rows on incremental runs.
+# refresh_feeds's optional 3rd arg is the previous catalog (default: the current one).
+# Each fetched feed is parsed against the current catalog and against base ids built once
+# from the previous catalog and pool ids. A failed feed's carried rows are copied as its
+# base rows and are not re-resolved.
+# Accepted residual — a feed that fails on exactly the run that retires its mapped id can raise one unmapped trigger on its next successful fetch.
 eval_get() { curl --fail --silent --show-error --location --max-time 45 "$@"; }
 
 eval_arena() {
@@ -29,8 +34,15 @@ eval_arena() {
   jq -e 'group_by(.category) | all(.[]; map(.leaderboard_publish_date)|unique|length == 1)' "$dest" >/dev/null
 }
 
+eval_parse() { # FEED SCRATCH IDS OUT AS_OF
+  local feed=$1 scratch=$2 ids=$3 out=$4 as_of=$5
+  jq -er --arg feed "$feed" --arg as_of "$as_of" \
+    --rawfile aliases "$REPO/scripts/model-eval-aliases.tsv" --rawfile catalog "$ids" \
+    -f "$REPO/scripts/model-eval-parse.jq" "$scratch/$feed.json" >"$out"
+}
+
 eval_fetch_one() {
-  local feed=$1 scratch=$2 ids=$3
+  local feed=$1 scratch=$2 ids=$3 as_of=${4:-$(date -u +%F)}
   case "$feed" in
     openrouter)
       eval_get https://openrouter.ai/api/v1/models >"$scratch/openrouter.json" || return
@@ -54,13 +66,11 @@ eval_fetch_one() {
       ;;
     *) return 2 ;;
   esac
-  jq -er --arg feed "$feed" --arg as_of "$(date -u +%F)" \
-    --rawfile aliases "$REPO/scripts/model-eval-aliases.tsv" --rawfile catalog "$ids" \
-    -f "$REPO/scripts/model-eval-parse.jq" "$scratch/$feed.json" >"$scratch/$feed.tsv" || return
+  eval_parse "$feed" "$scratch" "$ids" "$scratch/$feed.tsv" "$as_of" || return
 }
 
 refresh_feeds() {
-  local catalog=$1 pool=$2 scratch old feed stale_file joined
+  local catalog=$1 pool=$2 base_catalog=${3:-$1} scratch old feed stale_file joined as_of
   local -a feeds=(openrouter arena-webdev arena-agent terminal bug-hunt)
   local -a failed_feeds=()
   old="$STATE/evals.tsv"
@@ -72,13 +82,24 @@ refresh_feeds() {
     rm -rf "$scratch"
     return 1
   }
+  { cat "$base_catalog" && awk -F '\t' '!/^#/ && NF >= 3 {print $3}' "$pool"; } >"$scratch/base-ids" || {
+    stale_feeds_all
+    rm -rf "$scratch"
+    return 1
+  }
   printf '%s\n' $'model\tname\tvendor\tmetric\tvalue\tci_low\tci_high\trank\teffort\tharness\tpreliminary\tcanonical_slug\tsource\tas_of\ttokens\tcost_usd' >"$scratch/evals.tsv" || {
     stale_feeds_all
     rm -rf "$scratch"
     return 1
   }
+  cp "$scratch/evals.tsv" "$scratch/base.tsv" || {
+    stale_feeds_all
+    rm -rf "$scratch"
+    return 1
+  }
   for feed in "${feeds[@]}"; do
-    if ! eval_fetch_one "$feed" "$scratch" "$scratch/ids"; then
+    as_of=$(date -u +%F)
+    if ! eval_fetch_one "$feed" "$scratch" "$scratch/ids" "$as_of"; then
       if [[ ! -f $old ]]; then
         stale_feeds_all
         log 'FAIL: eval feed fetch/schema; keeping last good evals.tsv; catalog detection continues'
@@ -91,9 +112,24 @@ refresh_feeds() {
         rm -rf "$scratch"
         return 1
       }
+      cp "$scratch/$feed.tsv" "$scratch/$feed.base.tsv" || {
+        stale_feeds_all
+        rm -rf "$scratch"
+        return 1
+      }
       log "FAIL: eval feed $feed fetch/schema; keeping last good $feed rows"
+    elif ! eval_parse "$feed" "$scratch" "$scratch/base-ids" "$scratch/$feed.base.tsv" "$as_of"; then
+      stale_feeds_all
+      log 'FAIL: eval comparison; keeping last good evals.tsv'
+      rm -rf "$scratch"
+      return 1
     fi
     cat "$scratch/$feed.tsv" >>"$scratch/evals.tsv" || {
+      stale_feeds_all
+      rm -rf "$scratch"
+      return 1
+    }
+    cat "$scratch/$feed.base.tsv" >>"$scratch/base.tsv" || {
       stale_feeds_all
       rm -rf "$scratch"
       return 1
@@ -119,7 +155,10 @@ refresh_feeds() {
     rm -rf "$scratch"
     return 0
   fi
-  if ! jq -nr --rawfile old "$old" --rawfile new "$scratch/evals.tsv" --rawfile pool "$pool" \
+  # base.tsv is line-aligned with evals.tsv. A mismatch means the two parses diverged.
+  if [[ $(wc -l <"$scratch/evals.tsv") != "$(wc -l <"$scratch/base.tsv")" ]] || ! jq -nr \
+    --rawfile old "$old" --rawfile new "$scratch/evals.tsv" --rawfile base "$scratch/base.tsv" \
+    --rawfile pool "$pool" --rawfile ids "$scratch/ids" \
     -f "$REPO/scripts/model-eval-changes.jq" >"$scratch/changes"; then
     stale_feeds_all
     log 'FAIL: eval comparison; keeping last good evals.tsv'

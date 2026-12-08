@@ -34,7 +34,7 @@ pool="$mmo/pool-tiers.tsv"
 facts="$STATE/catalog.txt"
 touch "$facts"
 if [[ ${1:-} == --feeds-only ]]; then
-  refresh_feeds "$facts" "$pool" || exit 1
+  refresh_feeds "$facts" "$pool" "$facts" || exit 1
   if [[ -s $STATE/eval-pending.txt ]]; then log 'would trigger: yes'; else log 'would trigger: no'; fi
   exit 0
 fi
@@ -120,7 +120,8 @@ stale_feeds=''
 if ! : >"$STATE/stale-feeds.txt" 2>/dev/null; then
   log 'FAIL: could not clear stale-feeds marker'
 fi
-if ! refresh_feeds "$STATE/catalog.new" "$pool"; then
+# $facts is still the previous catalog here; catalog.new replaces it only after this returns.
+if ! refresh_feeds "$STATE/catalog.new" "$pool" "$facts"; then
   if [[ -s $STATE/stale-feeds.txt ]] && stale_raw="$(paste -sd ',' "$STATE/stale-feeds.txt" 2>/dev/null)"; then
     stale_feeds="${stale_raw//,/, }"
   fi
