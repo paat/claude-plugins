@@ -433,6 +433,31 @@ fi
 if [ "$call_n" -eq 1 ] && [ -n "${STUB_GROK_STDERR:-}" ]; then
   printf '%s\n' "$STUB_GROK_STDERR" >&2
 fi
+# Opt-in: record the first call's timeout(1) watchdog. Reading the parent cmdline
+# does not replace timeout on PATH, so other cases keep the real watchdog.
+# Presence of the file, not the shared call log, marks the first call of this run.
+if [ -n "${STUB_GROK_WATCH:-}" ] && [ ! -e "$STUB_GROK_WATCH" ]; then
+  pid=$PPID
+  watchdog=""
+  hops=0
+  while [ "$pid" -gt 1 ] && [ "$hops" -lt 12 ]; do
+    hops=$((hops + 1))
+    cmd=""
+    [ -r "/proc/$pid/cmdline" ] && cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline")"
+    case "$cmd" in
+      timeout\ *|*/timeout\ *)
+        watchdog="$(printf '%s\n' "$cmd" | awk '{
+          for (i = 1; i <= NF; i++) if ($i == "-k" || $i == "--kill-after") { print $(i + 2); exit }
+        }')"
+        break
+        ;;
+    esac
+    next="$(awk '/^PPid:/ {print $2}' "/proc/$pid/status" 2>/dev/null || true)"
+    [ -n "$next" ] && [ "$next" != "$pid" ] || break
+    pid=$next
+  done
+  printf '%s\n' "$watchdog" > "$STUB_GROK_WATCH"
+fi
 if [ "${STUB_GROK_RESULT:-ok}" = maxturns ]; then
   if [ "$call_n" -le "${STUB_GROK_MAXTURNS_FIRST:-999}" ]; then
     if [ -n "${STUB_GROK_TOUCH:-}" ] && { [ -z "${STUB_GROK_TOUCH_ONCE:-}" ] || [ "$call_n" -eq 1 ]; }; then

@@ -402,7 +402,7 @@ Only selected providers are required; `pool.sh` skips a provider whose CLI is no
 Defaults can be overridden without editing the plugin. Overrides must remain in the strict current
 catalog.
 
-Check `truncated=` on the exit line of every Grok review or advise leg. Advice marked `truncated=turns` is partial even on exit 0. On `truncated=timeout`, exit 0 is a report from a partial inspection that cannot approve (its findings are real); exit 124 means no report — rerun with a larger `--timeout` or use another reviewer. Probe and research timeouts also exit 124 with `truncated=timeout` and an empty report.
+Check `truncated=` on the exit line of every Grok review or advise leg. Advice marked `truncated=turns` is partial even on exit 0. On `truncated=timeout`, exit 0 is a report from a partial inspection that cannot approve (its findings are real); exit 124 means no report — rerun with a larger `--timeout` or use another reviewer. Probe timeouts also exit 124 with an empty report; research timeouts are marked truncated=timeout.
 
 | Variable | Default | Purpose |
 |---|---|---|

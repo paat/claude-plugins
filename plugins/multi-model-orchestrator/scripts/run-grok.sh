@@ -130,18 +130,13 @@ case "$output_file" in
   /dev/*) out_dev="$output_file"; output_file="$runtime_dir/out.txt"; user_out=0 ;;
   *) output_file="$(realpath -m "$output_file")" ;;
 esac
-defaulted_stream=0
 if [ "$stream_log_set" -eq 0 ] && [ "$user_out" -eq 1 ] && { [ "$mode" = review ] || [ "$mode" = advise ] || [ "$mode" = probe ]; }; then
   stream_file="${output_file}.stream"
   stream_log_set=1
-  defaulted_stream=1
 fi
 if [ "$stream_log_set" -eq 1 ]; then
   case "$stream_file" in /dev/*) ;; *) stream_file="$(realpath -m "$stream_file")" ;; esac
 fi
-# leg_paths was captured before this default. Without the stream, a probe --out
-# inside the repo fails rc 7 on its own transcript and a later review diffs it.
-[ "$defaulted_stream" -eq 0 ] || leg_paths+=("$stream_file")
 
 writeback_auth() {
   provider_grok_auth_writeback "$isolated_auth" "$host_auth" "$start_auth_snapshot" run-grok
@@ -356,6 +351,7 @@ session_id=""
 before=""
 continues=0
 truncated=""
+allowlist_blocked=0
 set +e
 : > "${output_file}.stderr"
 [ "$stream_log_set" -eq 0 ] || : > "$stream_file"
@@ -391,7 +387,9 @@ if [ "$reserve_synthesis" -eq 1 ] && [ "$inspect_rc" -eq 124 ] && [ "$continues"
   # The inspection debug file is already final. Do not start the resume when it
   # cannot pass the allowlist gate (missing, empty, or not enforced).
   if [ -n "$allowed_tools" ] && ! allowlist_debug_ok "$debug_file"; then
+    # Remember this: a later "max turns reached" line must not replace rc 7 with 78.
     rc=7
+    allowlist_blocked=1
   else
     truncated=timeout
     left=$((run_timeout - (SECONDS - started)))
@@ -401,7 +399,7 @@ if [ "$reserve_synthesis" -eq 1 ] && [ "$inspect_rc" -eq 124 ] && [ "$continues"
     fi
   fi
 fi
-if hit_turn_cap; then
+if [ "$allowlist_blocked" -eq 0 ] && hit_turn_cap; then
   if [ "$mode" = implement ]; then
     printf 'run-grok: max turns reached (%s); work may be partial and uncommitted — salvage like a timeout, or raise --max-turns (--mode %s cap %s)\n' "$max_turns" "$mode" "$turns_cap" >&2
     rc=76
@@ -410,6 +408,8 @@ if hit_turn_cap; then
     rc=78
   fi
 fi
+# Re-apply after the turn-cap block so stderr that also says "max turns reached" cannot leave rc 78.
+[ "$allowlist_blocked" -eq 0 ] || rc=7
 set -e
 if [ "$mode" = probe ] && [ "$(mmo_tree_state "$repo_dir" "${leg_paths[@]}")" != "$tree_before" ]; then
   printf 'run-grok: the %s leg changed %s; inspect git status before trusting it\n' "$mode" "$repo_dir" >&2
@@ -480,10 +480,16 @@ case "$mode" in
       : > "$output_file"  # An allowlist failure must not leave a report review-gate can approve. The stream keeps the raw text.
     fi
     ;;
-  probe|research)
+  probe)
     if [ "$rc" -eq 124 ]; then
       truncated=timeout
-      : > "$output_file"  # Same as review/advise: the stream keeps progress.
+      : > "$output_file"  # The default stream keeps progress. Only a finished report belongs in --out.
+    fi
+    ;;
+  research)
+    if [ "$rc" -eq 124 ]; then
+      truncated=timeout
+      # Research has no default stream, so --out is the only copy of progress.
     fi
     ;;
 esac
