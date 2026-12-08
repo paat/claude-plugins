@@ -13,18 +13,23 @@
 # effort default, low, medium or high (mistralai/mistral-vibe#1439, 2026-11-05); default (no
 # --model, so the configured model decides) and other aliases pass any level through.
 # Every mode passes --max-price 0 as a backstop only. On vibe 3.1.4 that cap admits
-# the first priced call on a fresh budget and stops the next one. Before launch, the
-# effective model — the --model alias, or for default the top-level active_model in
-# ${VIBE_HOME:-$HOME/.vibe}/config.toml — must match at least one entry, and every
-# match must set input_price and output_price both explicitly zero (a non-zero
-# cached_input_price is paid). No active_model means the built-in mistral-large-4-0
-# (input 0.7 / output 2.1) and is refused. A paid or unverified route exits 77 and
-# does not invoke vibe. No flag or env var raises the cap.
+# the first priced call on a fresh budget and stops the next one. Prices may be set
+# to 0 only when the account behind the key is plan-funded or free, never for a
+# pay-as-you-go key. Before launch, the effective model — the --model alias, or for
+# default the top-level active_model in ${VIBE_HOME:-$HOME/.vibe}/config.toml — must
+# match at least one entry, and every match must set input_price, output_price, and
+# cached_input_price explicitly to zero (an omitted cached_input_price is unverified;
+# a non-zero one is paid). A config that sets allowed_models is unverified. No
+# active_model means the built-in mistral-large-4-0 (input 0.7 / output 2.1) and is
+# refused. A paid or unverified route exits 77 and does not invoke vibe. No flag or
+# env var raises the cap.
 # Also refuses, in every mode, a .vibe/config.toml in the repo or any ancestor (except
 # the user config). Before the first vibe call this process unsets every variable whose
 # name starts with vibe_ (any case) except VIBE_HOME, so no passthrough can forward one.
-# A set, non-empty, non-absolute VIBE_HOME is then rewritten to $PWD/$VIBE_HOME and
-# exported, so the gate and vibe open the same home after run_cli cds into the repo.
+# A set-but-empty VIBE_HOME is unset before the version call so the gate and vibe both
+# use $HOME/.vibe. A set, non-empty, non-absolute VIBE_HOME is then rewritten to
+# $PWD/$VIBE_HOME and exported, so the gate and vibe open the same home after run_cli
+# cds into the repo.
 # Remote/admin config layers are not inspected; --max-price 0 remains the backstop.
 # Flags and the export/stream shapes were checked against vibe 3.1.3 on 2026-11-19.
 #
@@ -109,10 +114,12 @@ repo_dir="$(git -C "$repo_dir" rev-parse --show-toplevel)" || exit 2
 mmo_guard_env_files run-vibe "$repo_dir" || exit 2
 # vibe 2 has no --prompt-file, --output-dir or run export.
 mmo_vibe_scrub_own_env
-# Gate and vibe must share one home. A relative value is resolved from this cwd;
-# run_cli later cds to the repo, where vibe would resolve a different path.
+# Gate and vibe must share one home. Empty is unset so both use $HOME/.vibe.
+# A relative value is resolved from this cwd; run_cli later cds to the repo,
+# where vibe would resolve a different path.
 case "${VIBE_HOME-}" in
-  ""|/*) ;;
+  "") unset VIBE_HOME ;;
+  /*) ;;
   *) VIBE_HOME="$PWD/$VIBE_HOME"; export VIBE_HOME ;;
 esac
 ver="$(mmo_leg_env VIBE_HOME -- vibe --version 2>/dev/null)" || ver=""

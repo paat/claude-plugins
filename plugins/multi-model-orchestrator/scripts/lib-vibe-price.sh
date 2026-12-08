@@ -126,6 +126,9 @@ if not trusted(config, False):
     die_unverified("default" if requested == "default" else requested, config)
 if requested == "default":
     doc = load_doc(config, "default")
+    # get_active_model falls back to the default allowed model when the pin is not listed.
+    if "allowed_models" in doc:
+        die_unverified("default", config)
     want = doc.get("active_model")
     if not isinstance(want, str) or want == "":
         die_paid("mistral-large-4-0", "0.7", "2.1", None)
@@ -136,32 +139,36 @@ else:
     if name_ok(want) is None:
         die_unverified(requested, config)
     doc = load_doc(config, want)
+    if "allowed_models" in doc:
+        die_unverified(want, config)
 if not trusted(catalog, True):
     die_unverified(want, config)
 cands = {want}
+# Missing catalog is fine. A regular readable file that is not a JSON list is unverified.
 if os.path.isfile(catalog) and not os.path.islink(catalog):
     try:
         with open(catalog, encoding="utf-8") as fh:
             data = json.load(fh)
     except Exception:
-        data = None
-    if isinstance(data, list):
-        for item in data:
-            payload = item.get("payload") if isinstance(item, dict) else None
-            models = payload.get("models") if isinstance(payload, dict) else None
-            if not isinstance(models, list):
+        die_unverified(want, config)
+    if not isinstance(data, list):
+        die_unverified(want, config)
+    for item in data:
+        payload = item.get("payload") if isinstance(item, dict) else None
+        models = payload.get("models") if isinstance(payload, dict) else None
+        if not isinstance(models, list):
+            continue
+        for model in models:
+            if not isinstance(model, dict):
                 continue
-            for model in models:
-                if not isinstance(model, dict):
-                    continue
-                mid = model.get("id")
-                aliases = model.get("aliases") if isinstance(model.get("aliases"), list) else []
-                if mid == want or want in aliases:
-                    if isinstance(mid, str):
-                        cands.add(mid)
-                    for alias in aliases:
-                        if isinstance(alias, str):
-                            cands.add(alias)
+            mid = model.get("id")
+            aliases = model.get("aliases") if isinstance(model.get("aliases"), list) else []
+            if mid == want or want in aliases:
+                if isinstance(mid, str):
+                    cands.add(mid)
+                for alias in aliases:
+                    if isinstance(alias, str):
+                        cands.add(alias)
 
 def idents(key, entry):
     found = []
@@ -194,13 +201,19 @@ for entry in rows:
         continue
     inp, out = as_num(entry["input_price"]), as_num(entry["output_price"])
     has_cached = "cached_input_price" in entry
-    cached = as_num(entry["cached_input_price"]) if has_cached else 0
-    if inp is None or out is None or cached is None:
+    # Omitted cached_input_price inherits the built-in rate (for example 0.07).
+    cached = as_num(entry["cached_input_price"]) if has_cached else None
+    if inp is None or out is None or not has_cached or cached is None:
         missing = True
+        if inp is not None and out is not None and (
+            inp != 0 or out != 0 or (cached is not None and cached != 0)
+        ):
+            paid = (show(entry["input_price"]), show(entry["output_price"]),
+                    show(entry["cached_input_price"]) if has_cached and cached not in (None, 0) else None)
         continue
     if inp != 0 or out != 0 or cached != 0:
         paid = (show(entry["input_price"]), show(entry["output_price"]),
-                show(entry["cached_input_price"]) if has_cached and cached != 0 else None)
+                show(entry["cached_input_price"]) if cached != 0 else None)
 if paid:
     die_paid(want, paid[0], paid[1], paid[2])
 if missing:

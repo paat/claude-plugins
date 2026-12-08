@@ -694,18 +694,21 @@ name = "mistral-large-4-0"
 alias = "mistral-large-4"
 input_price = 0
 output_price = 0
+cached_input_price = 0
 
 [[models]]
 name = "mistral-medium-3.5"
 alias = "mistral-medium-3.5"
 input_price = 0
 output_price = 0
+cached_input_price = 0
 
 [[models]]
 name = "nope"
 alias = "nope"
 input_price = 0
 output_price = 0
+cached_input_price = 0
 EOF
 VR="$VB/repo"; mkdir -p "$VR"; git -C "$VR" init -q
 printf 'one\n' > "$VR/f.txt"; git -C "$VR" add f.txt; git -C "$VR" -c user.email=t@t -c user.name=t commit -qm base

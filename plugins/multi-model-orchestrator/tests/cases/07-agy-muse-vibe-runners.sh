@@ -428,6 +428,7 @@ name = "real-name"
 alias = "free-alias"
 input_price = 0
 output_price = 0.0
+cached_input_price = 0
 EOF
 before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$free_alias" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
@@ -444,6 +445,7 @@ active_model = "table-free"
 [models.table-free]
 input_price = 0.0
 output_price = 0
+cached_input_price = 0
 EOF
 before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$table_home" bash "$VIBE_RUN" --mode advise --repo "$VR" --timeout 30
@@ -459,12 +461,14 @@ name = "catalog-id"
 alias = "not-the-request"
 input_price = 0
 output_price = 0
+cached_input_price = 0
 
 [[models]]
 name = "other-free"
 alias = "other-free"
 input_price = 0
 output_price = 0
+cached_input_price = 0
 EOF
 cat > "$cat_home/model_catalog_cache.json" <<'EOF'
 [
@@ -497,6 +501,7 @@ name = "real-name"
 alias = "free-alias"
 input_price = 0
 output_price = 0
+cached_input_price = 0
 EOF
 ln -s "$VB/link-target/config.toml" "$link_home/config.toml"
 before="$(vibe_calls)"
@@ -513,6 +518,7 @@ name = "real-name"
 alias = "free-alias"
 input_price = 0
 output_price = 0
+cached_input_price = 0
 EOF
 chmod a-r "$unreadable/config.toml"
 before="$(vibe_calls)"
@@ -530,6 +536,7 @@ name = "direct-free"
 alias = "direct-free"
 input_price = 0
 output_price = 0
+cached_input_price = 0
 EOF
 printf '%s\n' '[]' > "$VB/catalog-real.json"
 ln -s "$VB/catalog-real.json" "$cat_link/model_catalog_cache.json"
@@ -547,6 +554,22 @@ vibe_rc 77 env VIBE_HOME="$cat_dark" bash "$VIBE_RUN" --mode implement --model d
 contains "$VB/err" "no verified zero-price route in $cat_dark/config.toml" 'unreadable catalog is unverified'
 vibe_same_calls "$before"
 chmod u+r "$cat_dark/model_catalog_cache.json"
+
+cat_bad="$VB/catalog-corrupt-home"; mkdir -p "$cat_bad"
+cp "$cat_link/config.toml" "$cat_bad/config.toml"
+printf '%s\n' '{not-json' > "$cat_bad/model_catalog_cache.json"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$cat_bad" bash "$VIBE_RUN" --mode implement --model direct-free --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $cat_bad/config.toml" 'corrupt catalog is unverified'
+vibe_same_calls "$before"
+
+cat_obj="$VB/catalog-object-home"; mkdir -p "$cat_obj"
+cp "$cat_link/config.toml" "$cat_obj/config.toml"
+printf '%s\n' '{"models":[]}' > "$cat_obj/model_catalog_cache.json"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$cat_obj" bash "$VIBE_RUN" --mode implement --model direct-free --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $cat_obj/config.toml" 'non-list catalog is unverified'
+vibe_same_calls "$before"
 
 # Temp repos must not sit under some other .vibe/config.toml (the gate walks ancestors).
 vibe_fixture_clean() {
@@ -630,6 +653,7 @@ name = "shared"
 alias = "shared"
 input_price = 0
 output_price = 0
+cached_input_price = 0
 EOF
 cat > "$dup/model_catalog_cache.json" <<'EOF'
 [
@@ -672,6 +696,38 @@ before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$cached_free" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
 [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'cached_input_price = 0 still launches'
 
+omit_cached="$VB/omit-cached-home"; mkdir -p "$omit_cached"
+cat > "$omit_cached/config.toml" <<'EOF'
+active_model = "omit-cached"
+
+[[models]]
+name = "omit-cached"
+alias = "omit-cached"
+input_price = 0
+output_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$omit_cached" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $omit_cached/config.toml" 'omitted cached_input_price is unverified'
+vibe_same_calls "$before"
+
+allowed_home="$VB/allowed-models-home"; mkdir -p "$allowed_home"
+cat > "$allowed_home/config.toml" <<'EOF'
+active_model = "allowed-free"
+allowed_models = []
+
+[[models]]
+name = "allowed-free"
+alias = "allowed-free"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$allowed_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $allowed_home/config.toml" 'allowed_models present is unverified'
+vibe_same_calls "$before"
+
 # A free entry named like the alias must not hide a paid entry whose quoted alias has a comment.
 commented="$VB/comment-alias-home"; mkdir -p "$commented"
 cat > "$commented/config.toml" <<'EOF'
@@ -688,6 +744,7 @@ name = "chosen"
 alias = "decoy"
 input_price = 0
 output_price = 0
+cached_input_price = 0
 EOF
 before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$commented" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
@@ -833,5 +890,31 @@ rm -f "$rel_home/.env"
   [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'relative free VIBE_HOME did not launch'
   exact_line "$VB/calls/call.${before}.env" "VIBE_HOME=$PWD/../profile" 'stub records the relative VIBE_HOME as an absolute path'
 )
+
+# A set-but-empty VIBE_HOME must not stick: the gate and vibe both use $HOME/.vibe.
+empty_root="$(mktemp -d "${TMPDIR:-/tmp}/vibe-empty-home.XXXXXX")"
+vibe_fixture_clean "$empty_root"
+mkdir -p "$empty_root/.vibe"
+cat > "$empty_root/.vibe/config.toml" <<'EOF'
+active_model = "mistral-large-4-0"
+
+[[models]]
+name = "mistral-large-4-0"
+alias = "mistral-large-4"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME= HOME="$empty_root" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'empty VIBE_HOME did not launch against $HOME/.vibe'
+home_line="$(grep -E '^VIBE_HOME=' "$VB/calls/call.${before}.env" || true)"
+ver_line="$(grep -E '^VIBE_HOME=' "$VB/calls/version.env" || true)"
+if [ -n "$home_line" ]; then
+  [ "$home_line" = "VIBE_HOME=$empty_root/.vibe" ] || fail "empty VIBE_HOME reached the vibe task as ${home_line}"
+fi
+if [ -n "$ver_line" ]; then
+  [ "$ver_line" = "VIBE_HOME=$empty_root/.vibe" ] || fail "empty VIBE_HOME reached vibe --version as ${ver_line}"
+fi
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 
