@@ -582,6 +582,21 @@ rc=0
 gout="$(bash "$PLUGIN_ROOT/scripts/review-gate.sh" --leg "codex=$WORK/722/rev-nodbg.out" 2>/dev/null)" || rc=$?
 [ "$rc" -ne 0 ] && [ "$gout" != APPROVE ] || fail "#722: review-gate must not APPROVE an allowlist failure ($rc/$gout)"
 
+# T-002: a missing or empty inspection debug file is not an allowlist failure.
+# Skip the resume and keep the timeout (rc 124, truncated=timeout, empty --out).
+for debug_case in absent empty; do
+  : > "$STUB_GROK_CALLS"
+  rc=0
+  out="$WORK/722/rev-debug-$debug_case.out"
+  printf 'review timeout %s debug\n' "$debug_case" | STUB_GROK_RESULT=timeout STUB_GROK_DEBUG="$debug_case" \
+    "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD --timeout 600 \
+    --out "$out" >/dev/null 2>"$out.err" || rc=$?
+  [ "$rc" -eq 124 ] || fail "#722 T-002: timeout with $debug_case debug rc=$rc want 124 ($(cat "$out.err"))"
+  [ "$(wc -l < "$STUB_GROK_CALLS")" -eq 1 ] || fail "#722 T-002: timeout with $debug_case debug must not resume (1 call)"
+  contains "$out.err" 'truncated=timeout' "#722 T-002: timeout with $debug_case debug stays truncated=timeout"
+  [ ! -s "$out" ] || fail "#722 T-002: timeout with $debug_case debug must empty --out"
+done
+
 # A failed inspection allowlist blocks the timeout resume.
 : > "$STUB_GROK_CALLS"
 rc=0

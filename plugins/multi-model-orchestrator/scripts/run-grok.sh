@@ -384,18 +384,21 @@ while [ "$continues" -lt "$continue_n" ] && hit_turn_cap; do
   run_grok_call "$left" "$resume_prompt" ${resume_args[@]+"${resume_args[@]}"} --resume "$session_id"
 done
 if [ "$reserve_synthesis" -eq 1 ] && [ "$inspect_rc" -eq 124 ] && [ "$continues" -lt "$continue_n" ]; then
-  # The inspection debug file is already final. Do not start the resume when it
-  # cannot pass the allowlist gate (missing, empty, or not enforced).
-  if [ -n "$allowed_tools" ] && ! allowlist_debug_ok "$debug_file"; then
+  # The inspection debug file is already final. Only a non-empty file that fails
+  # allowlist_enforced blocks the resume (rc 7). A missing or empty file is not
+  # that failure: skip the resume and keep the timeout (rc 124, truncated=timeout).
+  if [ -n "$allowed_tools" ] && [ -s "$debug_file" ] && ! allowlist_enforced "$debug_file"; then
     # Remember this: a later "max turns reached" line must not replace rc 7 with 78.
     rc=7
     allowlist_blocked=1
   else
     truncated=timeout
-    left=$((run_timeout - (SECONDS - started)))
-    if [ "$left" -ge 1 ]; then
-      continues=$((continues + 1))
-      run_grok_call "$left" "$resume_prompt" ${resume_args[@]+"${resume_args[@]}"} --resume "$session_id" --reasoning-effort low
+    if [ -z "$allowed_tools" ] || allowlist_debug_ok "$debug_file"; then
+      left=$((run_timeout - (SECONDS - started)))
+      if [ "$left" -ge 1 ]; then
+        continues=$((continues + 1))
+        run_grok_call "$left" "$resume_prompt" ${resume_args[@]+"${resume_args[@]}"} --resume "$session_id" --reasoning-effort low
+      fi
     fi
   fi
 fi
