@@ -2,10 +2,11 @@
 # $base re-resolves $new against the previous catalog and pool ids
 # (same rows and order; only the model id may differ).
 # A non-empty differing base id replaces the row only when an old row with the same key
-# has that model. An empty base id (including a catalog addition) keeps the new row.
+# has that model and the base id is absent from the current catalog (a retirement). An empty base id (including a catalog addition) keeps the new row.
 def rows: split("\n") | map(select(length > 0) | split("\t")) | .[1:];
 def key: [.[1], .[3], .[8], .[9], .[12]] | tojson;
-($old | rows | group_by(key) | map({key: (.[0]|key), value: .}) | from_entries) as $before
+($ids | split("\n") | map(select(length > 0 and (startswith("#") | not)))) as $current_ids
+| ($old | rows | group_by(key) | map({key: (.[0]|key), value: .}) | from_entries) as $before
 | ($pool | split("\n") | map(select(startswith("#")|not) | split("\t") | .[2] // "")
    | map(if startswith("gpt-") then "openai" elif startswith("claude-") then "anthropic"
      elif startswith("gemini-") then "google" elif startswith("grok-") then "x-ai"
@@ -19,6 +20,7 @@ def key: [.[1], .[3], .[8], .[9], .[12]] | tojson;
 | $before[$row | key] as $previous
 | (if ($b[0] // "") != "" and $b[0] != $row[0]
     and (($previous // []) | any(.[0] == $b[0]))
+    and (($current_ids | index($b[0])) == null)
    then $b else $row end) as $row
 | $previous[0] as $prev
 | if $row[0] == "" and ($vendors | index($row[2])) != null

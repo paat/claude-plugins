@@ -158,7 +158,7 @@ refresh_feeds() {
   # base.tsv is line-aligned with evals.tsv. A mismatch means the two parses diverged.
   if [[ $(wc -l <"$scratch/evals.tsv") != "$(wc -l <"$scratch/base.tsv")" ]] || ! jq -nr \
     --rawfile old "$old" --rawfile new "$scratch/evals.tsv" --rawfile base "$scratch/base.tsv" \
-    --rawfile pool "$pool" \
+    --rawfile pool "$pool" --rawfile ids "$scratch/ids" \
     -f "$REPO/scripts/model-eval-changes.jq" >"$scratch/changes"; then
     stale_feeds_all
     log 'FAIL: eval comparison; keeping last good evals.tsv'

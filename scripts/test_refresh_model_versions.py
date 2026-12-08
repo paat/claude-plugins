@@ -76,12 +76,12 @@ class FeedTests(unittest.TestCase):
         self.assertTrue(all(len(row) == len(HEADER) for row in rows))
         return rows
 
-    def changes(self, old, new, base=None):
+    def changes(self, old, new, base=None, ids=""):
         base_rows = new if base is None else base
         result = subprocess.run(
             ["jq", "-nr", "--arg", "old", table(old), "--arg", "new", table(new),
              "--arg", "base", table(base_rows),
-             "--arg", "pool", POOL,
+             "--arg", "pool", POOL, "--arg", "ids", ids,
              "-f", str(SCRIPTS / "model-eval-changes.jq")],
             capture_output=True, text=True, timeout=10,
         )
@@ -1272,6 +1272,31 @@ esac
                    if line.startswith("new_model\t")]
         self.assertEqual(len(pending), 1, pending)
         self.assertTrue(pending[0].startswith("new_model\tgpt-9-new\tGPT-9 Retired\t"), pending[0])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("no material model change", result.stdout)
+
+    def test_main_bug_hunt_name_of_added_id_is_not_swallowed_by_older_model_id(self):
+        # T-007: the row is named qwen3.8-max and its raw model_id is qwen3.7-max.
+        # Both catalogs list qwen3.7-max; the current catalog adds qwen3.8-max.
+        # The named current id is one new_model and is not replaced by the stored base id.
+        self.prepare_main()
+        catalog = self.state / "catalog.txt"
+        catalog.write_text(catalog.read_text() + "qwen3.7-max\n")
+        self.append_bug_hunt(
+            "qwen38,qwen3.8-max,live,qwen3.8-max,Alibaba,Claude Code,high,2026-11-24,40,10,30,0,0,1,20.0,1.50,list,80,40,40,qwen3.7-max,x,"
+        )
+        seeded, _ = self.main_script("--feeds-only")
+        self.assertEqual(seeded.returncode, 0, seeded.stdout + seeded.stderr)
+        self.assertIn("qwen3.7-max\tqwen3.8-max\tqwen\t", (self.state / "evals.tsv").read_text())
+        cache = self.temp / "home/.codex/models_cache.json"
+        data = json.loads(cache.read_text())
+        data["models"].extend([{"slug": "qwen3.7-max"}, {"slug": "qwen3.8-max"}])
+        cache.write_text(json.dumps(data))
+        result, _ = self.main_script()
+        pending = [line for line in (self.state / "eval-pending.txt").read_text().splitlines()
+                   if line.startswith("new_model\t")]
+        self.assertEqual(len(pending), 1, pending)
+        self.assertTrue(pending[0].startswith("new_model\tqwen3.8-max\t"), pending[0])
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("no material model change", result.stdout)
 
