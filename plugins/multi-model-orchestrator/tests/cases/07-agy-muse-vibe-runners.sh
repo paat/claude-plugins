@@ -547,5 +547,129 @@ vibe_rc 77 env VIBE_HOME="$cat_dark" bash "$VIBE_RUN" --mode implement --model d
 contains "$VB/err" "no verified zero-price route in $cat_dark/config.toml" 'unreadable catalog is unverified'
 vibe_same_calls "$before"
 chmod u+r "$cat_dark/model_catalog_cache.json"
+
+# Temp repos must not sit under some other .vibe/config.toml (the gate walks ancestors).
+vibe_fixture_clean() {
+  local dir
+  dir="$(readlink -f -- "$1")"
+  while [ "$dir" != / ]; do
+    dir="$(dirname -- "$dir")"
+    if [ -e "$dir/.vibe/config.toml" ] || [ -L "$dir/.vibe/config.toml" ]; then
+      fail "vibe fixture sits under $dir/.vibe/config.toml"
+    fi
+  done
+}
+
+inrepo="$(mktemp -d "${TMPDIR:-/tmp}/vibe-inrepo.XXXXXX")"
+vibe_fixture_clean "$inrepo"
+mkdir -p "$inrepo/.vibe"
+printf 'active_model = "from-project"\n' > "$inrepo/.vibe/config.toml"
+git -C "$inrepo" init -q
+printf 'one\n' > "$inrepo/f.txt"
+git -C "$inrepo" add f.txt
+git -C "$inrepo" -c user.email=t@t -c user.name=t commit -qm base
+inrepo="$(readlink -f -- "$inrepo")"
+for vibe_mode in implement advise review; do
+  before="$(vibe_calls)"
+  if [ "$vibe_mode" = review ]; then
+    vibe_rc 77 bash "$VIBE_RUN" --mode review --repo "$inrepo" --base HEAD --timeout 30
+  else
+    vibe_rc 77 bash "$VIBE_RUN" --mode "$vibe_mode" --repo "$inrepo" --timeout 30
+  fi
+  contains "$VB/err" "$inrepo/.vibe/config.toml" "project config names the file ($vibe_mode)"
+  vibe_same_calls "$before"
+done
+
+anc="$(mktemp -d "${TMPDIR:-/tmp}/vibe-ancestor.XXXXXX")"
+vibe_fixture_clean "$anc"
+mkdir -p "$anc/.vibe" "$anc/repo"
+printf 'active_model = "from-parent"\n' > "$anc/.vibe/config.toml"
+git -C "$anc/repo" init -q
+printf 'one\n' > "$anc/repo/f.txt"
+git -C "$anc/repo" add f.txt
+git -C "$anc/repo" -c user.email=t@t -c user.name=t commit -qm base
+anc="$(readlink -f -- "$anc")"
+before="$(vibe_calls)"
+vibe_rc 77 bash "$VIBE_RUN" --mode implement --repo "$anc/repo" --timeout 30
+contains "$VB/err" "$anc/.vibe/config.toml" 'parent .vibe/config.toml is named'
+vibe_same_calls "$before"
+for vibe_mode in advise review; do
+  before="$(vibe_calls)"
+  if [ "$vibe_mode" = review ]; then
+    vibe_rc 77 bash "$VIBE_RUN" --mode review --repo "$anc/repo" --base HEAD --timeout 30
+  else
+    vibe_rc 77 bash "$VIBE_RUN" --mode advise --repo "$anc/repo" --timeout 30
+  fi
+  contains "$VB/err" "$anc/.vibe/config.toml" "parent config refuses --mode $vibe_mode"
+  vibe_same_calls "$before"
+done
+
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_ACTIVE_MODEL=paid MISTRAL_API_KEY=mistral-test-key bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'withholding VIBE_ACTIVE_MODEL still launches the free user route'
+! grep -q '^VIBE_ACTIVE_MODEL=' "$VB/calls/call.${before}.env" \
+  || fail 'VIBE_ACTIVE_MODEL was forwarded to the vibe task'
+! grep -q '^VIBE_ACTIVE_MODEL=' "$VB/calls/version.env" \
+  || fail 'VIBE_ACTIVE_MODEL was forwarded to vibe --version'
+grep -q '^VIBE_HOME=' "$VB/calls/call.${before}.env" || fail 'VIBE_HOME was not forwarded'
+grep -q '^MISTRAL_API_KEY=mistral-test-key$' "$VB/calls/call.${before}.env" \
+  || fail 'MISTRAL_API_KEY was not forwarded'
+
+dup="$VB/dup-home"; mkdir -p "$dup"
+cat > "$dup/config.toml" <<'EOF'
+active_model = "paid-alias"
+
+[[models]]
+name = "shared"
+alias = "paid-alias"
+input_price = 0.5
+output_price = 1.5
+
+[[models]]
+name = "shared"
+alias = "shared"
+input_price = 0
+output_price = 0
+EOF
+cat > "$dup/model_catalog_cache.json" <<'EOF'
+[
+  {"payload": {"models": [{"id": "shared", "aliases": ["paid-alias"]}]}}
+]
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$dup" bash "$VIBE_RUN" --mode implement --model paid-alias --repo "$VR" --timeout 30
+contains "$VB/err" 'paid route' 'a free duplicate name does not mask the priced alias'
+vibe_same_calls "$before"
+
+cached_paid="$VB/cached-paid-home"; mkdir -p "$cached_paid"
+cat > "$cached_paid/config.toml" <<'EOF'
+active_model = "cached-paid"
+
+[[models]]
+name = "cached-paid"
+alias = "cached-paid"
+input_price = 0
+output_price = 0
+cached_input_price = 0.1
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$cached_paid" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" 'cached_input_price=0.1' 'a non-zero cached_input_price is paid'
+vibe_same_calls "$before"
+
+cached_free="$VB/cached-free-home"; mkdir -p "$cached_free"
+cat > "$cached_free/config.toml" <<'EOF'
+active_model = "cached-free"
+
+[[models]]
+name = "cached-free"
+alias = "cached-free"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$cached_free" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'cached_input_price = 0 still launches'
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 

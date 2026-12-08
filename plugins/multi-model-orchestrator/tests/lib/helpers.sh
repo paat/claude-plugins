@@ -606,8 +606,13 @@ VIBE_RUN="$PLUGIN_ROOT/scripts/run-vibe.sh"
 cat > "$VB/bin/vibe" <<'STUB'
 #!/usr/bin/env bash
 [ -z "${STUB_SECRET_SEEN:-}" ] || printf '%s %s\n' "${0##*/}" "${LEG_SECRET-unset}" >> "$STUB_SECRET_SEEN"
-if [ "${1:-}" = --version ]; then printf '%s\n' "${STUB_VIBE_VERSION:-vibe 3.1.3}"; exit 0; fi
+if [ "${1:-}" = --version ]; then
+  [ -z "${STUB_VIBE_CALLS:-}" ] || env | sort > "$STUB_VIBE_CALLS/version.env"
+  printf '%s\n' "${STUB_VIBE_VERSION:-vibe 3.1.3}"
+  exit 0
+fi
 n=$(find "$STUB_VIBE_CALLS" -name 'call.*.args' | wc -l)
+env | sort > "$STUB_VIBE_CALLS/call.$n.env"
 printf '%s\n' "$@" > "$STUB_VIBE_CALLS/call.$n.args"
 pwd > "$STUB_VIBE_CALLS/call.$n.cwd"
 export_dir=""

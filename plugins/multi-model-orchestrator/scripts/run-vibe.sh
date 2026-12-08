@@ -15,10 +15,14 @@
 # Every mode passes --max-price 0 as a backstop only. On vibe 3.1.4 that cap admits
 # the first priced call on a fresh budget and stops the next one. Before launch, the
 # effective model — the --model alias, or for default the top-level active_model in
-# ${VIBE_HOME:-$HOME/.vibe}/config.toml — must have input_price and output_price both
-# verified zero in that config. No active_model means the built-in mistral-large-4-0
+# ${VIBE_HOME:-$HOME/.vibe}/config.toml — must match at least one entry, and every
+# match must set input_price and output_price both explicitly zero (a non-zero
+# cached_input_price is paid). No active_model means the built-in mistral-large-4-0
 # (input 0.7 / output 2.1) and is refused. A paid or unverified route exits 77 and
 # does not invoke vibe. No flag or env var raises the cap.
+# Also refuses, in every mode, a .vibe/config.toml in the repo or any ancestor (except
+# the user config) and any VIBE_* override other than VIBE_HOME.
+# Remote/admin config layers are not inspected; --max-price 0 remains the backstop.
 # Flags and the export/stream shapes were checked against vibe 3.1.3 on 2026-11-19.
 #
 # Exit codes: 0 ok; 2 usage; 3 nothing to review; 4 diff over the cap; 5 empty final
@@ -87,12 +91,12 @@ repo_dir="$(git -C "$repo_dir" rev-parse --show-toplevel)" || exit 2
 # Every mode: read_file reaches an untracked .env* in the repository.
 mmo_guard_env_files run-vibe "$repo_dir" || exit 2
 # vibe 2 has no --prompt-file, --output-dir or run export.
-ver="$(mmo_leg_env 'VIBE_*' -- vibe --version 2>/dev/null)" || ver=""
+ver="$(mmo_leg_env VIBE_HOME -- vibe --version 2>/dev/null)" || ver=""
 if ! [[ "$ver" =~ ^[^0-9]*([0-9]+)\. ]] || [ "${BASH_REMATCH[1]}" -lt 3 ]; then
   printf 'run-vibe: needs Mistral Vibe 3 or newer; found %s\n' "${ver:-none}" >&2
   exit 127
 fi
-mmo_vibe_require_free_route "$model" || exit 77
+mmo_vibe_require_free_route "$model" "$repo_dir" || exit 77
 
 runtime_dir="$(mktemp -d)"
 trap 'mmo_outcome_exit "$?"; rm -rf "$runtime_dir"' EXIT
@@ -161,7 +165,7 @@ fi
 
 run_cli() {
   cd "$repo_dir" || return
-  mmo_leg_env 'VIBE_*' MISTRAL_API_KEY -- timeout -k 10 "$run_timeout" vibe "${vibe_args[@]}" \
+  mmo_leg_env VIBE_HOME MISTRAL_API_KEY -- timeout -k 10 "$run_timeout" vibe "${vibe_args[@]}" \
   < /dev/null > "$stream_file" 2> "$runtime_dir/stderr.txt"
 }
 set +e
