@@ -224,7 +224,7 @@ the provider-specific prompt lines: every runner adds the lines whose provider, 
 pattern on the exact model id) and mode (`implement`, `review`, `research`, `advise`, `*`) match
 to that leg's prompt. `{budget}` becomes the leg's turn or step cap (Grok, Muse, Vibe; Claude only
 with `--max-turns`, else the line is skipped with a warning). `{timeout}` becomes a Grok review
-leg's `--timeout` when it is below the 1200 s default; otherwise the line is left out. Each row cites the friction it answers
+leg's inspection budget (its `--timeout`, minus the 240 s synthesis reserve when that reserve is kept) when the budget is below the 1200 s default; otherwise the line is left out. Each row cites the friction it answers
 and a calendar date. The test suite rejects a malformed row, a mode its runner does not take, and
 `{budget}` for a runner without one; runners skip such a row with a warning. Probe prompts take none.
 
@@ -402,7 +402,7 @@ Only selected providers are required; `pool.sh` skips a provider whose CLI is no
 Defaults can be overridden without editing the plugin. Overrides must remain in the strict current
 catalog.
 
-Check `truncated=` on the exit line of every Grok review or advise leg. Advice marked `truncated=turns` is partial even on exit 0. On `truncated=timeout`, rerun with a larger `--timeout` or use another reviewer before acting on the report or starting a fix cycle.
+Check `truncated=` on the exit line of every Grok review or advise leg. Advice marked `truncated=turns` is partial even on exit 0. On `truncated=timeout`, exit 0 is a report from a partial inspection that cannot approve (its findings are real); exit 124 means no report — rerun with a larger `--timeout` or use another reviewer. Probe timeouts also exit 124 with an empty report; research timeouts are marked truncated=timeout.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -411,7 +411,7 @@ Check `truncated=` on the exit line of every Grok review or advise leg. Advice m
 | `MMO_CODEX_MODEL` | `gpt-6.2-astra` | Codex worker/reviewer model |
 | `MMO_GROK_MODEL` | `grok-4.7` | Grok worker/reviewer model |
 | `MMO_GROK_EFFORT` | `medium` | Grok reasoning effort |
-| `MMO_GROK_MAX_TURNS` | `30` (`60` for review, `150` for implement and probe) | Turn cap of 1–100 (1–300 for implement and probe). Other modes clamp env values above 100. Explicit turn limits take precedence. Review/advise can resume once with the read-only allowlist after hitting the turn cap (`truncated=turns`). If inspection or synthesis times out, the leg exits 124 with `truncated=timeout` and an empty final report. The stream retains any progress. A truncated review cannot approve. An exhausted turn cap without a report exits 78, including in research mode. Review, advise and probe with `--out FILE` default to `FILE.stream` |
+| `MMO_GROK_MAX_TURNS` | `30` (`60` for review, `150` for implement and probe) | Turn cap of 1–100 (1–300 for implement and probe). Other modes clamp env values above 100. Explicit turn limits take precedence. Review/advise can resume once with the read-only allowlist after hitting the turn cap (`truncated=turns`). When `--timeout` is at least 600s, a timed-out inspection resumes once at low effort (`truncated=timeout`): exit 0 is a partial report that cannot approve, exit 124 means no report. Below 600s a timeout is exit 124 with an empty report. The stream retains any progress. A truncated review cannot approve. An exhausted turn cap without a report exits 78, including in research mode. Review, advise and probe with `--out FILE` default to `FILE.stream` |
 | `MMO_GROK_CONTINUE_ON_MAX_TURNS` | `1` | Implement only: finishing `--resume` passes (0-3) after a max-turns stop on a changed tree, within the one `--timeout`; a max-turns stop exits 76 |
 | `MMO_MUSE_MODEL` | `muse-spark-1.3` | Direct runner default. `default` passes no `--model`. Pool rows supply their own `--model` |
 | `MMO_MUSE_EFFORT` | `medium` | Muse reasoning effort |
