@@ -177,7 +177,7 @@ rc=$(mmo_provider_rc "$rc")
 
 # The text-mode CLI reports its token total on the line after this footer.
 mmo_outcome_tokens="$(awk '
-  /^[[:space:]]*$/ { next }
+  /^[[:space:]]*$/ || /^hook: [A-Za-z][A-Za-z0-9_-]* (Completed|Failed)$/ { next }
   {
     tokens=""
     if (previous == "tokens used" && /^[0-9][0-9,]*$/) { gsub(/,/, ""); tokens=$0 }
