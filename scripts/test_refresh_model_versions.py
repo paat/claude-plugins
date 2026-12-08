@@ -531,6 +531,40 @@ eval_get() {
         changes = self.changes([old], [new])
         self.assertCountEqual(changes, ["rank_before\t" + "\t".join(old), "rank_after\t" + "\t".join(new)])
 
+    def test_catalog_caused_move_keeps_disjoint_arena_rank_change(self):
+        # Retirement clears the current id; the previous catalog still resolves the same row.
+        old = [row for row in self.parse("arena-webdev") if row[1] == "GPT-6 Astra (Max)"][0]
+        self.assertEqual(old[0], "gpt-6-astra")
+        new = old.copy()
+        new[0] = ""
+        new[4:8] = ["2000", "1990", "2010", "1"]
+        base = new.copy()
+        base[0] = old[0]
+        changes = self.changes([old], [new], [base])
+        self.assertCountEqual(changes, [
+            "rank_before\t" + "\t".join(old),
+            "rank_after\t" + "\t".join(base),
+        ])
+
+    def test_catalog_caused_new_models_stay_distinct_when_current_id_is_empty(self):
+        template = self.parse("openrouter")[0]
+
+        def row(name, model):
+            out = template.copy()
+            out[0] = model
+            out[1] = name
+            out[11] = name
+            return out
+
+        new = [row("openai/gpt-9-alpha", ""), row("openai/gpt-9-beta", "")]
+        base = [row("openai/gpt-9-alpha", "gpt-9-alpha"), row("openai/gpt-9-beta", "gpt-9-beta")]
+        changes = self.changes([], new, base)
+        self.assertEqual(
+            sorted(line.split("\t")[1] for line in changes if line.startswith("new_model\t")),
+            ["gpt-9-alpha", "gpt-9-beta"],
+        )
+        self.assertEqual(len(changes), 2, changes)
+
     def test_rank_change_overlapping_ci_does_not_trigger(self):
         old = self.parse("terminal")[0]
         new = old.copy()
@@ -1168,6 +1202,80 @@ esac
         self.assertNotIn("claude", calls)
         self.assertNotIn("\ngpt-9-phantom\n", "\n" + (self.state / "catalog.txt").read_text())
         self.assertEqual((self.state / "eval-pending.txt").read_text().splitlines(), [])
+
+    def test_main_retired_arena_rank_change_still_emits(self):
+        # Same row, disjoint CIs, and the id leaves the catalog on this run.
+        self.prepare_main()
+        self.add_retired_ids("gpt-9-phantom")
+        arena = fixture("arena-webdev")
+        arena["rows"][1]["row"]["model_name"] = "GPT-9 Phantom (Max)"
+        self.write_fixture("arena-webdev", arena)
+        seeded, _ = self.main_script("--feeds-only")
+        self.assertEqual(seeded.returncode, 0, seeded.stdout + seeded.stderr)
+        self.assertIn("gpt-9-phantom\tGPT-9 Phantom (Max)\t", (self.state / "evals.tsv").read_text())
+        self.assertEqual((self.state / "eval-pending.txt").read_text(), "")
+        arena["rows"][1]["row"].update(rating=2000, rating_lower=1990, rating_upper=2010, rank=1)
+        self.write_fixture("arena-webdev", arena)
+        result, _ = self.main_script()
+        pending = (self.state / "eval-pending.txt").read_text().splitlines()
+        before = [line for line in pending if line.startswith("rank_before\tgpt-9-phantom\t")]
+        after = [line for line in pending if line.startswith("rank_after\tgpt-9-phantom\t")]
+        self.assertEqual(len(before), 1, pending)
+        self.assertEqual(len(after), 1, pending)
+        self.assertIn("\t1990\t", after[0])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("no material model change", result.stdout)
+
+    def test_main_two_retired_new_openai_models_stay_distinct(self):
+        self.prepare_main()
+        self.add_retired_ids("gpt-9-alpha", "gpt-9-beta")
+        seeded, _ = self.main_script("--feeds-only")
+        self.assertEqual(seeded.returncode, 0, seeded.stdout + seeded.stderr)
+        self.assertNotIn("gpt-9-alpha", (self.state / "evals.tsv").read_text())
+        data = fixture("openrouter")
+        for model_id in ("openai/gpt-9-alpha", "openai/gpt-9-beta"):
+            row = copy.deepcopy(data["data"][0])
+            row.update(id=model_id, canonical_slug=model_id)
+            data["data"].append(row)
+        data["total_count"] = len(data["data"])
+        self.write_fixture("openrouter", data)
+        result, _ = self.main_script()
+        pending = [line for line in (self.state / "eval-pending.txt").read_text().splitlines()
+                   if line.startswith("new_model\t")]
+        self.assertEqual(sorted(line.split("\t")[1] for line in pending),
+                         ["gpt-9-alpha", "gpt-9-beta"], pending)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("no material model change", result.stdout)
+
+    def test_main_stored_id_on_other_feed_does_not_mask_bug_hunt_new_model(self):
+        # OpenRouter carries gpt-9-phantom through an outage. The next Bug Hunt row is named
+        # gpt-9-phantom but its model_id gpt-9-new is the current-catalog id. The stored
+        # OpenRouter id must not make that name resolve to gpt-9-phantom on the base side.
+        self.prepare_main()
+        self.add_openrouter_model("openai/gpt-9-phantom")
+        self.add_retired_ids("gpt-9-phantom")
+        seeded, _ = self.main_script("--feeds-only")
+        self.assertEqual(seeded.returncode, 0, seeded.stdout + seeded.stderr)
+        self.assertIn("gpt-9-phantom\topenai/gpt-9-phantom", (self.state / "evals.tsv").read_text())
+        failed, _ = self.main_script(fail="openrouter")
+        self.assertEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+        self.assertIn("keeping last good rows for failed feeds (openrouter)", failed.stdout)
+        self.assertIn("gpt-9-phantom\topenai/gpt-9-phantom", (self.state / "evals.tsv").read_text())
+        self.assertNotIn("\ngpt-9-phantom\n", "\n" + (self.state / "catalog.txt").read_text())
+        cache = self.temp / "home/.codex/models_cache.json"
+        data = json.loads(cache.read_text())
+        data["models"].append({"slug": "gpt-9-new"})
+        cache.write_text(json.dumps(data))
+        self.append_bug_hunt(
+            "phantom1,gpt-9-phantom,live,gpt-9-phantom,OpenAI,Codex CLI,high,2026-11-22,40,10,30,0,0,1,20.0,1.50,list,80,40,40,gpt-9-new,x,"
+        )
+        result, _ = self.main_script()
+        pending = [line for line in (self.state / "eval-pending.txt").read_text().splitlines()
+                   if line.startswith("new_model\t")]
+        self.assertEqual(len(pending), 1, pending)
+        self.assertTrue(pending[0].startswith("new_model\tgpt-9-new\tgpt-9-phantom\t"), pending[0])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("no material model change", result.stdout)
 
     def test_main_catalog_addition_of_unmapped_row_still_new_model(self):
         self.prepare_main()

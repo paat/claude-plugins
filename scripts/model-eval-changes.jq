@@ -1,7 +1,7 @@
 # Compare the same metric/harness/effort across dates; touching CIs overlap.
-# $base is $new re-resolved against the previous catalog (same rows and order; only column 1 may differ).
-# When that column changes, the mapping move is catalog-caused: judge new_model on the base id, and
-# emit the new row only if that fires. An empty base id (including a catalog addition) keeps the rules below.
+# $base is $new re-resolved against the previous catalog (same rows and order; only the model id may differ).
+# When the base id is non-empty and differs, the mapping move is catalog-caused: judge the base row,
+# then apply the rules below. An empty base id (including a catalog addition) keeps the new row.
 def rows: split("\n") | map(select(length > 0) | split("\t")) | .[1:];
 def key: [.[1], .[3], .[8], .[9], .[12]] | tojson;
 ($old | rows | group_by(key) | map({key: (.[0]|key), value: .}) | from_entries) as $before
@@ -15,12 +15,9 @@ def key: [.[1], .[3], .[8], .[9], .[12]] | tojson;
 | ($base | rows) as $base_rows
 | [$new_rows | to_entries | group_by(.value | key)[] | . as $group | .[]
 | .key as $i | .value as $row | ($base_rows[$i] // []) as $b
+| (if ($b[0] // "") != "" and $b[0] != $row[0] then $b else $row end) as $row
 | $before[$row | key] as $previous | $previous[0] as $prev
-| if ($b[0] // "") != "" and $b[0] != $row[0] then
-    if ($models | index($b[0])) == null and ($vendors | index($b[2])) != null then
-      "new_model\t" + ($row | join("\t"))
-    else empty end
-  elif $row[0] == "" and ($vendors | index($row[2])) != null
+| if $row[0] == "" and ($vendors | index($row[2])) != null
     # variants never trigger; a model listed only as a variant is not flagged until its base id appears.
     and ($row[12] == "openrouter" and ($row[1] | test(":[A-Za-z0-9_-]+$")) | not)
     and ($unmapped | index([$row[1], $row[12]] | tojson)) == null then
