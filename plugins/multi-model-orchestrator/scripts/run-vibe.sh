@@ -23,6 +23,8 @@
 # Also refuses, in every mode, a .vibe/config.toml in the repo or any ancestor (except
 # the user config). Before the first vibe call this process unsets every variable whose
 # name starts with vibe_ (any case) except VIBE_HOME, so no passthrough can forward one.
+# A set, non-empty, non-absolute VIBE_HOME is then rewritten to $PWD/$VIBE_HOME and
+# exported, so the gate and vibe open the same home after run_cli cds into the repo.
 # Remote/admin config layers are not inspected; --max-price 0 remains the backstop.
 # Flags and the export/stream shapes were checked against vibe 3.1.3 on 2026-11-19.
 #
@@ -107,6 +109,12 @@ repo_dir="$(git -C "$repo_dir" rev-parse --show-toplevel)" || exit 2
 mmo_guard_env_files run-vibe "$repo_dir" || exit 2
 # vibe 2 has no --prompt-file, --output-dir or run export.
 mmo_vibe_scrub_own_env
+# Gate and vibe must share one home. A relative value is resolved from this cwd;
+# run_cli later cds to the repo, where vibe would resolve a different path.
+case "${VIBE_HOME-}" in
+  ""|/*) ;;
+  *) VIBE_HOME="$PWD/$VIBE_HOME"; export VIBE_HOME ;;
+esac
 ver="$(mmo_leg_env VIBE_HOME -- vibe --version 2>/dev/null)" || ver=""
 if ! [[ "$ver" =~ ^[^0-9]*([0-9]+)\. ]] || [ "${BASH_REMATCH[1]}" -lt 3 ]; then
   printf 'run-vibe: needs Mistral Vibe 3 or newer; found %s\n' "${ver:-none}" >&2

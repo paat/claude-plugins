@@ -809,5 +809,29 @@ before="$(vibe_calls)"
 vibe_rc 77 env PATH="$nopy" VIBE_HOME="$free_alias" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
 contains "$VB/err" "no verified zero-price route in $free_alias/config.toml" 'python3 missing from PATH is unverified'
 vibe_same_calls "$before"
+
+# Relative VIBE_HOME is resolved from the caller cwd. --repo is elsewhere, and
+# run_cli cds there before vibe starts, so the runner must absolutize first.
+rel_root="$VB/rel-home"
+rel_caller="$rel_root/caller"
+rel_home="$rel_root/profile"
+mkdir -p "$rel_caller" "$rel_home"
+cp "$VB/home/config.toml" "$rel_home/config.toml"
+printf 'VIBE_ACTIVE_MODEL=paid\n' > "$rel_home/.env"
+(
+  cd "$rel_caller"
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME=../profile bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+  contains "$VB/err" "$PWD/../profile/.env" 'relative VIBE_HOME .env with VIBE_ACTIVE_MODEL=paid is refused from the caller cwd'
+  vibe_same_calls "$before"
+)
+rm -f "$rel_home/.env"
+(
+  cd "$rel_caller"
+  before="$(vibe_calls)"
+  vibe_rc 0 env VIBE_HOME=../profile bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+  [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'relative free VIBE_HOME did not launch'
+  exact_line "$VB/calls/call.${before}.env" "VIBE_HOME=$PWD/../profile" 'stub records the relative VIBE_HOME as an absolute path'
+)
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 
