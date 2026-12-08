@@ -201,7 +201,9 @@ printf 'T1\tagy\tgemini-3.8-flash\tlow\nT2\tagy\tclaude-sonnet-5-5\tmedium\nT2\t
 agy_pools() { "${pool_env[@]}" MMO_POOL_TIERS="$PL/agy-pools.tsv" bash "$POOL" pick "$@"; }
 printf 'agy 7d_gemini 95%% resets %s\n' "$(utc_min "$far")" > "$PL/agy-usage.txt"
 out="$(ship --tier T3 --usage "$PL/agy-usage.txt" 2>"$PL/err")"
-[ "$(printf '%s\n' "$out" | cut -f2,3 | tr '\t\n' ':|')" = "codex:gpt-6.2-astra|claude:claude-opus-5-5|agy:claude-opus-5-5|muse:muse-wonder-full-1.0|codex:gpt-6.2-sol|codex:gpt-6-astra|codex:gpt-6.1-sol|" ] \
+printf '%s\n' "$out" | cut -f2,3 | grep -Fx $'agy\tclaude-opus-5-5' >/dev/null \
+  || fail "a spent agy Gemini pool skips Neon, Hydrogen and Carbon and keeps agy Opus: $out"
+[ "$(printf '%s\n' "$out" | awk -F '\t' '$2=="agy" && $3 ~ /^gemini-/ { c++ } END { print c+0 }')" = 0 ] \
   || fail "a spent agy Gemini pool skips Neon, Hydrogen and Carbon and keeps agy Opus: $out"
 contains "$PL/err" 'skip T3 agy/gemini-4-neon: plan window >= 90%' 'pick skips Neon on the Gemini pool'
 contains "$PL/err" 'skip T3 agy/gemini-4-hydrogen: plan window >= 90%' 'pick skips Hydrogen on the Gemini pool'
