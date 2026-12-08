@@ -76,15 +76,12 @@ class FeedTests(unittest.TestCase):
         self.assertTrue(all(len(row) == len(HEADER) for row in rows))
         return rows
 
-    def changes(self, old, new, base=None, prev=None):
+    def changes(self, old, new, base=None):
         base_rows = new if base is None else base
-        # These calls have no prev-ids file. Base model ids stand in for the previous catalog.
-        if prev is None:
-            prev = "\n".join(dict.fromkeys(row[0] for row in base_rows if row[0])) + "\n"
         result = subprocess.run(
             ["jq", "-nr", "--arg", "old", table(old), "--arg", "new", table(new),
              "--arg", "base", table(base_rows),
-             "--arg", "pool", POOL, "--arg", "prev", prev,
+             "--arg", "pool", POOL,
              "-f", str(SCRIPTS / "model-eval-changes.jq")],
             capture_output=True, text=True, timeout=10,
         )
@@ -552,6 +549,7 @@ eval_get() {
         ])
 
     def test_catalog_caused_new_models_stay_distinct_when_current_id_is_empty(self):
+        # No old row shares the key, so a retired base id is not substituted.
         template = self.parse("openrouter")[0]
 
         def row(name, model):
@@ -564,11 +562,12 @@ eval_get() {
         new = [row("openai/gpt-9-alpha", ""), row("openai/gpt-9-beta", "")]
         base = [row("openai/gpt-9-alpha", "gpt-9-alpha"), row("openai/gpt-9-beta", "gpt-9-beta")]
         changes = self.changes([], new, base)
-        self.assertEqual(
-            sorted(line.split("\t")[1] for line in changes if line.startswith("new_model\t")),
-            ["gpt-9-alpha", "gpt-9-beta"],
-        )
         self.assertEqual(len(changes), 2, changes)
+        self.assertTrue(all(line.startswith("unmapped\t") for line in changes), changes)
+        self.assertEqual(
+            sorted(line.split("\t")[2] for line in changes),
+            ["openai/gpt-9-alpha", "openai/gpt-9-beta"],
+        )
 
     def test_rank_change_overlapping_ci_does_not_trigger(self):
         old = self.parse("terminal")[0]
@@ -1181,9 +1180,9 @@ esac
         self.assertEqual(after_muse, ["muse-spark-1.3" + before_muse[0][len("muse-spark-1.3-contributor"):]])
         self.assertEqual((self.state / "eval-pending.txt").read_text(), "")
 
-    def test_main_failed_retirement_feed_next_success_is_not_unmapped(self):
-        # X was stored, the retirement run failed this feed (rows carried byte-identical),
-        # then the same body succeeds while the catalog still lacks X.
+    def test_main_failed_retirement_feed_next_success_is_at_most_one_unmapped(self):
+        # Accepted residual: the feed failed on the run that retired X, so the next
+        # successful fetch may raise one unmapped row and must not emit new_model.
         self.prepare_main()
         self.add_openrouter_model("openai/gpt-9-phantom")
         self.add_retired_ids("gpt-9-phantom")
@@ -1200,13 +1199,13 @@ esac
         self.assertEqual(self.rows_for(carried, "openrouter"), before_openrouter)
         catalog = "\n" + (self.state / "catalog.txt").read_text()
         self.assertNotIn("\ngpt-9-phantom\n", catalog)
-        result, calls = self.main_script()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("no material model change; zero model calls", result.stdout)
-        self.assertIn("0 pending rows", result.stdout)
-        self.assertNotIn("claude", calls)
+        result, _ = self.main_script()
         self.assertNotIn("\ngpt-9-phantom\n", "\n" + (self.state / "catalog.txt").read_text())
-        self.assertEqual((self.state / "eval-pending.txt").read_text().splitlines(), [])
+        pending = (self.state / "eval-pending.txt").read_text().splitlines()
+        unmapped = [line for line in pending if line.startswith("unmapped\t")]
+        self.assertLessEqual(len(unmapped), 1, pending)
+        self.assertFalse(any(line.startswith("new_model\t") for line in pending), pending)
+        self.assertNotIn("no material model change", result.stdout)
 
     def test_main_retired_arena_rank_change_still_emits(self):
         # Same row, disjoint CIs, and the id leaves the catalog on this run.
@@ -1245,12 +1244,57 @@ esac
         data["total_count"] = len(data["data"])
         self.write_fixture("openrouter", data)
         result, _ = self.main_script()
-        pending = [line for line in (self.state / "eval-pending.txt").read_text().splitlines()
-                   if line.startswith("new_model\t")]
-        self.assertEqual(sorted(line.split("\t")[1] for line in pending),
-                         ["gpt-9-alpha", "gpt-9-beta"], pending)
+        pending = (self.state / "eval-pending.txt").read_text().splitlines()
+        self.assertEqual(len(pending), 2, pending)
+        self.assertEqual(sorted(line.split("\t")[2] for line in pending),
+                         ["openai/gpt-9-alpha", "openai/gpt-9-beta"], pending)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("no material model change", result.stdout)
+
+    def test_main_new_bug_hunt_named_after_retired_id_keeps_catalog_model(self):
+        # T-001: a new Bug Hunt row (no old key) whose display name normalizes to retired R
+        # is not base-bound to R. Current catalog model_id Y stays new_model Y.
+        self.prepare_main()
+        self.add_retired_ids("gpt-9-retired")
+        self.add_openrouter_model("openai/gpt-9-retired")
+        seeded, _ = self.main_script("--feeds-only")
+        self.assertEqual(seeded.returncode, 0, seeded.stdout + seeded.stderr)
+        self.assertIn("gpt-9-retired\topenai/gpt-9-retired", (self.state / "evals.tsv").read_text())
+        cache = self.temp / "home/.codex/models_cache.json"
+        data = json.loads(cache.read_text())
+        data["models"].append({"slug": "gpt-9-new"})
+        cache.write_text(json.dumps(data))
+        self.append_bug_hunt(
+            "retirednew,GPT-9 Retired,live,GPT-9 Retired,OpenAI,Codex CLI,medium,2026-11-22,40,10,30,0,0,1,20.0,1.50,list,80,40,40,gpt-9-new,x,"
+        )
+        result, _ = self.main_script()
+        pending = [line for line in (self.state / "eval-pending.txt").read_text().splitlines()
+                   if line.startswith("new_model\t")]
+        self.assertEqual(len(pending), 1, pending)
+        self.assertTrue(pending[0].startswith("new_model\tgpt-9-new\tGPT-9 Retired\t"), pending[0])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("no material model change", result.stdout)
+
+    def test_main_empty_stored_row_is_not_rebound_from_previous_catalog(self):
+        # T-002: the table already stores "" for the row and the previous catalog still
+        # has X. Identical feeds must not restore X as new_model.
+        self.prepare_main()
+        self.add_openrouter_model("openai/gpt-9-phantom")
+        seeded, _ = self.main_script("--feeds-only")
+        self.assertEqual(seeded.returncode, 0, seeded.stdout + seeded.stderr)
+        stored = (self.state / "evals.tsv").read_text()
+        self.assertIn("\topenai/gpt-9-phantom\topenai\t", stored)
+        self.assertNotIn("gpt-9-phantom\topenai/gpt-9-phantom", stored)
+        self.assertEqual((self.state / "eval-pending.txt").read_text(), "")
+        self.add_retired_ids("gpt-9-phantom")
+        result, _ = self.main_script()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("no material model change; zero model calls", result.stdout)
+        self.assertNotIn("new_model", (self.state / "eval-pending.txt").read_text())
+        self.assertEqual((self.state / "eval-pending.txt").read_text(), "")
+        after = (self.state / "evals.tsv").read_text()
+        self.assertIn("\topenai/gpt-9-phantom\topenai\t", after)
+        self.assertNotIn("gpt-9-phantom\topenai/gpt-9-phantom", after)
 
     def test_main_stored_id_on_other_feed_does_not_mask_bug_hunt_new_model(self):
         # OpenRouter carries gpt-9-phantom through an outage. The next Bug Hunt row is named

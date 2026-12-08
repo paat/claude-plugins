@@ -3,12 +3,10 @@
 # Fetch into scratch space; publish a full initial TSV only after every feed validates,
 # or carry forward failed feeds' last good rows on incremental runs.
 # refresh_feeds's optional 3rd arg is the previous catalog (default: the current one).
-# Each fetched feed is parsed against the current catalog and against base ids built once:
-# previous catalog + pool ids (prev-ids), plus every non-empty model id stored in old evals.tsv.
-# A base id is catalog-caused only when it is in prev-ids or is the model stored for that same key,
-# so an id stored on another row cannot mask a new model. The same key's stored id still covers a
-# feed that failed on retirement and kept that id. A failed feed's carried rows are copied as its
+# Each fetched feed is parsed against the current catalog and against base ids built once
+# from the previous catalog and pool ids. A failed feed's carried rows are copied as its
 # base rows and are not re-resolved.
+# Accepted residual — a feed that fails on exactly the run that retires its mapped id can raise one unmapped trigger on its next successful fetch.
 eval_get() { curl --fail --silent --show-error --location --max-time 45 "$@"; }
 
 eval_arena() {
@@ -84,14 +82,7 @@ refresh_feeds() {
     rm -rf "$scratch"
     return 1
   }
-  { cat "$base_catalog" && awk -F '\t' '!/^#/ && NF >= 3 {print $3}' "$pool"; } >"$scratch/prev-ids" || {
-    stale_feeds_all
-    rm -rf "$scratch"
-    return 1
-  }
-  { cat "$scratch/prev-ids" &&
-    if [[ -f $old ]]; then awk -F '\t' 'NR > 1 && $1 != "" {print $1}' "$old"; fi
-  } >"$scratch/base-ids" || {
+  { cat "$base_catalog" && awk -F '\t' '!/^#/ && NF >= 3 {print $3}' "$pool"; } >"$scratch/base-ids" || {
     stale_feeds_all
     rm -rf "$scratch"
     return 1
@@ -167,7 +158,7 @@ refresh_feeds() {
   # base.tsv is line-aligned with evals.tsv. A mismatch means the two parses diverged.
   if [[ $(wc -l <"$scratch/evals.tsv") != "$(wc -l <"$scratch/base.tsv")" ]] || ! jq -nr \
     --rawfile old "$old" --rawfile new "$scratch/evals.tsv" --rawfile base "$scratch/base.tsv" \
-    --rawfile pool "$pool" --rawfile prev "$scratch/prev-ids" \
+    --rawfile pool "$pool" \
     -f "$REPO/scripts/model-eval-changes.jq" >"$scratch/changes"; then
     stale_feeds_all
     log 'FAIL: eval comparison; keeping last good evals.tsv'
