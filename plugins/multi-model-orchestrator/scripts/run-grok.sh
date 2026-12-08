@@ -478,11 +478,12 @@ case "$mode" in
   review|advise)
     # Only a finished report (rc 0 or 6) stays in --out. Any other exit, including
     # a timeout resume that printed VERDICT: APPROVE and then died (75, 78, …),
-    # would be approvable. The stream keeps that progress.
+    # would be approvable. The stream keeps that progress. A path the provider
+    # already removed (rc 5) stays absent; do not recreate it.
     if [ "$rc" -eq 124 ]; then
       truncated=timeout
     fi
-    if [ "$rc" -ne 0 ] && [ "$rc" -ne 6 ]; then
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 6 ] && [ -e "$output_file" ]; then
       : > "$output_file"
     fi
     ;;
