@@ -804,6 +804,24 @@ vibe_rc 77 env VIBE_HOME="$allowed_home" bash "$VIBE_RUN" --mode implement --rep
 contains "$VB/err" "no verified zero-price route in $allowed_home/config.toml" 'allowed_models present is unverified'
 vibe_same_calls "$before"
 
+compact_home="$VB/compaction-model-home"; mkdir -p "$compact_home"
+cat > "$compact_home/config.toml" <<'EOF'
+active_model = "compact-free"
+compaction_model = "mistral-large-4-0"
+
+[[models]]
+name = "compact-free"
+alias = "compact-free"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$compact_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $compact_home/config.toml" 'compaction_model present is unverified'
+vibe_same_calls "$before"
+
 # A free entry named like the alias must not hide a paid entry whose quoted alias has a comment.
 commented="$VB/comment-alias-home"; mkdir -p "$commented"
 cat > "$commented/config.toml" <<'EOF'

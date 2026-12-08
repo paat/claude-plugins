@@ -130,6 +130,9 @@ if requested == "default":
     # get_active_model falls back to the default allowed model when the pin is not listed.
     if "allowed_models" in doc:
         die_unverified("default", config)
+    # vibe 3.2.1 uses a configured compaction_model for compaction calls. Unset uses the active model.
+    if "compaction_model" in doc:
+        die_unverified("default", config)
     want = doc.get("active_model")
     if not isinstance(want, str) or want == "":
         die_paid("mistral-large-4-0", "0.7", "2.1", None)
@@ -141,6 +144,9 @@ else:
         die_unverified(requested, config)
     doc = load_doc(config, want)
     if "allowed_models" in doc:
+        die_unverified(want, config)
+    # vibe 3.2.1 uses a configured compaction_model for compaction calls. Unset uses the active model.
+    if "compaction_model" in doc:
         die_unverified(want, config)
 if not trusted(catalog, True):
     die_unverified(want, config)

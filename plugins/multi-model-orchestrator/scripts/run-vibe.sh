@@ -19,7 +19,9 @@
 # default the top-level active_model in ${VIBE_HOME:-$HOME/.vibe}/config.toml — is the
 # last [[models]] row keyed by alias, or by name when alias is absent (a [models.X]
 # table is unverified; that row needs a string provider and zero input, output, and
-# cached prices). A config that sets allowed_models is unverified. No
+# cached prices). A config that sets allowed_models is unverified. A set
+# compaction_model is unverified: vibe 3.2.1 uses it for compaction calls and
+# the gate does not price-check it; unset uses the active model. No
 # active_model means the built-in mistral-large-4-0 (input 0.7 / output 2.1) and is
 # refused. A paid or unverified route exits 77 and does not invoke vibe. No flag or
 # env var raises the cap.
