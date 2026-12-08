@@ -786,11 +786,6 @@ case "$command" in
     printf 'gemini-4-hydrogen\tGemini\n'
     [[ ! -f "$HOME/extra-agy-models" ]] || cat "$HOME/extra-agy-models"
     ;;
-  opencode)
-    [[ ! -f "$HOME/opencode-v1" ]] || exit 2
-    printf 'opencode-go/glm-5.3\nopencode-go/glm-5.3-flash\nopencode-go/kimi-k3.1-pro\nopencode/claude-opus-5-5\n'
-    [[ ! -f "$HOME/extra-opencode-models" ]] || cat "$HOME/extra-opencode-models"
-    ;;
   gh)
     [[ $1 == pr && $2 == list ]] || exit 99
     printf 'https://example.invalid/existing-refresh-pr\n'
@@ -798,7 +793,7 @@ case "$command" in
   *) printf 'Forbidden external operation: %s\n' "$command" >&2; exit 99 ;;
 esac
 '''
-        for name in ("curl", "grok", "agy", "codex", "claude", "gh", "git", "opencode"):
+        for name in ("curl", "grok", "agy", "codex", "claude", "gh", "git"):
             path = binaries / name
             path.write_text(self.stub)
             path.chmod(0o755)
@@ -806,7 +801,6 @@ esac
             "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
             "## grok (grok models)\ngrok-4.7\n"
             "## agy (agy models)\ngemini-4-hydrogen\n"
-            "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n"
         )
 
     def main_script(self, *args, fail="", env=None):
@@ -836,8 +830,7 @@ esac
         self.assertIn("no material model change; zero model calls", result.stdout)
         self.assertEqual(calls.count("grok"), 1)
         self.assertEqual(calls.count("agy"), 1)
-        self.assertEqual(calls.count("opencode"), 1)
-        self.assertEqual(set(calls), {"curl", "grok", "agy", "opencode"})
+        self.assertEqual(set(calls), {"curl", "grok", "agy"})
 
     def test_main_feeds_only_never_calls_providers_models_or_pr(self):
         self.prepare_main()
@@ -999,97 +992,42 @@ esac
         self.assertIn("unrouted_cli_model\tgemini-9-test\n", trigger_rows)
         self.assertIn('"Unrouted models"', prompt)
 
-    def test_main_missing_opencode_cli_skips_section_but_runs_others(self):
-        self.prepare_main()
-        (self.temp / "home/.local/bin/opencode").unlink()
-        result, calls = self.main_script()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("skip: no opencode (opencode models) catalog", result.stdout)
-        self.assertIn("no material model change; zero model calls", result.stdout)
-        self.assertEqual((self.state / "catalog-changes.txt").read_text(), "")
-        self.assertEqual(set(calls), {"curl", "grok", "agy"})
-
-    def test_main_v1_opencode_cli_is_skipped_not_fatal(self):
-        self.prepare_main()
-        (self.temp / "home/opencode-v1").write_text("")
-        result, calls = self.main_script()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("skip: no opencode (opencode models) catalog", result.stdout)
-        self.assertIn("no material model change; zero model calls", result.stdout)
-        self.assertEqual(set(calls), {"curl", "grok", "agy", "opencode"})
-
-    def test_main_missing_opencode_cli_keeps_seeded_section(self):
-        self.main_baseline()
-        (self.temp / "home/.local/bin/opencode").unlink()
-        result, calls = self.main_script()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("skip: no opencode (opencode models) catalog", result.stdout)
-        self.assertIn("no material model change; zero model calls", result.stdout)
-        self.assertEqual((self.state / "catalog-changes.txt").read_text(), "")
-        self.assertIn("## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n",
-                      (self.state / "catalog.txt").read_text())
-        opencode_bin = self.temp / "home/.local/bin/opencode"
-        opencode_bin.write_text(self.stub)
-        opencode_bin.chmod(0o755)
-        (self.temp / "home/extra-opencode-models").write_text("opencode-go/glm-5.4\n")
-        result, calls = self.main_script()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("seeded opencode catalog", result.stdout)
-        self.assertEqual((self.state / "catalog-changes.txt").read_text(), "")
-        self.assertIn("glm-5.4", (self.state / "catalog.txt").read_text())
-        self.assertEqual(calls.count("opencode"), 1)
-
-    def test_main_carried_opencode_block_stops_at_next_header(self):
+    def test_main_stale_opencode_block_is_dropped_without_trigger_or_cli_call(self):
+        # Older state can still hold this block. It is not carried forward, so a
+        # pool-family id inside it is neither a new nor a removed model, and the
+        # fresh snapshot replaces the block. A binary on PATH is not executed.
         self.prepare_main()
         (self.state / "catalog.txt").write_text(
             "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
-            "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n"
+            "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\ngpt-9-phantom\n"
             "## grok (grok models)\ngrok-4.7\n"
             "## agy (agy models)\ngemini-4-hydrogen\n"
         )
-        (self.temp / "home/.local/bin/opencode").unlink()
+        opencode_bin = self.temp / "home/.local/bin/opencode"
+        opencode_bin.write_text(
+            "#!/usr/bin/env bash\n"
+            "printf '%s\\n' opencode >> \"$EXTERNAL_CALLS\"\n"
+            "printf '%s\\n' 'opencode-go/gpt-9-from-cli'\n"
+        )
+        opencode_bin.chmod(0o755)
         result, calls = self.main_script()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("skip: no opencode (opencode models) catalog", result.stdout)
         self.assertIn("no material model change; zero model calls", result.stdout)
+        self.assertNotIn("opencode", result.stdout.lower())
+        self.assertEqual((self.state / "catalog-changes.txt").read_text(), "")
+        self.assertNotIn("gpt-9-phantom", (self.state / "unrouted-models.txt").read_text())
+        self.assertNotIn("opencode", calls)
         catalog = (self.state / "catalog.txt").read_text()
-        self.assertIn("## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n", catalog)
+        self.assertNotIn("opencode", catalog)
+        self.assertNotIn("glm-5.3", catalog)
+        self.assertNotIn("kimi-k3.1-pro", catalog)
+        self.assertNotIn("gpt-9-phantom", catalog)
+        self.assertNotIn("gpt-9-from-cli", catalog)
         self.assertEqual(catalog.count("## grok (grok models)\n"), 1)
         self.assertEqual(catalog.count("grok-4.7\n"), 1)
         self.assertEqual(catalog.count("## agy (agy models)\n"), 1)
         self.assertEqual(catalog.count("gemini-4-hydrogen\n"), 1)
-
-    def test_main_first_opencode_sight_seeds_state_without_trigger(self):
-        self.prepare_main()
-        (self.state / "catalog.txt").write_text(
-            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
-            "## grok (grok models)\ngrok-4.7\n"
-            "## agy (agy models)\ngemini-4-hydrogen\n"
-        )
-        result, calls = self.main_script()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("seeded opencode catalog", result.stdout)
-        self.assertIn("no material model change; zero model calls", result.stdout)
-        self.assertEqual((self.state / "catalog-changes.txt").read_text(), "")
-        self.assertEqual(calls.count("opencode"), 1)
-        self.assertEqual((self.state / "catalog.txt").read_text(),
-                         "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
-                         "## grok (grok models)\ngrok-4.7\n"
-                         "## agy (agy models)\ngemini-4-hydrogen\n"
-                         "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n")
-        result, _ = self.main_script()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("seeded opencode catalog", result.stdout)
-        self.assertIn("no material model change; zero model calls", result.stdout)
-
-    def test_main_new_opencode_non_pool_model_does_not_trigger(self):
-        self.main_baseline()
-        (self.temp / "home/extra-opencode-models").write_text("opencode-go/beam-free\n")
-        result, calls = self.main_script()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("no material model change; zero model calls", result.stdout)
-        self.assertEqual((self.state / "catalog-changes.txt").read_text(), "")
-        self.assertEqual(calls.count("opencode"), 1)
+        self.assertIn("gpt-6-astra\n", catalog)
 
     def test_main_feed_failure_alone_does_not_wake_model(self):
         self.main_baseline()
@@ -1098,7 +1036,7 @@ esac
         self.assertIn("stale eval feeds: terminal; zero model calls", result.stdout)
         self.assertNotIn("stale eval feeds: openrouter", result.stdout)
         self.assertNotIn("no material model change", result.stdout)
-        self.assertEqual(set(calls), {"curl", "grok", "agy", "opencode"})
+        self.assertEqual(set(calls), {"curl", "grok", "agy"})
 
     def test_main_feeds_only_failure_does_not_call_providers(self):
         self.main_baseline()
@@ -1622,8 +1560,7 @@ exec bash -s -- "$@"
         (self.state / "catalog.txt").write_text(
             "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
             "## grok (grok models)\ngrok-4.7\n"
-            "## agy (agy models)\nclaude-opus-5-5-high\nclaude-opus-5-5-low\ngemini-4-hydrogen\n"
-            "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\n")
+            "## agy (agy models)\nclaude-opus-5-5-high\nclaude-opus-5-5-low\ngemini-4-hydrogen\n")
         (self.temp / "home/extra-agy-models").write_text("claude-opus-5-5-high\tOpus\nclaude-opus-5-5-low\tOpus\n")
         self.set_codex_levels(["low", "medium"])
         self.prepare_gates()
