@@ -76,11 +76,16 @@ class FeedTests(unittest.TestCase):
         self.assertTrue(all(len(row) == len(HEADER) for row in rows))
         return rows
 
-    def changes(self, old, new, base=None):
+    def changes(self, old, new, base=None, prev=None):
+        base_rows = new if base is None else base
+        # These calls have no prev-ids file. Base model ids stand in for the previous catalog.
+        if prev is None:
+            prev = "\n".join(dict.fromkeys(row[0] for row in base_rows if row[0])) + "\n"
         result = subprocess.run(
             ["jq", "-nr", "--arg", "old", table(old), "--arg", "new", table(new),
-             "--arg", "base", table(new if base is None else base),
-             "--arg", "pool", POOL, "-f", str(SCRIPTS / "model-eval-changes.jq")],
+             "--arg", "base", table(base_rows),
+             "--arg", "pool", POOL, "--arg", "prev", prev,
+             "-f", str(SCRIPTS / "model-eval-changes.jq")],
             capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1274,6 +1279,38 @@ esac
                    if line.startswith("new_model\t")]
         self.assertEqual(len(pending), 1, pending)
         self.assertTrue(pending[0].startswith("new_model\tgpt-9-new\tgpt-9-phantom\t"), pending[0])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("no material model change", result.stdout)
+
+    def test_main_stored_id_on_same_feed_other_row_does_not_mask_new_model(self):
+        # High-effort "GPT-9 Phantom" is stored as gpt-9-phantom. Bug Hunt fails on the
+        # retirement run. Recovery adds a medium-effort row with the same display name and
+        # catalogued model_id gpt-9-new. The other row's stored id must not hide it.
+        self.prepare_main()
+        self.append_bug_hunt(
+            "phantomhigh,GPT-9 Phantom,live,GPT-9 Phantom,OpenAI,Codex CLI,high,2026-11-22,40,10,30,0,0,1,20.0,1.50,list,80,40,40,gpt-9-phantom,x,"
+        )
+        self.add_retired_ids("gpt-9-phantom")
+        seeded, _ = self.main_script("--feeds-only")
+        self.assertEqual(seeded.returncode, 0, seeded.stdout + seeded.stderr)
+        self.assertIn("gpt-9-phantom\tGPT-9 Phantom\t", (self.state / "evals.tsv").read_text())
+        failed, _ = self.main_script(fail="bug-hunt")
+        self.assertEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+        self.assertIn("keeping last good rows for failed feeds (bug-hunt)", failed.stdout)
+        self.assertIn("gpt-9-phantom\tGPT-9 Phantom\t", (self.state / "evals.tsv").read_text())
+        self.assertNotIn("\ngpt-9-phantom\n", "\n" + (self.state / "catalog.txt").read_text())
+        cache = self.temp / "home/.codex/models_cache.json"
+        data = json.loads(cache.read_text())
+        data["models"].append({"slug": "gpt-9-new"})
+        cache.write_text(json.dumps(data))
+        self.append_bug_hunt(
+            "phantommed,GPT-9 Phantom,live,GPT-9 Phantom,OpenAI,Codex CLI,medium,2026-11-23,41,11,30,0,0,1,18.0,1.40,list,70,30,40,gpt-9-new,x,"
+        )
+        result, _ = self.main_script()
+        pending = [line for line in (self.state / "eval-pending.txt").read_text().splitlines()
+                   if line.startswith("new_model\t")]
+        self.assertEqual(len(pending), 1, pending)
+        self.assertTrue(pending[0].startswith("new_model\tgpt-9-new\t"), pending[0])
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("no material model change", result.stdout)
 

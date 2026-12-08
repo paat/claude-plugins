@@ -3,13 +3,12 @@
 # Fetch into scratch space; publish a full initial TSV only after every feed validates,
 # or carry forward failed feeds' last good rows on incremental runs.
 # refresh_feeds's optional 3rd arg is the previous catalog (default: the current one).
-# Each fetched feed is parsed against the current catalog and against that feed's base ids:
-# the previous catalog, the pool ids, and non-empty model ids stored in old evals.tsv rows whose
-# source column equals that feed. An id stored for another feed is not included, so it cannot mask
-# a lookup change here. Stored ids were valid when that feed's rows were written, so a feed that
-# failed on the retirement run and kept its id is not a feed change when it next succeeds against
-# a catalog that no longer lists it.
-# A failed feed's carried rows are copied as its base rows and are not re-resolved.
+# Each fetched feed is parsed against the current catalog and against base ids built once:
+# previous catalog + pool ids (prev-ids), plus every non-empty model id stored in old evals.tsv.
+# A base id is catalog-caused only when it is in prev-ids or is the model stored for that same key,
+# so an id stored on another row cannot mask a new model. The same key's stored id still covers a
+# feed that failed on retirement and kept that id. A failed feed's carried rows are copied as its
+# base rows and are not re-resolved.
 eval_get() { curl --fail --silent --show-error --location --max-time 45 "$@"; }
 
 eval_arena() {
@@ -85,6 +84,18 @@ refresh_feeds() {
     rm -rf "$scratch"
     return 1
   }
+  { cat "$base_catalog" && awk -F '\t' '!/^#/ && NF >= 3 {print $3}' "$pool"; } >"$scratch/prev-ids" || {
+    stale_feeds_all
+    rm -rf "$scratch"
+    return 1
+  }
+  { cat "$scratch/prev-ids" &&
+    if [[ -f $old ]]; then awk -F '\t' 'NR > 1 && $1 != "" {print $1}' "$old"; fi
+  } >"$scratch/base-ids" || {
+    stale_feeds_all
+    rm -rf "$scratch"
+    return 1
+  }
   printf '%s\n' $'model\tname\tvendor\tmetric\tvalue\tci_low\tci_high\trank\teffort\tharness\tpreliminary\tcanonical_slug\tsource\tas_of\ttokens\tcost_usd' >"$scratch/evals.tsv" || {
     stale_feeds_all
     rm -rf "$scratch"
@@ -116,15 +127,7 @@ refresh_feeds() {
         return 1
       }
       log "FAIL: eval feed $feed fetch/schema; keeping last good $feed rows"
-    elif ! {
-        # This feed's stored ids only. Another feed's id must not resolve a name here.
-        cat "$base_catalog" &&
-          awk -F '\t' '!/^#/ && NF >= 3 {print $3}' "$pool" &&
-          if [[ -f $old ]]; then
-            awk -F '\t' -v f="$feed" 'NR > 1 && $13 == f && $1 != "" {print $1}' "$old"
-          fi
-      } >"$scratch/base-ids" ||
-      ! eval_parse "$feed" "$scratch" "$scratch/base-ids" "$scratch/$feed.base.tsv" "$as_of"; then
+    elif ! eval_parse "$feed" "$scratch" "$scratch/base-ids" "$scratch/$feed.base.tsv" "$as_of"; then
       stale_feeds_all
       log 'FAIL: eval comparison; keeping last good evals.tsv'
       rm -rf "$scratch"
@@ -164,7 +167,8 @@ refresh_feeds() {
   # base.tsv is line-aligned with evals.tsv. A mismatch means the two parses diverged.
   if [[ $(wc -l <"$scratch/evals.tsv") != "$(wc -l <"$scratch/base.tsv")" ]] || ! jq -nr \
     --rawfile old "$old" --rawfile new "$scratch/evals.tsv" --rawfile base "$scratch/base.tsv" \
-    --rawfile pool "$pool" -f "$REPO/scripts/model-eval-changes.jq" >"$scratch/changes"; then
+    --rawfile pool "$pool" --rawfile prev "$scratch/prev-ids" \
+    -f "$REPO/scripts/model-eval-changes.jq" >"$scratch/changes"; then
     stale_feeds_all
     log 'FAIL: eval comparison; keeping last good evals.tsv'
     rm -rf "$scratch"
