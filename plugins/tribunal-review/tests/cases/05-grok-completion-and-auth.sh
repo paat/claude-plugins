@@ -417,6 +417,129 @@ EOF
     echo "    out: $(cat "$work/out-i.json" 2>/dev/null || true)" >&2
   fi
 
+  # Scenario I2 (issue #765): foreign ambient roots, including a manifest whose
+  # description mentions tribunal-review, are not this plugin. Fall back to
+  # SCRIPT_DIR/.. so the real install's schema still loads.
+  local foreign="$work/foreign-plugin" named_root="$work/named-no-schema" schema_only="$work/schema-only"
+  mkdir -p "$foreign/.claude-plugin" "$named_root/.claude-plugin" "$schema_only/schemas"
+  cat > "$foreign/.claude-plugin/plugin.json" <<'EOF'
+{
+  "name": "multi-model-orchestrator",
+  "description": "Workers that mention tribunal-review in passing are still a different plugin",
+  "version": "0.0.0"
+}
+EOF
+  cat > "$named_root/.claude-plugin/plugin.json" <<'EOF'
+{
+  "name": "tribunal-review",
+  "version": "0.0.0"
+}
+EOF
+  cp "$PLUGIN_ROOT/schemas/review-output.json" "$schema_only/schemas/review-output.json"
+  cat > "$fake/grok" <<'EOF'
+#!/usr/bin/env bash
+cat <<'JSON'
+{"structuredOutput":{"provider":"grok","model":"fixture","files_examined":["file.txt"],"findings":[],"summary":{"total_findings":0,"critical":0,"high":0,"medium":0,"low":0,"quality_score":8,"verdict":"APPROVE"}},"sessionId":"99999999-9999-9999-9999-999999999999","modelUsage":{"grok-fixture-model":{}}}
+JSON
+exit 0
+EOF
+  chmod +x "$fake/grok"
+
+  if (
+    set -e
+    cd "$work"
+    PATH="$fake:$PATH" GROK_HOME="$host_grok" env -u XAI_API_KEY -u TRIBUNAL_PLUGIN_ROOT \
+      CLAUDE_PLUGIN_ROOT="$foreign" \
+      CODEX_PLUGIN_ROOT="$foreign" \
+      PLUGIN_ROOT="$foreign" \
+      GROK_PLUGIN_ROOT="$foreign" \
+      MUSE_PLUGIN_ROOT="$foreign" \
+      TRIBUNAL_GROK=on TRIBUNAL_BASE_REF=HEAD~1 \
+      bash "$PLUGIN_ROOT/scripts/run-grok-review.sh" > "$work/out-i2.json"
+  ) && jq -e '.provider=="grok" and .summary.verdict=="APPROVE" and (has("error")|not)' \
+      "$work/out-i2.json" >/dev/null; then
+    echo -e "  ${GREEN}PASS${NC} grok ignores foreign ambient plugin roots"; PASS=$((PASS+1))
+  else
+    echo -e "  ${RED}FAIL${NC} grok ignores foreign ambient plugin roots"; FAIL=$((FAIL+1))
+    FAILURES+=("grok ignores foreign ambient plugin roots")
+    echo "    out: $(cat "$work/out-i2.json" 2>/dev/null || true)" >&2
+  fi
+
+  # Foreign first ambient var is skipped; the next verified root is used.
+  # The orphan copy has no sibling schema, so success requires CODEX_PLUGIN_ROOT.
+  if (
+    set -e
+    cd "$work"
+    PATH="$fake:$PATH" GROK_HOME="$host_grok" env -u XAI_API_KEY -u TRIBUNAL_PLUGIN_ROOT \
+      -u PLUGIN_ROOT -u GROK_PLUGIN_ROOT -u MUSE_PLUGIN_ROOT \
+      CLAUDE_PLUGIN_ROOT="$foreign" \
+      CODEX_PLUGIN_ROOT="$PLUGIN_ROOT" \
+      TRIBUNAL_GROK=on TRIBUNAL_BASE_REF=HEAD~1 \
+      bash "$orphan/run-grok-review.sh" > "$work/out-i3.json"
+  ) && jq -e '.provider=="grok" and .summary.verdict=="APPROVE" and (has("error")|not)' \
+      "$work/out-i3.json" >/dev/null; then
+    echo -e "  ${GREEN}PASS${NC} grok skips a foreign ambient root for the next verified root"; PASS=$((PASS+1))
+  else
+    echo -e "  ${RED}FAIL${NC} grok skips a foreign ambient root for the next verified root"; FAIL=$((FAIL+1))
+    FAILURES+=("grok skips a foreign ambient root for the next verified root")
+    echo "    out: $(cat "$work/out-i3.json" 2>/dev/null || true)" >&2
+  fi
+
+  # A manifest named tribunal-review is accepted even without the schema file,
+  # so the runner fails loud instead of falling back to SCRIPT_DIR/..
+  cat > "$fake/grok" <<'EOF'
+#!/usr/bin/env bash
+: > "${GROK_RAN:?}"
+exit 99
+EOF
+  chmod +x "$fake/grok"
+
+  if (
+    set -e
+    cd "$work"
+    PATH="$fake:$PATH" GROK_HOME="$host_grok" GROK_RAN="$work/provider-ran-i4" env -u XAI_API_KEY \
+      -u TRIBUNAL_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT -u PLUGIN_ROOT -u GROK_PLUGIN_ROOT -u MUSE_PLUGIN_ROOT \
+      CLAUDE_PLUGIN_ROOT="$named_root" \
+      TRIBUNAL_GROK=on TRIBUNAL_BASE_REF=HEAD~1 \
+      bash "$PLUGIN_ROOT/scripts/run-grok-review.sh" > "$work/out-i4.json"
+  ) && jq -e --arg root "$named_root" \
+      '.provider=="grok" and (.error|test("schema missing|cannot load review schema")) and (.error|contains($root))' \
+      "$work/out-i4.json" >/dev/null \
+    && [ ! -e "$work/provider-ran-i4" ]; then
+    echo -e "  ${GREEN}PASS${NC} grok named tribunal-review root without schema fails loud"; PASS=$((PASS+1))
+  else
+    echo -e "  ${RED}FAIL${NC} grok named tribunal-review root without schema fails loud"; FAIL=$((FAIL+1))
+    FAILURES+=("grok named tribunal-review root without schema fails loud")
+    echo "    out: $(cat "$work/out-i4.json" 2>/dev/null || true)" >&2
+  fi
+
+  # Schema file alone (no harness manifest) is enough to accept an ambient root.
+  cat > "$fake/grok" <<'EOF'
+#!/usr/bin/env bash
+cat <<'JSON'
+{"structuredOutput":{"provider":"grok","model":"fixture","files_examined":["file.txt"],"findings":[],"summary":{"total_findings":0,"critical":0,"high":0,"medium":0,"low":0,"quality_score":8,"verdict":"APPROVE"}},"sessionId":"99999999-9999-9999-9999-999999999999","modelUsage":{"grok-fixture-model":{}}}
+JSON
+exit 0
+EOF
+  chmod +x "$fake/grok"
+
+  if (
+    set -e
+    cd "$work"
+    PATH="$fake:$PATH" GROK_HOME="$host_grok" env -u XAI_API_KEY -u TRIBUNAL_PLUGIN_ROOT \
+      -u CODEX_PLUGIN_ROOT -u PLUGIN_ROOT -u GROK_PLUGIN_ROOT -u MUSE_PLUGIN_ROOT \
+      CLAUDE_PLUGIN_ROOT="$schema_only" \
+      TRIBUNAL_GROK=on TRIBUNAL_BASE_REF=HEAD~1 \
+      bash "$orphan/run-grok-review.sh" > "$work/out-i5.json"
+  ) && jq -e '.provider=="grok" and .summary.verdict=="APPROVE" and (has("error")|not)' \
+      "$work/out-i5.json" >/dev/null; then
+    echo -e "  ${GREEN}PASS${NC} grok accepts an ambient root that only has the review schema"; PASS=$((PASS+1))
+  else
+    echo -e "  ${RED}FAIL${NC} grok accepts an ambient root that only has the review schema"; FAIL=$((FAIL+1))
+    FAILURES+=("grok accepts an ambient root that only has the review schema")
+    echo "    out: $(cat "$work/out-i5.json" 2>/dev/null || true)" >&2
+  fi
+
   # Scenario J: invalid sandbox / permission overrides fail loud (no silent remap).
   cat > "$fake/grok" <<'EOF'
 #!/usr/bin/env bash
