@@ -636,9 +636,31 @@ jq -n --arg o "${STUB_VIBE_OUTCOME:-finished}" --arg e "${STUB_VIBE_ERROR:-}" --
 exit "${STUB_VIBE_EXIT:-0}"
 STUB
 chmod +x "$VB/bin/vibe"
+mkdir -p "$VB/home"
+cat > "$VB/home/config.toml" <<'EOF'
+active_model = "mistral-large-4-0"
+
+[[models]]
+name = "mistral-large-4-0"
+alias = "mistral-large-4"
+input_price = 0
+output_price = 0
+
+[[models]]
+name = "mistral-medium-3.5"
+alias = "mistral-medium-3.5"
+input_price = 0
+output_price = 0
+
+[[models]]
+name = "nope"
+alias = "nope"
+input_price = 0
+output_price = 0
+EOF
 VR="$VB/repo"; mkdir -p "$VR"; git -C "$VR" init -q
 printf 'one\n' > "$VR/f.txt"; git -C "$VR" add f.txt; git -C "$VR" -c user.email=t@t -c user.name=t commit -qm base
-vibe_env=(env -u MMO_VIBE_MODEL -u MMO_VIBE_EFFORT -u MMO_VIBE_MAX_TURNS PATH="$VB/bin:$PATH" STUB_VIBE_CALLS="$VB/calls")
+vibe_env=(env -u MMO_VIBE_MODEL -u MMO_VIBE_EFFORT -u MMO_VIBE_MAX_TURNS PATH="$VB/bin:$PATH" VIBE_HOME="$VB/home" STUB_VIBE_CALLS="$VB/calls")
 }
 
 mmo_ensure_outcome_repo() {

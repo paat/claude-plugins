@@ -11,7 +11,7 @@ printf '.env*\n' > "$SE/.gitignore"; printf 'x\n' > "$SE/f.txt"
 git -C "$SE" add .gitignore f.txt; git -C "$SE" -c user.email=t@t -c user.name=t commit -qm base
 printf 'TOKEN=1\n' > "$SE/.env.local"
 seen="$WORK/secret-seen"; : > "$seen"
-se_env=(env PATH="$WORK/bin:$AG/bin:$MU/bin:$VB/bin:$PATH" STUB_AGY_CALLS="$AG/calls" STUB_MUSE_CALLS="$MU/calls" STUB_VIBE_CALLS="$VB/calls" STUB_SECRET_SEEN="$seen" LEG_SECRET=leak)
+se_env=(env PATH="$WORK/bin:$AG/bin:$MU/bin:$VB/bin:$PATH" VIBE_HOME="$VB/home" STUB_AGY_CALLS="$AG/calls" STUB_MUSE_CALLS="$MU/calls" STUB_VIBE_CALLS="$VB/calls" STUB_SECRET_SEEN="$seen" LEG_SECRET=leak)
 for runner in claude codex grok agy muse vibe; do
   rc=0; printf 'x\n' | "${se_env[@]}" bash "$PLUGIN_ROOT/scripts/run-$runner.sh" --mode implement --repo "$SE" --timeout 30 >/dev/null 2>"$WORK/secret.err" || rc=$?
   [ "$rc" -eq 2 ] || fail "run-$runner refuses a repo holding an untracked .env file (got $rc)"
@@ -358,7 +358,7 @@ case "$out" in *vibe*) fail "pick skips vibe when the CLI is missing: $out" ;; e
 contains "$PL/err" 'CLI not installed' 'pick names a missing vibe CLI'
 mkdir -p "$PL/vibe-calls"
 printf 'task\n' | env -u MMO_VIBE_MODEL -u MMO_VIBE_EFFORT -u MMO_VIBE_MAX_TURNS \
-  HOME="$PL/home" PATH="$VB/bin:/usr/bin:/bin" \
+  HOME="$PL/home" VIBE_HOME="$VB/home" PATH="$VB/bin:/usr/bin:/bin" \
   MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" STUB_VIBE_CALLS="$PL/vibe-calls" \
   bash "$POOL" run --tier T2 --allow vibe --usage /dev/null --repo "$AR" --timeout 30 >/dev/null 2>"$PL/err" \
   || fail "pool run dispatches vibe: $(cat "$PL/err")"
@@ -372,7 +372,7 @@ exact_line "$PL/vibe-calls/call.0.args" '0' 'pool run caps price at 0'
 rm -rf "$PL/vibe75-calls"; mkdir -p "$PL/vibe75-calls"
 printf 'T2\tvibe\tmistral-large-4\tmedium\nT3\tvibe\tmistral-large-4\thigh\n' > "$PL/vibe75-tiers.tsv"
 rc=0; printf 'task\n' | env -u MMO_VIBE_MODEL -u MMO_VIBE_EFFORT -u MMO_VIBE_MAX_TURNS \
-  HOME="$PL/home" PATH="$VB/bin:/usr/bin:/bin" \
+  HOME="$PL/home" VIBE_HOME="$VB/home" PATH="$VB/bin:/usr/bin:/bin" \
   MMO_POOL_TIERS="$PL/vibe75-tiers.tsv" STUB_VIBE_CALLS="$PL/vibe75-calls" \
   STUB_VIBE_EXIT=3 STUB_VIBE_OUTCOME=price_limit \
   bash "$POOL" run --tier T2 --allow vibe --usage /dev/null --repo "$AR" --timeout 30 >/dev/null 2>"$PL/err" || rc=$?

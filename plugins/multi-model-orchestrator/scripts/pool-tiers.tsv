@@ -2,6 +2,7 @@
 # route-model-task chooses the tier; pool.sh drops workers that cannot take the task now.
 # Override the whole table with MMO_POOL_TIERS=<file> in the same format.
 # Mistral Large 4 is worker-only and last in its tier. Review skips vibe.
+# Vibe rows run only with a zero-priced model in ~/.vibe/config.toml; run-vibe.sh exits 77 otherwise. --max-price 0 is a backstop (vibe 3.1.4 admits the first priced call).
 # Older-generation rows stay behind the current ones as fallbacks; public evidence, overridden by contradicting local records, sets the order.
 # tier	provider	model	effort
 T1	qwen	default	n/a
