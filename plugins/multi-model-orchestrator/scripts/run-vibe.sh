@@ -14,12 +14,16 @@
 # --model, so the configured model decides) and other aliases pass any level through.
 # Every mode passes --max-price 0 as a backstop only. On vibe 3.1.4 that cap admits
 # the first priced call on a fresh budget and stops the next one. Prices may be set
-# to 0 only when the account behind the key is plan-funded or free, never for a
-# pay-as-you-go key. Before launch, the effective model — the --model alias, or for
-# default the top-level active_model in ${VIBE_HOME:-$HOME/.vibe}/config.toml — is the
-# last [[models]] row keyed by alias, or by name when alias is absent (a [models.X]
-# table is unverified; that row needs a string provider and zero input, output, and
-# cached prices). A config that sets allowed_models is unverified. A set
+# to 0 only when the account behind the key cannot be billed at all (free, or a plan
+# with pay-as-you-go overage turned off), never for a pay-as-you-go key or a plan
+# with pay-as-you-go overage enabled (because vibe meters spend from local prices,
+# zeroing them prevents --max-price 0 from stopping overage). Before launch, the
+# effective model — the --model alias, or for default the top-level active_model in
+# ${VIBE_HOME:-$HOME/.vibe}/config.toml — is the last [[models]] row keyed by alias,
+# or by name when alias is absent (a [models.X] table is unverified; that row needs
+# a string provider and zero input, output, and cached prices). The model's provider
+# must be a built-in provider (mistral, llamacpp) or declared in [[providers]]. A config
+# that sets allowed_models is unverified. A set
 # compaction_model is unverified: vibe 3.2.1 uses it for compaction calls and
 # the gate does not price-check it; unset uses the active model. No
 # active_model means the built-in mistral-large-4-0 (input 0.7 / output 2.1) and is
@@ -58,8 +62,9 @@ mmo_vibe_scrub_own_env() {
   local -a drop=()
   while IFS= read -r name; do
     [ "$name" = VIBE_HOME ] && continue
-    case "${name^^}" in
-      VIBE_*) drop+=("$name") ;;
+    # ${name^^} follows the locale (tr_TR maps i to İ), so match the ASCII spelling.
+    case "$name" in
+      [Vv][Ii][Bb][Ee]_*) drop+=("$name") ;;
     esac
   done < <(compgen -v)
   [ "${#drop[@]}" -eq 0 ] || unset "${drop[@]}"

@@ -150,8 +150,10 @@ else:
         die_unverified(want, config)
 if not trusted(catalog, True):
     die_unverified(want, config)
-# Missing catalog is fine. A regular readable file that is not a JSON list is unverified.
-# The catalog supplies an id only when no [[models]] row is already keyed by want.
+# Missing catalog is fine. A readable file must be a JSON list (legacy fixtures) or an
+# account-keyed object (vibe 3.2.1: {"<account>": {"payload": {"models": [...]}}}).
+# Any other JSON root is unverified. Every match is collected; two ids for one alias
+# fail closed. The catalog supplies an id only when no [[models]] row is keyed by want.
 catalog_id = None
 if os.path.isfile(catalog) and not os.path.islink(catalog):
     try:
@@ -159,11 +161,14 @@ if os.path.isfile(catalog) and not os.path.islink(catalog):
             data = json.load(fh)
     except Exception:
         die_unverified(want, config)
-    if not isinstance(data, list):
+    if isinstance(data, list):
+        entries = data
+    elif isinstance(data, dict):
+        entries = data.values()
+    else:
         die_unverified(want, config)
-    for item in data:
-        if catalog_id is not None:
-            break
+    matched_ids = set()
+    for item in entries:
         payload = item.get("payload") if isinstance(item, dict) else None
         listed = payload.get("models") if isinstance(payload, dict) else None
         if not isinstance(listed, list):
@@ -173,9 +178,11 @@ if os.path.isfile(catalog) and not os.path.islink(catalog):
                 continue
             mid = model.get("id")
             aliases = model.get("aliases") if isinstance(model.get("aliases"), list) else []
-            if mid == want or want in aliases:
-                catalog_id = mid
-                break
+            if isinstance(mid, str) and (mid == want or want in aliases):
+                matched_ids.add(mid)
+    if len(matched_ids) > 1:
+        die_unverified(want, config)
+    catalog_id = next(iter(matched_ids), None)
 
 # vibe keeps [[models]] rows in one map: alias, or name when alias is absent.
 # The last row for a key wins. A [models.X] table is discarded, so it is unverified.
@@ -202,7 +209,28 @@ chosen = None
 for key, row in zip(keys, rows):
     if key == target:
         chosen = row
-if not isinstance(chosen.get("name"), str) or not isinstance(chosen.get("provider"), str):
+# vibe 3.2.1 DEFAULT_PROVIDERS are mistral and llamacpp. A [[providers]] entry counts
+# only with a non-empty string name and api_base. Anything else is dropped by vibe
+# and falls back to the priced built-in, so it is unverified.
+configured_providers = {"mistral", "llamacpp"}
+raw_providers = doc.get("providers")
+if raw_providers is not None:
+    if not isinstance(raw_providers, list):
+        die_unverified(want, config)
+    for p in raw_providers:
+        if (
+            isinstance(p, dict)
+            and isinstance(p.get("name"), str)
+            and p["name"]
+            and isinstance(p.get("api_base"), str)
+            and p["api_base"]
+        ):
+            configured_providers.add(p["name"])
+if (
+    not isinstance(chosen.get("name"), str)
+    or not isinstance(chosen.get("provider"), str)
+    or chosen["provider"] not in configured_providers
+):
     die_unverified(want, config)
 prices = []
 for field in ("input_price", "output_price", "cached_input_price"):
