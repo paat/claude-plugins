@@ -75,6 +75,10 @@ assert_codex_reset() {
 assert_provider_failure_class codex STUB_CODEX_RESULT limit_trailer 75 limit \
   'Codex usage-limit ERROR then tokens-used trailer → 75'
 assert_codex_reset "$WORK/520-codex-limit_trailer.err" 'limit trailer'
+assert_provider_failure_class codex STUB_CODEX_RESULT limit_trailer_hook 75 limit \
+  'Codex usage-limit ERROR, token trailer, then trailing hook line → 75'
+assert_codex_reset "$WORK/520-codex-limit_trailer_hook.err" 'limit trailer with trailing hook'
+[ "$(tail -n 1 "$MMO_OUTCOMES_FILE" | cut -f11)" = 94032 ] || fail 'limit trailer with trailing hook preserves token count in outcomes.tsv'
 assert_provider_failure_class codex STUB_CODEX_RESULT limit_last 75 limit \
   'Codex last-line usage limit without reset text stays 75'
 absent "$WORK/520-codex-limit_last.err" 'resets=' \

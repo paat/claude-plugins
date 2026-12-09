@@ -152,7 +152,7 @@ muse_args+=(--workspace "$work_dir")
 
 run_cli() {
   cd "$work_dir" || return
-  mmo_leg_env 'MUSE_*' META_API_KEY 'XDG_*' -- timeout -k 10 "$run_timeout" muse "${muse_args[@]}" \
+  mmo_runner_leg_env 'MUSE_*' META_API_KEY 'XDG_*' -- timeout -k 10 "$run_timeout" muse "${muse_args[@]}" \
   < /dev/null > "$stream_file" 2> "$runtime_dir/stderr.txt"
 }
 set +e

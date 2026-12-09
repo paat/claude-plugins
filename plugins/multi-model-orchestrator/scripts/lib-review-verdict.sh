@@ -313,3 +313,7 @@ mmo_guard_env_files() {  # mmo_guard_env_files RUNNER REPO
 mmo_leg_env() {  # mmo_leg_env [NAME|PREFIX*]... -- COMMAND [ARG]...
   provider_leg_env_run exec MMO_LEG_ENV fail "$@"
 }
+
+mmo_runner_leg_env() {  # mmo_runner_leg_env [NAME|PREFIX*]... -- COMMAND [ARG]...
+  MMO_RUNNER_LEG=1 mmo_leg_env MMO_RUNNER_LEG "$@"
+}

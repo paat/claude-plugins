@@ -203,7 +203,7 @@ fi
 
 run_cli() {
   cd "$repo_dir" || return
-  mmo_leg_env VIBE_HOME MISTRAL_API_KEY -- timeout -k 10 "$run_timeout" vibe "${vibe_args[@]}" \
+  mmo_runner_leg_env VIBE_HOME MISTRAL_API_KEY -- timeout -k 10 "$run_timeout" vibe "${vibe_args[@]}" \
   < /dev/null > "$stream_file" 2> "$runtime_dir/stderr.txt"
 }
 set +e

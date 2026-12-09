@@ -27,6 +27,14 @@ grep -q '"timeout": 300' "$PLUGIN_ROOT/hooks/hooks.json" || fail 'ship-gates tim
 grep -q 'CODEX_PLUGIN_ROOT' "$PLUGIN_ROOT/hooks/hooks.json" || fail 'hooks.json omits the Codex plugin root'
 grep -q 'CLAUDE_PLUGIN_ROOT:-' "$PLUGIN_ROOT/hooks/hooks.json" || fail 'hooks.json root fallback is not ${VAR:-}'
 grep -q 'push_check' "$PLUGIN_ROOT/README.md" || fail 'README omits push_check'
+awk '
+  BEGIN { section = 0; saw_push = 0; saw_env = 0 }
+  /^## Worker preflight and ship gates/ { section = 1; next }
+  /^## / { if (section) exit (saw_push && saw_env) ? 0 : 1 }
+  section && /push_check/ { saw_push = 1 }
+  section && /MMO_LEG_ENV/ { saw_env = 1 }
+  END { exit (saw_push && saw_env) ? 0 : 1 }
+' "$PLUGIN_ROOT/README.md" || fail 'ship-gates section does not document MMO_LEG_ENV for push_check'
 grep -q 'base_branch' "$PLUGIN_ROOT/README.md" || fail 'README omits base_branch'
 grep -q 'test_path_regex' "$PLUGIN_ROOT/README.md" || fail 'README omits test_path_regex'
 grep -q 'live_recheck' "$PLUGIN_ROOT/README.md" || fail 'README omits live_recheck'

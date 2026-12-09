@@ -168,7 +168,7 @@ codex_args+=(-o "$final_file" -)
 # The Codex CLI has no read-only mode to enforce, so detect a write instead.
 [ "$mode" = implement ] || tree_before="$(mmo_tree_state "$repo_dir" "${leg_paths[@]}")"
 set +e
-mmo_run direct "" "" mmo_leg_env CODEX_HOME CODEX_API_KEY OPENAI_API_KEY -- timeout -k 10 "$run_timeout" codex "${codex_args[@]}" \
+mmo_run direct "" "" mmo_runner_leg_env CODEX_HOME CODEX_API_KEY OPENAI_API_KEY -- timeout -k 10 "$run_timeout" codex "${codex_args[@]}" \
   < "$prompt_file" > "$stream_file" 2> "${stream_file}.stderr"
 rc=$?
 set -e
@@ -177,7 +177,7 @@ rc=$(mmo_provider_rc "$rc")
 
 # The text-mode CLI reports its token total on the line after this footer.
 mmo_outcome_tokens="$(awk '
-  /^[[:space:]]*$/ { next }
+  /^[[:space:]]*$/ || /^hook: [A-Za-z][A-Za-z0-9_-]* (Completed|Failed)$/ { next }
   {
     tokens=""
     if (previous == "tokens used" && /^[0-9][0-9,]*$/) { gsub(/,/, ""); tokens=$0 }
@@ -208,19 +208,20 @@ fi
 : > "$classify_file"
 if [ -s "${stream_file}.stderr" ]; then
   # Classify only Codex's own final ERROR: line (never Reconnecting). Blank
-  # lines and the CLI token-summary trailer (`tokens used` then a number) may
-  # follow it. Anything else means that ERROR was not the CLI's final word.
+  # lines, optional trailing `hook: Name Completed|Failed` summaries, and the
+  # CLI token-summary trailer (`tokens used` then a number) may follow it.
+  # Anything else means that ERROR was not the CLI's final word.
   classify_line="$(awk '
     { lines[++n] = $0 }
     END {
       i = n
-      while (i >= 1 && lines[i] ~ /^[[:space:]]*$/) i--
+      while (i >= 1 && (lines[i] ~ /^[[:space:]]*$/ || lines[i] ~ /^hook: [A-Za-z][A-Za-z0-9_-]* (Completed|Failed)$/)) i--
       if (i >= 1 && lines[i] ~ /^[0-9][0-9,]*$/) {
         j = i - 1
-        while (j >= 1 && lines[j] ~ /^[[:space:]]*$/) j--
+        while (j >= 1 && (lines[j] ~ /^[[:space:]]*$/ || lines[j] ~ /^hook: [A-Za-z][A-Za-z0-9_-]* (Completed|Failed)$/)) j--
         if (j >= 1 && lines[j] == "tokens used") {
           i = j - 1
-          while (i >= 1 && lines[i] ~ /^[[:space:]]*$/) i--
+          while (i >= 1 && (lines[i] ~ /^[[:space:]]*$/ || lines[i] ~ /^hook: [A-Za-z][A-Za-z0-9_-]* (Completed|Failed)$/)) i--
         }
       }
       if (i >= 1 && lines[i] ~ /^ERROR: / && lines[i] !~ /Reconnecting/)

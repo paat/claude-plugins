@@ -253,7 +253,7 @@ runs on Codex, which also re-runs `SessionStart` hooks after compaction.
 
 A `PostToolUse` hook (`hooks/context-watch.sh`, needs `jq`) reads the last usage record from the
 session transcript and, once context crosses `MMO_CONTEXT_WARN_TOKENS` (default 400000), tells a
-meta-orchestrator to bring its handoff current and keep the item lean before compaction. It speaks
+meta-orchestrator to bring its handoff current and keep the item lean before compaction. It stays silent inside runner legs (`MMO_RUNNER_LEG=1`). It speaks
 only in a session that invoked the workflow (slash command, Skill tool, or the Codex workflow skill).
 It warns once per crossing and re-arms after compaction. With the recommended 500k Claude window it
 fires ~65k tokens before compaction (~467k); below a ~435k window it never fires.
@@ -467,7 +467,7 @@ live_recheck: true
 ---
 ```
 
-On `git push` and `git -C <dir> push` (not a delete-ref push), `push_check` runs in the repo. For a new remote branch, the push range starts at the closest merge-base among trusted integration refs on the target remote (`base_branch`, `<remote>/staging`, and `<remote>/<default>`), and waiver trailers only match commits unreachable from those bases. A deleted test path blocks; a rename (`-M`) does not. Net removal of `def test_`, `func Test`, `it(`, or `test(` on test paths blocks. A commit in the push range may carry `Push-Gate: skip — <reason>` or `Test-Deletion: justified — <reason>`. `live_recheck: true` blocks `gh issue close` unless the close comment (`-c`/`--comment`) or an existing comment contains `VERIFIED LIVE:` plus a hex SHA, or `Live-Recheck: no-live-surface — <reason>`. Without that key, close is not checked. A `gh` read failure warns and allows. `gh pr merge` is not this hook.
+On `git push` and `git -C <dir> push` (not a delete-ref push), `push_check` runs in the repo. `hooks/ship-gates.sh` inherits the caller/leg environment, and for runners that scrub via `mmo_leg_env` (all MMO runners except `run-qwen-local.sh`), `push_check` runs in that scrubbed environment (`PATH`, `HOME`, provider variables, and names in `MMO_LEG_ENV`), so tokens like `GH_TOKEN`, `SSH_AUTH_SOCK`, or CI tokens must be forwarded via `MMO_LEG_ENV`. For a new remote branch, the push range starts at the closest merge-base among trusted integration refs on the target remote (`base_branch`, `<remote>/staging`, and `<remote>/<default>`), and waiver trailers only match commits unreachable from those bases. A deleted test path blocks; a rename (`-M`) does not. Net removal of `def test_`, `func Test`, `it(`, or `test(` on test paths blocks. A commit in the push range may carry `Push-Gate: skip — <reason>` or `Test-Deletion: justified — <reason>`. `live_recheck: true` blocks `gh issue close` unless the close comment (`-c`/`--comment`) or an existing comment contains `VERIFIED LIVE:` plus a hex SHA, or `Live-Recheck: no-live-surface — <reason>`. Without that key, close is not checked. A `gh` read failure warns and allows. `gh pr merge` is not this hook.
 
 ## Installation
 

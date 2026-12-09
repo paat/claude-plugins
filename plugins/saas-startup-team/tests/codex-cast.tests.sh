@@ -59,7 +59,16 @@ while [ $# -gt 0 ]; do
     -C|--cd) CD=$2; shift 2 ;;
     -m|--model) MODEL=$2; shift 2 ;;
     -s|--sandbox) SANDBOX=$2; shift 2 ;;
-    --dangerously-bypass-approvals-and-sandbox) BYPASS=1; shift ;;
+    --dangerously-bypass-approvals-and-sandbox)
+      BYPASS=1
+      [ -n "${FAKE_CODEX_FLAGS_OUT:-}" ] && printf '%s\n' "$1" >> "$FAKE_CODEX_FLAGS_OUT"
+      shift
+      ;;
+    --dangerously-bypass-hook-trust)
+      HOOK_TRUST=1
+      [ -n "${FAKE_CODEX_FLAGS_OUT:-}" ] && printf '%s\n' "$1" >> "$FAKE_CODEX_FLAGS_OUT"
+      shift
+      ;;
     --json|--ephemeral) shift ;;
     -c) CONFIG=$2; shift 2 ;;
     -) cat >/dev/null; shift ;;
@@ -230,6 +239,37 @@ SH
   assert_file_not_contains "CC7c: no default ignore-user-config" "$cast" '--ignore-user-config'
   assert_file_contains "CC7d: review uses read-only sandbox" "$cast" 'read-only'
   assert_file_contains "CC7e: implement uses workspace-write" "$cast" 'workspace-write'
+
+  # CC8: --unrestricted passes hook trust; default sandbox modes pass neither dangerously flag.
+  flags=$(mktemp)
+  json_out=$(mktemp)
+  ec=0
+  PATH="$bin:$PATH" FAKE_CODEX_MODE=valid FAKE_CODEX_FLAGS_OUT="$flags" bash "$cast" \
+    --worktree "$repo" --mode implement --provider openai \
+    --model gpt-6-astra --effort high --timeout 30s \
+    --prompt-file "$repo/prompt.md" --json-out "$json_out" \
+    --unrestricted \
+    --env FAKE_CODEX_MODE --env FAKE_CODEX_FLAGS_OUT >/dev/null 2>&1 || ec=$?
+  out=$(cat "$flags")
+  assert_exit_code "CC8a: unrestricted succeeds" "$ec" 0
+  assert_output_contains "CC8b: unrestricted bypasses approvals" "$out" \
+    "--dangerously-bypass-approvals-and-sandbox"
+  assert_output_contains "CC8c: unrestricted bypasses hook trust" "$out" \
+    "--dangerously-bypass-hook-trust"
+  : > "$flags"
+  ec=0
+  PATH="$bin:$PATH" FAKE_CODEX_MODE=valid FAKE_CODEX_FLAGS_OUT="$flags" bash "$cast" \
+    --worktree "$repo" --mode implement --provider openai \
+    --model gpt-6-astra --effort high --timeout 30s \
+    --prompt-file "$repo/prompt.md" --json-out "$json_out" \
+    --env FAKE_CODEX_MODE --env FAKE_CODEX_FLAGS_OUT >/dev/null 2>&1 || ec=$?
+  out=$(cat "$flags")
+  assert_exit_code "CC8d: default mode succeeds" "$ec" 0
+  assert_output_not_contains "CC8e: default mode skips approvals bypass" "$out" \
+    "--dangerously-bypass-approvals-and-sandbox"
+  assert_output_not_contains "CC8f: default mode skips hook-trust bypass" "$out" \
+    "--dangerously-bypass-hook-trust"
+  rm -f "$flags" "$json_out"
 
   rm -rf "$repo" "$bin"
 }

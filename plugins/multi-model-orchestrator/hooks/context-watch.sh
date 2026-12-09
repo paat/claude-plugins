@@ -13,6 +13,7 @@ input=$(cat)
 if [ "$is_agy" -eq 0 ] && printf '%s' "$input" | jq -e 'type == "object" and has("conversationId")' >/dev/null 2>&1; then
   is_agy=1
 fi
+[ "${MMO_RUNNER_LEG:-0}" != 1 ] || noop
 
 transcript=$(printf '%s' "$input" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)
 session=$(printf '%s' "$input" | jq -r '.session_id // .sessionId // .conversationId // empty' 2>/dev/null | tr -cd 'A-Za-z0-9_-')

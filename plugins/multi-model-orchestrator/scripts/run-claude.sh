@@ -236,10 +236,10 @@ run_cli() {
     # Even MMO_LEG_ENV must not copy inherited auth into env(1)'s argv.
     for name in ${!ANTHROPIC_@} ${!CLAUDE_@}; do unset "$name"; done
     # Isolate group stops until supervision forwards them; bound helper startup too.
-    mmo_leg_env -- setsid timeout -k 10 "$run_timeout" \
+    mmo_runner_leg_env -- setsid timeout -k 10 "$run_timeout" \
       bash "$SCRIPT_DIR/claude-api-exec.sh" "$api_key_file" "$api_config_dir" claude "${claude_args[@]}"
   else
-    mmo_leg_env "${leg_env[@]}" -- timeout -k 10 "$run_timeout" claude "${claude_args[@]}"
+    mmo_runner_leg_env "${leg_env[@]}" -- timeout -k 10 "$run_timeout" claude "${claude_args[@]}"
   fi
 }
 

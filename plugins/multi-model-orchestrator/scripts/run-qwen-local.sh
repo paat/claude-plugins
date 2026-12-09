@@ -260,7 +260,7 @@ fi
 rc=0
 # The wrapper owns a nested timeout; keep it outside the runner's signal group.
 # 9>&-: the slot lock stays with this runner; a process the worker leaves behind must not hold it.
-mmo_run direct "" "" setsid "$wrapper" "${wrapper_args[@]}" <<< "$prompt_text" > "$output_file" 2>"$runtime_dir/err.txt" 9>&- || rc=$?
+MMO_RUNNER_LEG=1 mmo_run direct "" "" setsid "$wrapper" "${wrapper_args[@]}" <<< "$prompt_text" > "$output_file" 2>"$runtime_dir/err.txt" 9>&- || rc=$?
 cat "$runtime_dir/err.txt" >&2
 
 # Preserve the wrapper's budget, timeout, and unavailable-engine contracts.
