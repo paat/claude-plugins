@@ -237,7 +237,7 @@ EOF
   chmod +x "$fake/"*
   select_panel() (
     local p upper
-    for p in codex claude grok muse deepseek gemini qwen; do
+    for p in codex claude grok muse deepseek gemini qwen vibe; do
       upper="${p^^}"
       unset "TRIBUNAL_$upper" "TRIBUNAL_${upper}_MODEL" "TRIBUNAL_${upper}_EFFORT"
     done
@@ -251,7 +251,7 @@ EOF
       {panel:$panel,backups:($backups|split("\n")|map(select(length>0))),
        toggles:{codex:env.TRIBUNAL_CODEX,claude:env.TRIBUNAL_CLAUDE,
          grok:env.TRIBUNAL_GROK,muse:env.TRIBUNAL_MUSE,deepseek:env.TRIBUNAL_DEEPSEEK,
-         gemini:env.TRIBUNAL_GEMINI,qwen:env.TRIBUNAL_QWEN}}'
+         gemini:env.TRIBUNAL_GEMINI,qwen:env.TRIBUNAL_QWEN,vibe:env.TRIBUNAL_VIBE}}'
   )
   printf 'token\n' > "$home/.gemini/antigravity-cli/antigravity-oauth-token"
   out="$(select_panel)"
@@ -259,7 +259,7 @@ EOF
     .panel == [{provider:"codex",model:"gpt-6.2-sol",effort:"medium"},
       {provider:"claude",model:"claude-sonnet-5-5",effort:"medium"},
       {provider:"gemini",model:"gemini-4-hydrogen-medium",effort:null}]
-    and .toggles == {codex:"on",claude:"on",gemini:"on",grok:"off",muse:"off",deepseek:"off",qwen:"off"}' <<< "$out"
+    and .toggles == {codex:"on",claude:"on",gemini:"on",grok:"off",muse:"off",deepseek:"off",qwen:"off",vibe:"off"}' <<< "$out"
   tr_check "default backup order uses the remaining available T2 rows" jqe \
     '.backups == ["grok","muse","deepseek","qwen"]' <<< "$out"
   out="$(select_panel TRIBUNAL_RISK=T3 TRIBUNAL_PANEL_SIZE=5)"
@@ -421,7 +421,7 @@ EOF
       set -e
       cd "$work"
       local p upper
-      for p in codex claude grok muse deepseek gemini qwen; do
+      for p in codex claude grok muse deepseek gemini qwen vibe; do
         upper="${p^^}"
         unset "TRIBUNAL_$upper" "TRIBUNAL_${upper}_MODEL" "TRIBUNAL_${upper}_EFFORT"
       done
@@ -459,17 +459,17 @@ EOF
   rm -rf "$work"
 }
 
-test_panel_contract_seven_legs() {
+test_panel_contract_eight_legs() {
   local tsv tier count first3 tier_providers gemini_models muse_models
   tsv="$PLUGIN_ROOT/scripts/review-panel.tsv"
-  tr_check "review schema provider enum is exactly the seven legs" jq -e \
-    '.properties.provider.enum == ["codex","gemini","deepseek","qwen","grok","muse","claude"]' \
+  tr_check "review schema provider enum is exactly the eight legs" jq -e \
+    '.properties.provider.enum == ["codex","gemini","deepseek","qwen","grok","muse","claude","vibe"]' \
     "$PLUGIN_ROOT/schemas/review-output.json"
   for tier in T1 T2 T3 T4; do
     count="$(awk -F$'\t' -v t="$tier" '$1==t {print $2}' "$tsv" | sort -u | wc -l | tr -d ' ')"
     first3="$(awk -F$'\t' -v t="$tier" '$1==t {print $2}' "$tsv" | head -3 | sort -u | wc -l | tr -d ' ')"
     tier_providers="$(awk -F$'\t' -v t="$tier" '$1==t {print $2}' "$tsv" | sort -u | tr '\n' ' ')"
-    tr_check "$tier fields exactly the seven legs and nothing retired" bash -c '[ "$1" = "claude codex deepseek gemini grok muse qwen " ]' _ "$tier_providers"
+    tr_check "$tier fields exactly the eight legs and nothing retired" bash -c '[ "$1" = "claude codex deepseek gemini grok muse qwen vibe " ]' _ "$tier_providers"
     tr_check "$tier leads with three distinct legs ahead of the fallbacks" bash -c '[ "$1" -eq 3 ]' _ "$first3"
   done
   gemini_models="$(awk -F$'\t' '$2=="gemini" {print $1 "=" $3}' "$tsv" | sort | tr '\n' ' ')"
@@ -642,5 +642,5 @@ test_gemini_tier_panel
 test_gemini_auto_runner
 test_gemini_agy_leg
 test_panel_selected_cli_argv
-test_panel_contract_seven_legs
+test_panel_contract_eight_legs
 test_executed_model_family_guard

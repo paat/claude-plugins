@@ -120,6 +120,8 @@ tribunal_review_schema() {
   printf '%s/../schemas/review-output.json\n' "${SCRIPT_DIR:-.}"
 }
 
+# shellcheck source=lib-vibe-price.sh
+. "$TRIBUNAL_LIB_DIR/lib-vibe-price.sh"
 # shellcheck source=lib-panel.sh
 . "$TRIBUNAL_LIB_DIR/lib-panel.sh"
 # shellcheck source=lib-policy-gates.sh

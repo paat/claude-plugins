@@ -1,0 +1,300 @@
+#!/usr/bin/env bash
+# Sourced by tests/run-tests.sh. Vibe leg, zero-spend gate, panel range, collector.
+
+free_vibe_config() {
+  cat > "$1" <<'EOF'
+[[models]]
+name = "mistral-large-4"
+alias = "mistral-large-4"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+}
+
+paid_vibe_config() {
+  cat > "$1" <<'EOF'
+[[models]]
+name = "mistral-large-4"
+alias = "mistral-large-4"
+provider = "mistral"
+input_price = 0.7
+output_price = 2.1
+cached_input_price = 0
+EOF
+}
+
+install_vibe_stub() {
+  local fake="$1"
+  mkdir -p "$fake"
+  cat > "$fake/vibe" <<'EOF'
+#!/usr/bin/env bash
+printf '1\n' >> "${FIXTURE_VIBE_CALLS:?}"
+printf '%s\n' "${VIBE_MODELS-unset}" > "${FIXTURE_VIBE_MODELS_SEEN:?}"
+printf '%s\n' "$@" > "${FIXTURE_VIBE_ARGS:?}"
+outdir=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = --output-dir ]; then outdir="$arg"; fi
+  prev="$arg"
+done
+mkdir -p "$outdir"
+if [ "${FIXTURE_VIBE_FAIL:-off}" != off ]; then
+  printf '%s\n' "${FIXTURE_VIBE_STDERR:-vibe fixture failure}" >&2
+  jq -nc --arg o "${FIXTURE_VIBE_OUTCOME:-error}" '{outcome:$o,config:{},usage:{}}' > "$outdir/export.json"
+  exit 1
+fi
+review='{"provider":"vibe","model":"placeholder","files_examined":["file.txt"],"findings":[],"summary":{"total_findings":0,"critical":0,"high":0,"medium":0,"low":0,"quality_score":10,"verdict":"APPROVE"}}'
+jq -cn --arg t "$review" '{type:"message",role:"assistant",outcome:{type:"committed"},content:[{type:"text",text:$t}]}'
+served="${FIXTURE_VIBE_SERVED:-mistral-large-4}"
+jq -nc --arg m "$served" --arg mn "${FIXTURE_VIBE_MODEL_NAME:-}" \
+  '{outcome:"finished",config:{active_model:$m,model_name:(if $mn == "" then null else $mn end)}}' > "$outdir/export.json"
+EOF
+  chmod +x "$fake/vibe"
+}
+
+init_review_repo() {
+  local repo="$1"
+  git -C "$repo" init -q
+  git -C "$repo" config user.email test@example.com
+  git -C "$repo" config user.name "Test User"
+  printf 'one\n' > "$repo/file.txt"
+  git -C "$repo" add file.txt
+  git -C "$repo" commit -q -m base
+  printf 'two\n' > "$repo/file.txt"
+  git -C "$repo" commit -q -am change
+}
+
+test_vibe_leg_and_zero_spend() {
+  local work fake repo calls before select_out plugin collection base head
+  work="$(mktemp -d)"; fake="$work/bin"; repo="$work/repo"; calls="$work/calls"
+  mkdir -p "$fake" "$repo" "$work/free/.vibe" "$work/emptyhome" "$work/nohome"
+  free_vibe_config "$work/free/.vibe/config.toml"
+  install_vibe_stub "$fake"
+  init_review_repo "$repo"
+  : > "$calls"
+
+  run_vibe() {
+    local -a env_args=() script_args=()
+    local arg
+    for arg in "$@"; do
+      case "$arg" in
+        *=*) env_args+=("$arg") ;;
+        *) script_args+=("$arg") ;;
+      esac
+    done
+    (
+      cd "$repo"
+      env -u VIBE_MODELS -u MISTRAL_API_KEY -u TRIBUNAL_VIBE_MODEL -u TRIBUNAL_VIBE_EFFORT -u TRIBUNAL_RISK -u TRIBUNAL_VIBE \
+        PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/free/.vibe" \
+        TRIBUNAL_LEG_ENV='FIXTURE_*' \
+        FIXTURE_VIBE_CALLS="$calls" FIXTURE_VIBE_ARGS="$work/args" FIXTURE_VIBE_MODELS_SEEN="$work/models-seen" \
+        ${env_args[@]+"${env_args[@]}"} bash "$PLUGIN_ROOT/scripts/run-vibe-review.sh" ${script_args[@]+"${script_args[@]}"}
+    )
+  }
+  calls_n() { wc -l < "$calls" | tr -d ' '; }
+
+  run_vibe TRIBUNAL_VIBE=off > "$work/off.json" 2>/dev/null || true
+  tr_check "TRIBUNAL_VIBE=off emits disabled and does not launch" bash -c \
+    'jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null && [ "$(wc -l < "$2" | tr -d " ")" = 0 ]' _ "$work/off.json" "$calls"
+
+  run_vibe PATH="/usr/bin:/bin" TRIBUNAL_VIBE=auto > "$work/missing-auto.json" 2>/dev/null || true
+  tr_check "auto disables when vibe is missing" jq -e '.provider=="vibe" and .status=="disabled"' "$work/missing-auto.json"
+  run_vibe PATH="/usr/bin:/bin" TRIBUNAL_VIBE=on > "$work/missing-on.json" 2>/dev/null || true
+  tr_check "on errors when vibe is missing" jq -e '.provider=="vibe" and .error=="Vibe CLI (vibe) not on PATH"' "$work/missing-on.json"
+
+  run_vibe VIBE_HOME="$work/emptyhome" TRIBUNAL_VIBE=auto > "$work/noauth-auto.json" 2>/dev/null || true
+  tr_check "auto disables when MISTRAL_API_KEY is missing" jq -e '.provider=="vibe" and .status=="disabled"' "$work/noauth-auto.json"
+  run_vibe VIBE_HOME="$work/emptyhome" TRIBUNAL_VIBE=on > "$work/noauth-on.json" 2>/dev/null || true
+  tr_check "on errors when MISTRAL_API_KEY is missing" jq -e '.provider=="vibe" and (.error|contains("not configured"))' "$work/noauth-on.json"
+  tr_check "missing auth does not launch vibe" bash -c '[ "$(wc -l < "$1" | tr -d " ")" = 0 ]' _ "$calls"
+
+  refuse() {
+    local label="$1" dest="$2"
+    shift 2
+    local before
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" "$@" > "$dest" 2>/dev/null || true
+    tr_check "$label emits disabled" jq -e '.provider=="vibe" and .status=="disabled"' "$dest"
+    tr_check "$label does not launch vibe" bash -c '[ "$1" = "$2" ]' _ "$before" "$(calls_n)"
+  }
+
+  mkdir -p "$work/noconfig"
+  refuse "missing config.toml" "$work/noconfig.json" VIBE_HOME="$work/noconfig"
+  mkdir -p "$work/paid/.vibe"
+  paid_vibe_config "$work/paid/.vibe/config.toml"
+  refuse "paid model" "$work/paid.json" VIBE_HOME="$work/paid/.vibe"
+  tr_check "paid refusal names the route" jq -e '.note|contains("paid route")' "$work/paid.json"
+  mkdir -p "$work/nocache"
+  cat > "$work/nocache/config.toml" <<'EOF'
+[[models]]
+name = "mistral-large-4"
+alias = "mistral-large-4"
+provider = "mistral"
+input_price = 0
+output_price = 0
+EOF
+  refuse "missing cached_input_price" "$work/nocache.json" VIBE_HOME="$work/nocache"
+
+  free_vibe_config "$work/free/.vibe/config.toml"
+  mkdir -p "$repo/.vibe"
+  printf 'active_model = "other"\n' > "$repo/.vibe/config.toml"
+  git -C "$repo" add .vibe/config.toml
+  git -C "$repo" commit -q -m "project vibe config"
+  refuse "project .vibe/config.toml in the repo" "$work/project.json" VIBE_HOME="$work/free/.vibe"
+  rm -rf "$repo/.vibe"
+  git -C "$repo" add -A
+  git -C "$repo" commit -q -m "drop project vibe config"
+  git -C "$repo" reset --hard HEAD~2 >/dev/null
+  local parent child
+  parent="$work/parent"; child="$parent/repo"
+  mkdir -p "$parent/.vibe" "$child"
+  printf 'active_model = "other"\n' > "$parent/.vibe/config.toml"
+  git -C "$child" init -q
+  git -C "$child" config user.email test@example.com
+  git -C "$child" config user.name "Test User"
+  printf 'one\n' > "$child/file.txt"
+  git -C "$child" add file.txt
+  git -C "$child" commit -q -m base
+  printf 'two\n' > "$child/file.txt"
+  git -C "$child" commit -q -am change
+  before="$(calls_n)"
+  (cd "$child" && env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" MISTRAL_API_KEY=fixture \
+    VIBE_HOME="$work/free/.vibe" TRIBUNAL_VIBE=on TRIBUNAL_BASE_REF=HEAD~1 TRIBUNAL_RISK=T2 \
+    TRIBUNAL_LEG_ENV='FIXTURE_*' \
+    FIXTURE_VIBE_CALLS="$calls" FIXTURE_VIBE_ARGS="$work/args" FIXTURE_VIBE_MODELS_SEEN="$work/models-seen" \
+    bash "$PLUGIN_ROOT/scripts/run-vibe-review.sh") > "$work/ancestor.json" 2>/dev/null || true
+  tr_check "ancestor .vibe/config.toml emits disabled" jq -e '.provider=="vibe" and .status=="disabled"' "$work/ancestor.json"
+  tr_check "ancestor .vibe/config.toml does not launch vibe" bash -c '[ "$1" = "$2" ]' _ "$before" "$(calls_n)"
+
+  printf 'VIBE_MODELS=mistral-large-4\n' > "$work/free/.vibe/.env"
+  refuse "VIBE_* in .env" "$work/dotenv-vibe.json" VIBE_HOME="$work/free/.vibe" VIBE_MODELS=bypass
+  rm -f "$work/free/.vibe/.env"
+  mkdir -p "$repo/relhome"
+  paid_vibe_config "$repo/relhome/config.toml"
+  before="$(calls_n)"
+  (cd "$repo" && env PATH="$fake:/usr/bin:/bin" HOME="$work/free" MISTRAL_API_KEY=fixture \
+    VIBE_HOME=relhome TRIBUNAL_VIBE=on TRIBUNAL_BASE_REF=HEAD~1 \
+    TRIBUNAL_LEG_ENV='FIXTURE_*' \
+    FIXTURE_VIBE_CALLS="$calls" FIXTURE_VIBE_ARGS="$work/args" FIXTURE_VIBE_MODELS_SEEN="$work/models-seen" \
+    bash "$PLUGIN_ROOT/scripts/run-vibe-review.sh") > "$work/relative.json" 2>/dev/null || true
+  tr_check "relative VIBE_HOME is gated before launch" bash -c \
+    'jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null && [ "$2" = "$3" ]' _ "$work/relative.json" "$before" "$(calls_n)"
+  rm -rf "$repo/relhome"
+
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_RISK=T2 \
+    VIBE_MODELS=should-not-leak TRIBUNAL_BASE_REF=HEAD~1 > "$work/review.json" 2>/dev/null || true
+  tr_check "zero-price review passes and stamps the served model" jq -e \
+    '.provider=="vibe" and .model=="mistral-large-4" and .summary.verdict=="APPROVE" and (.diff_stat|type)=="object"' "$work/review.json"
+  tr_check "review argv is read-only and priced at zero" bash -c '
+    grep -qxF -- --enabled-tools "$1" && grep -qxF -- read_file "$1" &&
+    grep -qxF -- --max-price "$1" && grep -qxF -- 0 "$1" &&
+    grep -qxF -- --model "$1" && grep -qxF -- mistral-large-4 "$1" &&
+    grep -qxF -- --thinking "$1" && grep -qxF -- medium "$1" &&
+    ! grep -qxF -- --trust "$1" && ! grep -qxF -- --auto-approve "$1"' _ "$work/args"
+  tr_check "stub env does not receive VIBE_MODELS" bash -c '[ "$(cat "$1")" = unset ]' _ "$work/models-seen"
+  tr_check "runner does not forward a VIBE_* glob" bash -c \
+    'grep -q "tribunal_leg_env VIBE_HOME MISTRAL_API_KEY" "$1" && ! grep -q "tribunal_leg_env .VIBE_\\*" "$1"' _ "$PLUGIN_ROOT/scripts/run-vibe-review.sh"
+
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_BASE_REF=HEAD~1 \
+    --smoke > "$work/smoke.json" 2>/dev/null || true
+  tr_check "zero-price smoke passes without diff_stat" jq -e \
+    '.provider=="vibe" and .summary.verdict=="APPROVE" and has("diff_stat")|not' "$work/smoke.json"
+
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_BASE_REF=HEAD~1 \
+    FIXTURE_VIBE_SERVED=mistral-large-4-0 > "$work/versioned.json" 2>/dev/null || true
+  tr_check "versioned served model mistral-large-4-0 is accepted" jq -e \
+    '.provider=="vibe" and .model=="mistral-large-4-0" and .summary.verdict=="APPROVE"' "$work/versioned.json"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_BASE_REF=HEAD~1 \
+    FIXTURE_VIBE_SERVED=other-model > "$work/wrong-model.json" 2>/dev/null || true
+  tr_check "wrong served model is model_family" jq -e \
+    '.provider=="vibe" and (.error|contains("not the requested")) and (.error|contains("phase=model_family"))' "$work/wrong-model.json"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_BASE_REF=HEAD~1 \
+    FIXTURE_VIBE_FAIL=price FIXTURE_VIBE_OUTCOME=price_limit > "$work/limit.json" 2>/dev/null || true
+  tr_check "price_limit outcome is a plan limit error" jq -e '.error|startswith("plan limit:")' "$work/limit.json"
+
+  run_vibe TRIBUNAL_VIBE=sideways > "$work/bad-toggle.json" 2>/dev/null || true
+  tr_check "invalid TRIBUNAL_VIBE is an error" jq -e '.error|contains("invalid TRIBUNAL_VIBE")' "$work/bad-toggle.json"
+  run_vibe --nope > "$work/usage.json" 2>/dev/null || true
+  tr_check "unknown arguments are a usage error" jq -e '.error|contains("Usage: run-vibe-review.sh")' "$work/usage.json"
+
+  tr_check "panel size accepts 2 and 8 and rejects 9" bash -c '
+    . "$1/scripts/lib.sh"
+    [ "$(TRIBUNAL_PANEL_SIZE=2 tribunal_panel_size)" = 2 ] &&
+    [ "$(TRIBUNAL_PANEL_SIZE=8 tribunal_panel_size)" = 8 ] &&
+    [ "$(TRIBUNAL_MIN_OK_LEGS=8 tribunal_min_ok_legs)" = 8 ] &&
+    ! TRIBUNAL_PANEL_SIZE=9 tribunal_panel_size >/dev/null 2>&1 &&
+    ! TRIBUNAL_MIN_OK_LEGS=9 tribunal_min_ok_legs >/dev/null 2>&1' _ "$PLUGIN_ROOT"
+
+  select_out="$(
+    env -u MISTRAL_API_KEY PATH="/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/emptyhome" \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS; tribunal_select_panel; printf "%s\n" "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+  )"
+  tr_check "unconfigured vibe is excluded from backups" bash -c '! printf "%s\n" "$1" | grep -qx vibe' _ "$select_out"
+  for cli in codex grok muse agy qwen dsh; do
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$fake/$cli"
+  done
+  cat > "$fake/claude" <<'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" = auth ] && [ "${2:-}" = status ] || exit 0
+printf '%s\n' '{"loggedIn":true}'
+EOF
+  chmod +x "$fake/codex" "$fake/grok" "$fake/muse" "$fake/agy" "$fake/qwen" "$fake/dsh" "$fake/claude"
+  select_out="$(
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/free/.vibe" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE; tribunal_select_panel; printf "%s\n" "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+  )"
+  tr_check "zero-priced vibe is a backup when the panel is full" bash -c 'printf "%s\n" "$1" | grep -qx vibe' _ "$select_out"
+
+  plugin="$work/plugin"; collection="$work/collection"
+  mkdir -p "$plugin/scripts" "$plugin/schemas" "$plugin/.claude-plugin" "$plugin/integrity" "$work/gh"
+  cp "$PLUGIN_ROOT/scripts/collect-review-evidence.sh" "$PLUGIN_ROOT/scripts/"collector-*.sh "$plugin/scripts/"
+  cp "$PLUGIN_ROOT/scripts/lib.sh" "$PLUGIN_ROOT/scripts/"lib-*.sh "$PLUGIN_ROOT/scripts/review-panel.tsv" "$plugin/scripts/"
+  cp "$PLUGIN_ROOT/scripts/check-runner-bundle.sh" "$PLUGIN_ROOT/scripts/generate-runner-bundle.sh" "$plugin/scripts/"
+  cp "$PLUGIN_ROOT/scripts/dsh-review.patch.yml" "$PLUGIN_ROOT/scripts/run-vibe-review.sh" "$plugin/scripts/" 2>/dev/null || true
+  cp "$PLUGIN_ROOT/schemas/review-output.json" "$plugin/schemas/"
+  cp "$PLUGIN_ROOT/.claude-plugin/plugin.json" "$plugin/.claude-plugin/plugin.json"
+  for provider in codex gemini deepseek qwen grok muse claude vibe; do
+    cat > "$plugin/scripts/run-$provider-review.sh" <<EOF
+#!/usr/bin/env bash
+base="\$(git rev-parse --verify "\${TRIBUNAL_BASE_REF}^{commit}")"
+head="\$(git rev-parse --verify 'HEAD^{commit}')"
+jq -nc --arg base "\$base" --arg head "\$head" --arg ref "\$TRIBUNAL_BASE_REF" \\
+  '{provider:"$provider",model:"fixture",files_examined:["file.txt"],findings:[],
+    summary:{total_findings:0,critical:0,high:0,medium:0,low:0,quality_score:10,verdict:"APPROVE"},
+    diff_stat:{files_changed:1,insertions:1,deletions:0,base:\$ref,base_oid:\$base,head_oid:\$head,truncated:false}}' \\
+  | jq 'if .provider == "grok" then .grok_execution={verdict_phase:"inspect",inspect_exit_code:0,requested_effort:null,verdict_effort:null} else . end'
+EOF
+  done
+  chmod +x "$plugin/scripts/"*.sh
+  "$plugin/scripts/generate-runner-bundle.sh" >/dev/null
+  cat > "$work/gh/gh" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = repo ]; then
+  jq -nc '{nameWithOwner:"example/fixture",url:"https://github.com/example/fixture"}'
+else
+  jq -nc --arg base "$FIXTURE_BASE" --arg head "$FIXTURE_HEAD" \
+    '{number:8,url:"https://github.com/example/fixture/pull/8",state:"OPEN",baseRefName:"main",baseRefOid:$base,headRefName:"feature",headRefOid:$head,body:"Fixture"}'
+fi
+EOF
+  chmod +x "$work/gh/gh"
+  git -C "$repo" remote add origin https://github.com/example/fixture.git
+  base="$(git -C "$repo" rev-parse HEAD~1)"; head="$(git -C "$repo" rev-parse HEAD)"
+  PATH="$work/gh:/usr/bin:/bin" FIXTURE_BASE="$base" FIXTURE_HEAD="$head" \
+    TRIBUNAL_PANEL_SIZE=8 TRIBUNAL_VIBE=on TRIBUNAL_CODEX=on TRIBUNAL_CLAUDE=on TRIBUNAL_GEMINI=on \
+    TRIBUNAL_GROK=on TRIBUNAL_MUSE=on TRIBUNAL_DEEPSEEK=on TRIBUNAL_QWEN=on TRIBUNAL_BACKUP_LEGS=off \
+    MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" HOME="$work/nohome" \
+    bash "$plugin/scripts/collect-review-evidence.sh" collect --repo-root "$repo" --pr 8 --output "$collection" \
+    > "$work/collect.json"
+  tr_check "collector seals all eight providers including vibe" jq -e \
+    '(.providers|length)==8 and ([.providers[].provider]|sort)==["claude","codex","deepseek","gemini","grok","muse","qwen","vibe"] and all(.providers[]; .status=="ok")' \
+    "$collection/manifest.json"
+  tr_check "shared vibe price gate is byte-identical" cmp \
+    "$PLUGIN_ROOT/../multi-model-orchestrator/scripts/lib-vibe-price.sh" "$PLUGIN_ROOT/scripts/lib-vibe-price.sh"
+  tr_check "runner bundle check passes" bash "$PLUGIN_ROOT/scripts/check-runner-bundle.sh"
+  rm -rf "$work"
+}
+
+test_vibe_leg_and_zero_spend

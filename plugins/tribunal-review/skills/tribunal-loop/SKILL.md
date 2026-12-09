@@ -5,7 +5,7 @@ description: "Use for multi-provider code review with repo-walking reviewers, di
 
 # Tribunal Loop
 
-Multi-provider code review with inline arbitration. By default the tribunal selects 3 available legs for `TRIBUNAL_RISK` (default `T2`) from `scripts/review-panel.tsv` (e.g. Codex, Claude, Gemini, with Grok, Muse, DeepSeek, and Qwen in fallback order); `TRIBUNAL_<PROVIDER>=on|off` forces inclusion or exclusion. The calling context arbitrates inline and makes the final decision.
+Multi-provider code review with inline arbitration. By default the tribunal selects 3 available legs for `TRIBUNAL_RISK` (default `T2`) from `scripts/review-panel.tsv` (e.g. Codex, Claude, Gemini, with Grok, Muse, DeepSeek, Qwen, and Mistral Vibe in fallback order); `TRIBUNAL_<PROVIDER>=on|off` forces inclusion or exclusion. The calling context arbitrates inline and makes the final decision.
 
 This skill is orchestration-only. Provider shell mechanics live in `scripts/` (shared via `scripts/lib.sh`); full shell invocation recipes live in `references/execution-guide.md`. Be token-frugal: read only cited files and exit early if preflight reports no reviewable diff.
 
@@ -21,7 +21,7 @@ Set `TRIBUNAL_PLUGIN_ROOT` (plugin root, `../..` from this file) and `RUN_DIR="$
 
 ## Step 2: Parallel Review
 
-Run the provider scripts as parallel shell calls (not Task agents) after `. "$TRIBUNAL_PLUGIN_ROOT/scripts/lib.sh" && tribunal_select_panel`: `scripts/run-codex-review.sh`, `scripts/run-gemini-review.sh`, `scripts/run-deepseek-review.sh`, `scripts/run-qwen-review.sh`, `scripts/run-grok-review.sh`, `scripts/run-muse-review.sh`, and `scripts/run-claude-review.sh`, saving each JSON output to `$RUN_DIR/<provider>.json` and waiting for all legs (`references/execution-guide.md`).
+Run the provider scripts as parallel shell calls (not Task agents) after `. "$TRIBUNAL_PLUGIN_ROOT/scripts/lib.sh" && tribunal_select_panel`: `scripts/run-codex-review.sh`, `scripts/run-gemini-review.sh`, `scripts/run-deepseek-review.sh`, `scripts/run-qwen-review.sh`, `scripts/run-grok-review.sh`, `scripts/run-muse-review.sh`, `scripts/run-claude-review.sh`, and `scripts/run-vibe-review.sh`, saving each JSON output to `$RUN_DIR/<provider>.json` and waiting for all legs (`references/execution-guide.md`).
 
 Treat disabled markers as intentional absence; treat malformed JSON or `{"error":...}` as provider failure and continue with remaining legs. When a leg hits `plan limit:` or `ok` legs fall below `TRIBUNAL_MIN_OK_LEGS`, run backups per `references/provider-policy.md`. Report per-leg results with status per `references/output-contract.md`, including in human progress updates.
 
@@ -78,4 +78,4 @@ If `TRIBUNAL_SCOPE_LENS=on`, run a minimal-diff scope pass against the visible t
 
 Return JSON only, matching `references/output-contract.md` (with `blocking_proof` for critical/high findings). For a merge gate, save to `arbitration.json` and have the controller run `scripts/collect-review-evidence.sh finalize` from the same unchanged plugin root (`references/execution-guide.md`). Finalization emits the sole `tribunal-proof/v1` delivery proof and rechecks live PR drift, artifact/provenance digests, provider status, finding attribution, and strict schema.
 
-The calling context makes the final decision; Codex, Gemini, DeepSeek, Qwen, Grok, Muse, and Claude are equal advisory peers. Verify reviewer claims against the diff and reachable code before accepting them.
+The calling context makes the final decision; Codex, Gemini, DeepSeek, Qwen, Grok, Muse, Claude, and Vibe are equal advisory peers. Verify reviewer claims against the diff and reachable code before accepting them.

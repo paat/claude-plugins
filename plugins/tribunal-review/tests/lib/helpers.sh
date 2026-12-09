@@ -21,6 +21,7 @@ export TRIBUNAL_MUSE=off
 export TRIBUNAL_GEMINI=off
 export TRIBUNAL_QWEN=off
 export TRIBUNAL_DEEPSEEK=off
+export TRIBUNAL_VIBE=off
 # Smoke is opt-in; never inherit a host-on probe into default preflight checks.
 export TRIBUNAL_SMOKE_PROBE=off
 # Qwen/DeepSeek legs run under a scrubbed environment; the fakes read FIXTURE_* through it.

@@ -22,6 +22,7 @@ FILES=(
   scripts/lib-policy-gates.sh
   scripts/lib-prompt.sh
   scripts/lib-provider.sh
+  scripts/lib-vibe-price.sh
   scripts/lib.sh
   scripts/review-panel.tsv
   scripts/run-claude-review.sh
@@ -31,6 +32,7 @@ FILES=(
   scripts/run-grok-review.sh
   scripts/run-muse-review.sh
   scripts/run-qwen-review.sh
+  scripts/run-vibe-review.sh
 )
 
 mode="${1:-}"

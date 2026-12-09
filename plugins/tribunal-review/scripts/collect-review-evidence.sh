@@ -9,7 +9,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
   GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG_PARAMETERS \
   GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_SSH_COMMAND
 
-for command_name in git gh jq sha256sum awk sed wc date mktemp chmod mkdir mv rm rmdir cat dirname basename tr pwd env bash printf timeout head cp cmp stat setsid unshare ps kill codex agy dsh qwen grok muse claude; do
+for command_name in git gh jq sha256sum awk sed wc date mktemp chmod mkdir mv rm rmdir cat dirname basename tr pwd env bash printf timeout head cp cmp stat setsid unshare ps kill codex agy dsh qwen grok muse claude vibe; do
   unset -f "$command_name" 2>/dev/null || true
 done
 unset command_name
@@ -30,7 +30,7 @@ PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 
 SCHEMA_COLLECTION="tribunal-collection/v1"
 SCHEMA_PROOF="tribunal-proof/v1"
-PROVIDERS="codex gemini deepseek qwen grok muse claude"
+PROVIDERS="codex gemini deepseek qwen grok muse claude vibe"
 STAGING=""
 REVIEW_SOURCE=""
 REVIEW_WORKTREES=()
@@ -93,7 +93,7 @@ collect() {
   local root="" pr="" output="" started binding head_oid base_oid parent review_tmp bundle
   local wrapper name rc provider status artifact stderr wrapper_name providers_json ignored_paths_json deleted_paths_json
   local mutation_gate_json sensitive_paths sensitive_paths_sha256="" source line path content
-  local codex_worktree gemini_worktree deepseek_worktree qwen_worktree grok_worktree muse_worktree claude_worktree review_worktree
+  local codex_worktree gemini_worktree deepseek_worktree qwen_worktree grok_worktree muse_worktree claude_worktree vibe_worktree review_worktree
   local min_ok_legs panel_size panel_json backup_legs backups backup backup_worktree_var limited ok_count missing_ok needed grok_recovery
   local prior_rejections="" prior_rejections_sha256=""
   local -x TRIBUNAL_PRIOR_REJECTIONS_FILE=""
@@ -190,7 +190,7 @@ collect() {
   fi
 
   REVIEW_SOURCE="$root"; REVIEW_WORKTREES=()
-  for name in codex gemini deepseek qwen grok muse claude; do
+  for name in codex gemini deepseek qwen grok muse claude vibe; do
     review_tmp="$(mktemp -d "${TMPDIR:-/tmp}/tribunal-$name.XXXXXX")"; rmdir "$review_tmp"
     git -C "$root" worktree add --detach --quiet "$review_tmp" "$head_oid"
     review_tmp="$(real_dir "$review_tmp")"
@@ -205,6 +205,7 @@ collect() {
       grok) grok_worktree="$review_tmp" ;;
       muse) muse_worktree="$review_tmp" ;;
       claude) claude_worktree="$review_tmp" ;;
+      vibe) vibe_worktree="$review_tmp" ;;
     esac
   done
 
@@ -216,6 +217,7 @@ collect() {
   run_wrapper grok "$SCRIPT_DIR/run-grok-review.sh" "$grok_worktree" "$base_oid" "$STAGING/wrappers"
   run_wrapper muse "$SCRIPT_DIR/run-muse-review.sh" "$muse_worktree" "$base_oid" "$STAGING/wrappers"
   run_wrapper claude "$SCRIPT_DIR/run-claude-review.sh" "$claude_worktree" "$base_oid" "$STAGING/wrappers"
+  run_wrapper vibe "$SCRIPT_DIR/run-vibe-review.sh" "$vibe_worktree" "$base_oid" "$STAGING/wrappers"
   wait_wrappers
 
   for name in $PROVIDERS; do

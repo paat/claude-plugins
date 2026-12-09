@@ -113,6 +113,21 @@ else
   add_provider grok skipped "CLI not signed in (no usable auth.json / XAI_API_KEY)"
 fi
 if [ "${TRIBUNAL_MUSE:-off}" != "on" ]; then add_provider muse disabled "$(disabled_note muse)"; elif command -v muse >/dev/null 2>&1; then add_provider muse usable "CLI present; non-interactive invocation not probed"; else add_provider muse skipped "CLI not on PATH"; fi
+if [ "${TRIBUNAL_VIBE:-off}" != "on" ]; then
+  add_provider vibe disabled "$(disabled_note vibe)"
+else
+  tribunal_vibe_scrub_env
+  tribunal_vibe_normalize_home
+  if ! command -v vibe >/dev/null 2>&1; then
+    add_provider vibe failed "Vibe CLI (vibe) not on PATH"
+  elif ! vibe_note="$(tribunal_vibe_auth_available)"; then
+    add_provider vibe failed "$vibe_note"
+  elif ! price_note="$(mmo_vibe_require_free_route "$(tribunal_vibe_model)" "" 2>&1)"; then
+    add_provider vibe failed "$price_note"
+  else
+    add_provider vibe usable "CLI present; non-interactive invocation not probed"
+  fi
+fi
 if [ "${TRIBUNAL_CLAUDE:-off}" != "on" ]; then
   add_provider claude disabled "$(disabled_note claude)"
 elif ! command -v claude >/dev/null 2>&1; then
@@ -163,6 +178,14 @@ if [ "${TRIBUNAL_SMOKE_PROBE:-off}" = on ]; then
       set_provider_result deepseek usable "non-interactive smoke passed"
     else
       set_provider_result deepseek failed "$(smoke_failure_note deepseek "$smoke_output")"
+    fi
+  fi
+  if provider_usable vibe; then
+    smoke_output="$(bash "$SCRIPT_DIR/run-vibe-review.sh" --smoke 2>/dev/null || true)"
+    if printf '%s\n' "$smoke_output" | smoke_review_ok vibe; then
+      set_provider_result vibe usable "non-interactive smoke passed"
+    else
+      set_provider_result vibe failed "$(smoke_failure_note vibe "$smoke_output")"
     fi
   fi
 fi
