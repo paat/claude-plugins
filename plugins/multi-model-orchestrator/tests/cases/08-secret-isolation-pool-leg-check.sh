@@ -194,15 +194,21 @@ printf 'debug a bounded problem\n' | "${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_RO
   || fail "pool executes the exact preferred Neon route: $(cat "$PL/err")"
 exact_line "$PL/calls/call.${neon_n}.args" 'gemini-4-neon-high' 'pool execution preserves selected model and effort'
 
-# agy quota pools: each per-pool window binds only its own models.
+# agy quota pools: a window <w>_<x> binds models whose id contains <x>.
 ship() { "${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick "$@"; }
-# The Flash and Argon pools have no shipped model since agy stopped listing them (2026-12-01).
+# Gemini windows bind every agy gemini-* row. Claude/GPT windows bind agy claude-* only.
 printf 'T1\tagy\tgemini-3.8-flash\tlow\nT2\tagy\tclaude-sonnet-5-5\tmedium\nT2\tagy\tgemini-4-hydrogen\tmedium\nT3\tcodex\tgpt-6.2-astra\thigh\nT3\tagy\tclaude-opus-5-5\thigh\nT3\tagy\tgemini-4-neon\thigh\nT3\tagy\tgemini-4-argon\thigh\nT3\tagy\tgemini-4-hydrogen\thigh\nT3\tagy\tgemini-4-carbon\thigh\n' > "$PL/agy-pools.tsv"
 agy_pools() { "${pool_env[@]}" MMO_POOL_TIERS="$PL/agy-pools.tsv" bash "$POOL" pick "$@"; }
-printf 'agy 7d_flash 95%% resets %s\n' "$(utc_min "$far")" > "$PL/agy-usage.txt"
-out="$(agy_pools --tier T1 --allow agy --usage "$PL/agy-usage.txt" 2>"$PL/err")"
-[ "$(printf '%s\n' "$out" | cut -f3 | tr '\n' ' ')" = "claude-sonnet-5-5 gemini-4-hydrogen claude-opus-5-5 gemini-4-neon gemini-4-argon gemini-4-hydrogen gemini-4-carbon " ] || fail "a spent agy Gemini pool skips only Flash: $out"
-contains "$PL/err" 'skip T1 agy/gemini-3.8-flash: plan window >= 90%' 'pick names the spent Gemini pool'
+printf 'agy 7d_gemini 95%% resets %s\n' "$(utc_min "$far")" > "$PL/agy-usage.txt"
+out="$(ship --tier T3 --usage "$PL/agy-usage.txt" 2>"$PL/err")"
+printf '%s\n' "$out" | cut -f2,3 | grep -Fx $'agy\tclaude-opus-5-5' >/dev/null \
+  || fail "a spent agy Gemini pool skips Neon, Hydrogen and Carbon and keeps agy Opus: $out"
+[ "$(printf '%s\n' "$out" | awk -F '\t' '$2=="agy" && $3 ~ /^gemini-/ { c++ } END { print c+0 }')" = 0 ] \
+  || fail "a spent agy Gemini pool skips Neon, Hydrogen and Carbon and keeps agy Opus: $out"
+contains "$PL/err" 'skip T3 agy/gemini-4-neon: plan window >= 90%' 'pick skips Neon on the Gemini pool'
+contains "$PL/err" 'skip T3 agy/gemini-4-hydrogen: plan window >= 90%' 'pick skips Hydrogen on the Gemini pool'
+contains "$PL/err" 'skip T3 agy/gemini-4-carbon: plan window >= 90%' 'pick skips Carbon on the Gemini pool'
+case "$out" in *gemini-4-*) fail "a spent agy Gemini pool still listed a Gemini row: $out" ;; esac
 printf 'agy 5h_claude 95%% resets %s\n' "$(utc_min "$far")" > "$PL/agy-usage.txt"
 out="$(agy_pools --tier T1 --allow agy --usage "$PL/agy-usage.txt" 2>/dev/null)"
 [ "$(printf '%s\n' "$out" | cut -f3 | tr '\n' ' ')" = "gemini-3.8-flash gemini-4-hydrogen gemini-4-neon gemini-4-argon gemini-4-hydrogen gemini-4-carbon " ] || fail "a spent agy Claude 5h pool skips only agy Claude: $out"
@@ -212,11 +218,11 @@ out="$(ship --tier T3 --usage "$PL/agy-usage.txt" 2>/dev/null)"
   || fail "a spent Claude plan moves Opus to agy in its table position: $out"
 out="$(ship --tier T2 --usage "$PL/agy-usage.txt" 2>/dev/null)"
 [ "$(printf '%s\n' "$out" | head -n1 | cut -f2,3 | tr '\t' ':')" = "agy:claude-sonnet-5-5" ] || fail "a spent Claude plan moves Sonnet to agy first: $out"
-printf 'agy 7d_argon 10%% resets %s\n' "$(utc_min "$half")" > "$PL/agy-usage.txt"
+printf 'agy 7d_gemini 10%% resets %s\n' "$(utc_min "$half")" > "$PL/agy-usage.txt"
 out="$(agy_pools --tier T3 --usage "$PL/agy-usage.txt" 2>"$PL/err")"
-[ "$(printf '%s\n' "$out" | cut -f3 | tr '\n' ' ')" = "gemini-4-argon gpt-6.2-astra claude-opus-5-5 gemini-4-neon gemini-4-hydrogen gemini-4-carbon " ] \
-  || fail "a spare agy Argon pool promotes only Argon: $out"
-contains "$PL/err" 'use it or lose it: agy 7d_argon 10% used' 'pick names the spare per-pool window'
+[ "$(printf '%s\n' "$out" | cut -f3 | tr '\n' ' ')" = "gemini-4-neon gemini-4-argon gemini-4-hydrogen gemini-4-carbon gpt-6.2-astra claude-opus-5-5 " ] \
+  || fail "a spare agy Gemini pool promotes every Gemini row and not Claude: $out"
+contains "$PL/err" 'use it or lose it: agy 7d_gemini 10% used' 'pick names the spare Gemini window'
 out="$(ship --tier T1 --deny claude --usage /dev/null 2>/dev/null)"
 case "$out" in *claude*) fail "deny claude removes Claude through every transport: $out" ;; esac
 case "$out" in *gemini-4-hydrogen*gemini-4-neon*) ;; *) fail "deny claude keeps agy Gemini rows: $out" ;; esac

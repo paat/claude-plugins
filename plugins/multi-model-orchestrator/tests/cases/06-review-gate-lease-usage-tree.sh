@@ -184,6 +184,29 @@ cw_case() { printf '%s\n%s\n' "$cw_over" "$2" > "$CW/case.jsonl"; watch "$1" "$C
 [ -n "$(cw_case sl4 '{"type":"user","message":"$multi-model-orchestrator:meta-orchestrate epic"}')" ] || fail 'Context watch warns on a $-prefixed Codex invocation'
 [ -n "$(cw_case sl5 '{"type":"user","message":"# /multi-model-orchestrator:meta-orchestrate Codex Workflow"}')" ] || fail 'Context watch warns on the loaded Codex workflow heading'
 [ -z "$(cw_case sl6 '{"type":"user","message":"Explain \"/multi-model-orchestrator:meta-orchestrate\" without running it"}')" ] || fail 'Context watch ignores a quoted mention of the command'
+# Issue #765: --unbuffered lets head -n 1 stop on the newest usage record.
+real_jq="$(command -v jq)"
+[ -n "$real_jq" ] || fail 'Context watch unbuffered regression needs jq on PATH'
+mkdir -p "$CW/bin"
+jq_log="$CW/jq-argv.log"
+cat > "$CW/bin/jq" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$jq_log"
+exec "$real_jq" "\$@"
+EOF
+chmod +x "$CW/bin/jq"
+rm -f "$jq_log"
+printf '%s\n' \
+  '{"type":"user","message":{"content":"/multi-model-orchestrator:meta-orchestrate epic"}}' \
+  '{"type":"assistant","message":{"usage":{"input_tokens":250000}}}' \
+  '{"type":"assistant","message":{"usage":{"input_tokens":160000}}}' \
+  > "$CW/multi.jsonl"
+unbuf_out="$(printf '{"session_id":"unbuf","transcript_path":"%s"}' "$CW/multi.jsonl" | PATH="$CW/bin:$PATH" MMO_CONTEXT_WARN_TOKENS=100000 bash "$WATCH")"
+case "$unbuf_out" in
+  *'"hookEventName":"PostToolUse"'*'160000 tokens'*) ;;
+  *) fail "Context watch emits the latest token warning with unbuffered jq: $unbuf_out" ;;
+esac
+grep -q -- '--unbuffered' "$jq_log" || fail 'Context watch passes --unbuffered to jq'
 contains "$PLUGIN_ROOT/hooks/hooks.json" 'hooks/context-watch.sh' 'Context watch runs as a PostToolUse hook'
 # Multi-harness hooks: agy (root hooks.json + protojson), Grok (camelCase + GROK_PLUGIN_ROOT), Muse (MUSE_PLUGIN_ROOT)
 [ -z "$(jq -nc --arg r "$R" '{conversationId:"agy-s1",cwd:$r,workspacePaths:[$r]}' | bash "$REANCHOR")" ] || fail 'Reanchor hook stays silent without source=compact'
@@ -354,12 +377,12 @@ cat > "$U/bin/agy" <<STUB
 printf '%s' '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","remaining_fraction":0.97,"reset_time":"$(iso "$future")Z"},{"id":"gemini-5h","remaining_fraction":0.84,"reset_time":"$(iso "$future").250Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-5h","remaining_fraction":0.5,"reset_time":"$(iso "$future")Z"},{"id":"3p-weekly","remaining_fraction":0.91,"reset_time":"$(iso "$future")Z"}]},{"name":"Gemini 4 Argon","buckets":[{"id":"gemini-argon-wtu-weekly","remaining_fraction":0.99,"reset_time":"$(iso "$future")Z"},{"id":"mystery-bucket","remaining_fraction":0.2,"reset_time":"$(iso "$future")Z"}]}]}}}'
 STUB
 out=$(CODEX_HOME="$U/none" bash "$USAGE_SH")
-case "$out" in *"agy 7d_flash 3% resets"*) ;; *) fail "usage.sh reads the agy Gemini weekly bucket: $out" ;; esac
-case "$out" in *"agy 5h_flash 16% resets"*) ;; *) fail "usage.sh parses a fractional-second agy reset: $out" ;; esac
+case "$out" in *"agy 7d_gemini 3% resets"*) ;; *) fail "usage.sh reads the agy Gemini weekly bucket: $out" ;; esac
+case "$out" in *"agy 5h_gemini 16% resets"*) ;; *) fail "usage.sh parses a fractional-second agy reset: $out" ;; esac
 case "$out" in *"agy 5h_claude 50% resets"*) ;; *) fail "usage.sh reads the agy Claude 5h bucket: $out" ;; esac
 case "$out" in *"agy 7d_claude 9% resets"*) ;; *) fail "usage.sh reads the agy Claude weekly bucket: $out" ;; esac
-case "$out" in *"agy 7d_argon 1% resets"*) ;; *) fail "usage.sh reads the agy Argon weekly bucket: $out" ;; esac
-[ "$(printf '%s\n' "$out" | grep -c '^agy ')" -eq 5 ] || fail "usage.sh skips an unknown agy bucket id: $out"
+case "$out" in *7d_argon*|*gemini-argon*) fail "a stray gemini-argon-wtu-weekly bucket emits nothing: $out" ;; esac
+[ "$(printf '%s\n' "$out" | grep -c '^agy ')" -eq 4 ] || fail "usage.sh skips an unknown agy bucket id: $out"
 case "$out" in *"80%"*|*mystery*|*"agy 5h "*|*"agy 7d "*) fail "usage.sh emits only per-pool agy windows: $out" ;; esac
 printf '#!/usr/bin/env bash\nexit 1\n' > "$U/bin/agy"
 out=$(CODEX_HOME="$U/none" bash "$USAGE_SH")

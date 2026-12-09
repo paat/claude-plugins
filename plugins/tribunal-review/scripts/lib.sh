@@ -61,20 +61,45 @@ tribunal_grok_auth_writeback() {
   provider_grok_auth_writeback "${1:-}" "${2:-}" "" tribunal-grok
 }
 
-# Plugin root for schema/assets. Explicit TRIBUNAL_PLUGIN_ROOT or harness plugin-root
-# variables are authoritative even when the schema is missing (so the runner can fail loud
-# instead of silently loading another install — issue #378 / Codex review).
-# Fall back to SCRIPT_DIR/.. only when no env root is set.
+# True when dir is this plugin: the review schema is present, or (only when jq
+# is on PATH) a harness manifest's top-level .name is exactly tribunal-review.
+# A description, or a nested metadata.name, is not an identity match. Missing
+# jq returns non-match for manifests and still accepts the schema file.
+_tribunal_is_plugin_root() {
+  local dir="${1:-}" manifest
+  [ -n "$dir" ] && [ -d "$dir" ] || return 1
+  [ -f "$dir/schemas/review-output.json" ] && return 0
+  for manifest in \
+    "$dir/.claude-plugin/plugin.json" \
+    "$dir/.codex-plugin/plugin.json" \
+    "$dir/.antigravity-plugin/plugin.json"; do
+    [ -f "$manifest" ] || continue
+    if command -v jq >/dev/null 2>&1; then
+      jq -e '.name == "tribunal-review"' "$manifest" >/dev/null 2>&1 && return 0
+    fi
+  done
+  return 1
+}
+
+# Plugin root for schema/assets. TRIBUNAL_PLUGIN_ROOT is strictly authoritative
+# even when the directory is empty or the schema is missing (so the runner fails
+# loud instead of silently loading another install — issue #378). Ambient harness
+# env vars (CLAUDE_PLUGIN_ROOT, CODEX_PLUGIN_ROOT, PLUGIN_ROOT, GROK_PLUGIN_ROOT,
+# MUSE_PLUGIN_ROOT) are verified for tribunal-review identity before being
+# preferred over SCRIPT_DIR/.. Fall back to SCRIPT_DIR/.. when none match.
 tribunal_plugin_root() {
   local candidate
+  if [ -n "${TRIBUNAL_PLUGIN_ROOT:-}" ]; then
+    printf '%s\n' "$TRIBUNAL_PLUGIN_ROOT"
+    return 0
+  fi
   for candidate in \
-    "${TRIBUNAL_PLUGIN_ROOT:-}" \
     "${CLAUDE_PLUGIN_ROOT:-}" \
     "${CODEX_PLUGIN_ROOT:-}" \
     "${PLUGIN_ROOT:-}" \
     "${GROK_PLUGIN_ROOT:-}" \
     "${MUSE_PLUGIN_ROOT:-}"; do
-    if [ -n "$candidate" ]; then
+    if [ -n "$candidate" ] && _tribunal_is_plugin_root "$candidate"; then
       printf '%s\n' "$candidate"
       return 0
     fi
