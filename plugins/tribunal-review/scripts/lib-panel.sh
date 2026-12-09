@@ -90,7 +90,13 @@ tribunal_vibe_auth_available() {
 # runs in a subshell so the caller keeps its own environment.
 tribunal_vibe_available() {
   command -v vibe >/dev/null 2>&1 || { printf 'Vibe CLI (vibe) not on PATH\n'; return 1; }
-  local note
+  local model repo_dir note
+  model="${1:-$(tribunal_vibe_model)}"
+  if [ "$#" -ge 2 ]; then
+    repo_dir="$2"
+  else
+    repo_dir="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  fi
   note="$(
     tribunal_vibe_scrub_env
     tribunal_vibe_normalize_home
@@ -98,7 +104,7 @@ tribunal_vibe_available() {
       printf '%s\n' "$auth_note"
       exit 1
     fi
-    mmo_vibe_require_free_route "$(tribunal_vibe_model)" "" 2>&1
+    mmo_vibe_require_free_route "$model" "$repo_dir" 2>&1
   )" || { printf '%s\n' "$note"; return 1; }
 }
 
@@ -245,7 +251,13 @@ tribunal_backup_installed() {
     deepseek) tribunal_deepseek_available >/dev/null ;;
     gemini) command -v agy >/dev/null 2>&1 && tribunal_gemini_available >/dev/null ;;
     qwen) command -v qwen >/dev/null 2>&1 ;;
-    vibe) tribunal_vibe_available >/dev/null ;;
+    vibe)
+      if [ "$#" -ge 2 ]; then
+        tribunal_vibe_available "${2:-}" "${3:-}" >/dev/null
+      else
+        tribunal_vibe_available >/dev/null
+      fi
+      ;;
     *) return 1 ;;
   esac
 }
@@ -348,7 +360,12 @@ tribunal_select_panel() {
 
   for p in ${row_providers[@]+"${row_providers[@]}"}; do
     case "$explicit_off" in *" $p "*) continue ;; esac
-    if tribunal_backup_installed "$p"; then
+    if [ "$p" = vibe ]; then
+      # The panel row's model, not the hardcoded mistral-large-4 default.
+      if tribunal_backup_installed "$p" "${TRIBUNAL_VIBE_MODEL:-${row_models[vibe]:-}}" "$(git rev-parse --show-toplevel 2>/dev/null || true)"; then
+        avail_set="${avail_set}${p} "
+      fi
+    elif tribunal_backup_installed "$p"; then
       avail_set="${avail_set}${p} "
     fi
   done

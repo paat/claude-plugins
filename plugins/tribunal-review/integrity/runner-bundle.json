@@ -10,7 +10,7 @@
     },
     {
       "path": "scripts/collect-review-evidence.sh",
-      "sha256": "e9d71c133eb68075b8797a96c66548f0d13904d24b38f13cec198ea33546ff9d"
+      "sha256": "947e4a0fbdec2bcf06690246a42c3f8c0a5c61c7c464b0004ecc51abd184ebb4"
     },
     {
       "path": "scripts/collector-containment.sh",
@@ -42,7 +42,7 @@
     },
     {
       "path": "scripts/lib-panel.sh",
-      "sha256": "f8efc00daae463e13513a36fb6bb431a355f7163d588f83187443e04970204b0"
+      "sha256": "1f1aad447dc760b8c17ed2b68aebe517e908e86995b659ea9860e5e9e018b84d"
     },
     {
       "path": "scripts/lib-policy-gates.sh",
@@ -98,7 +98,7 @@
     },
     {
       "path": "scripts/run-vibe-review.sh",
-      "sha256": "1b4bf31a4e2d6655e55cb6b2d3ae2683151a8dc86bf2f3a6913e2291d5ea898b"
+      "sha256": "d24e480635a7feacae98a80cc02930395a95e3139f05f66282cb79654e5d2a21"
     }
   ],
   "plugin": "tribunal-review",

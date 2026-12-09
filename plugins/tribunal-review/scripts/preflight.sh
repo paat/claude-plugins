@@ -122,7 +122,7 @@ else
     add_provider vibe failed "Vibe CLI (vibe) not on PATH"
   elif ! vibe_note="$(tribunal_vibe_auth_available)"; then
     add_provider vibe failed "$vibe_note"
-  elif ! price_note="$(mmo_vibe_require_free_route "$(tribunal_vibe_model)" "" 2>&1)"; then
+  elif ! price_note="$(mmo_vibe_require_free_route "$(tribunal_vibe_model)" "$(tribunal_repo_root)" 2>&1)"; then
     add_provider vibe failed "$price_note"
   else
     add_provider vibe usable "CLI present; non-interactive invocation not probed"

@@ -126,11 +126,102 @@ if [ "$MODE" = smoke ]; then
   fi
 fi
 
+# default lets the installed CLI use active_model; any other alias is explicit.
 vibe_args=(--prompt-file "$PROMPT_FILE" --output streaming --max-turns "$MAX_TURNS"
   --max-price 0 --output-dir "$EXPORT_PARENT"
-  --enabled-tools read_file
-  --model "$VIBE_MODEL")
+  --enabled-tools read_file)
+[ "$VIBE_MODEL" = default ] || vibe_args+=(--model "$VIBE_MODEL")
 [ -z "$VIBE_EFFORT" ] || vibe_args+=(--thinking "$VIBE_EFFORT")
+
+# want_alias is active_model when the route is default, else the requested alias.
+# want_backend is the name on the last [[models]] row matched by alias, name, or
+# a single catalog id. The zero-spend gate already proved this home is readable.
+tribunal_vibe_resolve_expected() {
+  python3 -I -c '
+import json, os, sys, tomllib
+requested, home = sys.argv[1], sys.argv[2]
+with open(os.path.join(home, "config.toml"), "rb") as fh:
+    doc = tomllib.load(fh)
+want = doc.get("active_model") if requested == "default" else requested
+if not isinstance(want, str):
+    want = ""
+rows = [row for row in (doc.get("models") or []) if isinstance(row, dict)]
+
+def hit(row, ident):
+    if not ident:
+        return False
+    alias, name = row.get("alias"), row.get("name")
+    return (isinstance(alias, str) and alias == ident) or (isinstance(name, str) and name == ident)
+
+def last_match(ident):
+    chosen = None
+    for row in rows:
+        if hit(row, ident):
+            chosen = row
+    return chosen
+
+chosen = last_match(want)
+if chosen is None and want:
+    catalog_id = None
+    cat = os.path.join(home, "model_catalog_cache.json")
+    matched = set()
+    if os.path.isfile(cat) and not os.path.islink(cat):
+        try:
+            with open(cat, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception:
+            data = None
+        if isinstance(data, list):
+            entries = data
+        elif isinstance(data, dict):
+            entries = list(data.values())
+        else:
+            entries = []
+        for item in entries:
+            payload = item.get("payload") if isinstance(item, dict) else None
+            listed = payload.get("models") if isinstance(payload, dict) else None
+            if not isinstance(listed, list):
+                continue
+            for model in listed:
+                if not isinstance(model, dict):
+                    continue
+                mid = model.get("id")
+                aliases = model.get("aliases") if isinstance(model.get("aliases"), list) else []
+                if isinstance(mid, str) and (mid == want or want in aliases):
+                    matched.add(mid)
+        if len(matched) == 1:
+            catalog_id = next(iter(matched))
+    if catalog_id:
+        chosen = last_match(catalog_id)
+backend = ""
+if isinstance(chosen, dict) and isinstance(chosen.get("name"), str):
+    backend = chosen["name"]
+sys.stdout.write(want + "\n" + backend + "\n")
+' "$1" "$2"
+}
+
+# Exact match, or <want>-<digits/dots/hyphens> starting with a digit. Case-insensitive.
+vibe_model_matches() {
+  local want="$1" got="$2" want_l got_l tail
+  [ -n "$want" ] && [ -n "$got" ] || return 1
+  want_l="$(printf '%s' "$want" | tr '[:upper:]' '[:lower:]')"
+  got_l="$(printf '%s' "$got" | tr '[:upper:]' '[:lower:]')"
+  [ "$got_l" = "$want_l" ] && return 0
+  case "$got_l" in
+    "$want_l"-*)
+      tail="${got_l#"$want_l"-}"
+      case "$tail" in
+        [0-9]*)
+          case "$tail" in
+            *[!0-9.-]*) return 1 ;;
+            *) return 0 ;;
+          esac
+          ;;
+      esac
+      ;;
+  esac
+  return 1
+}
 
 rc=0
 (cd "$WALK_ROOT" && tribunal_leg_env VIBE_HOME MISTRAL_API_KEY -- timeout -k 10 "$RUN_TIMEOUT" \
@@ -139,10 +230,23 @@ rc=0
 terminal="$(jq -rs '[.[] | select(.type == "message" and .role == "assistant" and .outcome.type == "committed")] | last
   | [.content[]? | select(.type == "text") | .text] | join("")' "$OUT" 2>/dev/null)"
 outcome="$(jq -r '.outcome // empty' "$EXPORT_PARENT/export.json" 2>/dev/null)"
-served_model="$(jq -r '.config.model_name // .config.active_model // empty' "$EXPORT_PARENT/export.json" 2>/dev/null)"
-if [ "$rc" -ne 0 ] || [ -z "$terminal" ]; then
-  if [ "$outcome" = price_limit ] || grep -q 'Missing MISTRAL_API_KEY' "$ERR" 2>/dev/null \
-    || tribunal_plan_limited "$rc" "$OUT" "$ERR"; then
+export_active="$(jq -r '.config.active_model // empty' "$EXPORT_PARENT/export.json" 2>/dev/null)"
+export_model="$(jq -r '.config.model_name // empty' "$EXPORT_PARENT/export.json" 2>/dev/null)"
+served_model="${export_model:-$export_active}"
+# price_limit wins even when vibe exits 0. A zero exit still needs outcome finished.
+if [ "$outcome" = price_limit ]; then
+  tribunal_error_with_diagnostics vibe "plan limit: Vibe stopped at max-price 0" execution "$rc" "$OUT" "$ERR"
+  exit 0
+fi
+if [ "$rc" -eq 0 ] && [ "$outcome" != finished ]; then
+  tribunal_error_with_diagnostics vibe "Vibe exited 0 without a finished run export (outcome: ${outcome:-missing})" \
+    execution "$rc" "$OUT" "$ERR"
+  exit 0
+fi
+if [ "$rc" -ne 0 ] || [ -z "$terminal" ] || [ "$outcome" != finished ]; then
+  if grep -q 'Missing MISTRAL_API_KEY' "$ERR" 2>/dev/null; then
+    tribunal_error_with_diagnostics vibe "Vibe failed: Missing MISTRAL_API_KEY" execution "$rc" "$OUT" "$ERR"
+  elif tribunal_plan_limited "$rc" "$OUT" "$ERR"; then
     tribunal_error_with_diagnostics vibe "plan limit: Vibe execution stopped before completing (outcome: ${outcome:-missing})" \
       execution "$rc" "$OUT" "$ERR"
   else
@@ -150,29 +254,26 @@ if [ "$rc" -ne 0 ] || [ -z "$terminal" ]; then
   fi
   exit 0
 fi
-if [ -n "$served_model" ]; then
-  want_lower="$(printf '%s' "$VIBE_MODEL" | tr '[:upper:]' '[:lower:]')"
-  got_lower="$(printf '%s' "$served_model" | tr '[:upper:]' '[:lower:]')"
-  version_ok=0
-  if [ "$got_lower" = "$want_lower" ]; then
-    version_ok=1
-  else
-    case "$got_lower" in
-      "$want_lower"-*)
-        tail="${got_lower#"$want_lower"-}"
-        case "$tail" in
-          [0-9]*)
-            case "$tail" in *[!0-9.-]*) ;; *) version_ok=1 ;; esac
-            ;;
-        esac
-        ;;
-    esac
-  fi
-  if [ "$version_ok" -ne 1 ]; then
-    tribunal_error_with_diagnostics vibe "Vibe served model $served_model, not the requested $VIBE_MODEL" \
-      model_family "$rc" "$OUT" "$ERR"
-    exit 0
-  fi
+route="$(tribunal_vibe_resolve_expected "$VIBE_MODEL" "${VIBE_HOME:-${HOME}/.vibe}" 2>/dev/null || true)"
+want_alias="${route%%$'\n'*}"
+if [ "$route" = "$want_alias" ]; then
+  want_backend=""
+else
+  want_backend="${route#*$'\n'}"
+  want_backend="${want_backend%%$'\n'*}"
+fi
+model_ok=1
+if [ -n "$export_active" ] && ! vibe_model_matches "$want_alias" "$export_active"; then
+  model_ok=0
+fi
+if [ -n "$export_model" ] && ! vibe_model_matches "$want_alias" "$export_model" \
+  && ! vibe_model_matches "$want_backend" "$export_model"; then
+  model_ok=0
+fi
+if [ "$model_ok" -ne 1 ]; then
+  tribunal_error_with_diagnostics vibe "Vibe served model ${served_model:-missing}, not the requested ${want_alias:-$VIBE_MODEL}" \
+    model_family "$rc" "$OUT" "$ERR"
+  exit 0
 fi
 if [ "$MODE" = smoke ]; then
   printf '%s\n' "$terminal" | tribunal_extract_json_object \

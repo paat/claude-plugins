@@ -116,6 +116,9 @@ collect() {
     permit|reject) ;;
     *) die "invalid TRIBUNAL_GROK_RECOVERY: $grok_recovery (allowed: permit, reject)" ;;
   esac
+  # A relative VIBE_HOME must be resolved from this cwd. Worktree wrappers later
+  # cd away, and a second normalization there would open a different directory.
+  tribunal_vibe_normalize_home
   tribunal_select_panel || exit 1
   panel_size="$TRIBUNAL_SELECTED_PANEL_SIZE"
   panel_json="$TRIBUNAL_SELECTED_PANEL_JSON"
