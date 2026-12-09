@@ -189,12 +189,12 @@ validate_manifest_shape() {
           and .path=="mutation-gate.json" and (.sha256|sha) and (.bytes|uint and .>0)))
     and ((has("panel_policy")|not) or
          (.panel_policy | exact(["min_ok_legs","panel_size","panel","source"];["min_ok_legs","panel_size","panel","source"])
-          and (.min_ok_legs|type=="number" and .>=2 and .<=7 and .==floor)
-          and (.panel_size|type=="number" and .>=2 and .<=7 and .==floor)
+          and (.min_ok_legs|type=="number" and .>=2 and .<=8 and .==floor)
+          and (.panel_size|type=="number" and .>=2 and .<=8 and .==floor)
           and (.panel|type=="array"
                and ([.[].provider]|length)==([.[].provider]|unique|length)
                and all(.[]; exact(["provider","model","effort"];["provider","model","effort"])
-                 and (.provider|IN("codex","gemini","deepseek","qwen","grok","muse","claude"))
+                 and (.provider|IN("codex","gemini","deepseek","qwen","grok","muse","claude","vibe"))
                  and (.model|text)
                  and (.effort == null or (.effort|text))))
           and .source=="env"))
@@ -203,12 +203,12 @@ validate_manifest_shape() {
          and (.path|text and startswith("/")) and (.sha256|sha)
          and (.library_path|text and startswith("/")) and (.library_sha256|sha)
          and (.bundle_manifest_path|text and startswith("/")) and (.bundle_manifest_sha256|sha))
-    and (.providers|type=="array" and length==7
-         and ([.[].provider]|sort)==(["claude","codex","deepseek","gemini","grok","muse","qwen"])
+    and (.providers|type=="array" and length==8
+         and ([.[].provider]|sort)==(["claude","codex","deepseek","gemini","grok","muse","qwen","vibe"])
          and all(.[];
            exact(["provider","status","wrapper","artifact","started_at","finished_at","exit_code","stderr","containment"];
                  ["provider","status","wrapper","artifact","started_at","finished_at","exit_code","stderr"])
-           and (.provider|IN("codex","gemini","deepseek","qwen","grok","muse","claude"))
+           and (.provider|IN("codex","gemini","deepseek","qwen","grok","muse","claude","vibe"))
            and (.status|IN("ok","failed","disabled"))
            and (.wrapper|exact(["path","sha256"];["path","sha256"])
                 and (.path|text and startswith("/")) and (.sha256|sha))
@@ -233,7 +233,8 @@ validate_arbitration() {
     --slurpfile qwen "$dir/providers/qwen.json" --slurpfile grok "$dir/providers/grok.json" \
     --slurpfile muse "$dir/providers/muse.json" \
     --slurpfile claude "$dir/providers/claude.json" \
-    '{codex:$codex[0],gemini:$gemini[0],deepseek:$deepseek[0],qwen:$qwen[0],grok:$grok[0],muse:$muse[0],claude:$claude[0]}')"
+    --slurpfile vibe "$dir/providers/vibe.json" \
+    '{codex:$codex[0],gemini:$gemini[0],deepseek:$deepseek[0],qwen:$qwen[0],grok:$grok[0],muse:$muse[0],claude:$claude[0],vibe:$vibe[0]}')"
   if jq -e 'has("ignored_paths")' "$manifest" >/dev/null; then
     ignored_paths="$(jq -c . "$dir/ignored-paths.json")"
   else
@@ -272,7 +273,7 @@ validate_arbitration() {
                  or ($deleted_paths | any(.[]; .path == $finding.file))
                  or ($mutation_gate | any(.[]; .path == $finding.file))
                else
-                 ($p | IN("codex","gemini","deepseek","qwen","grok","muse","claude"))
+                 ($p | IN("codex","gemini","deepseek","qwen","grok","muse","claude","vibe"))
                  and $statuses[$p] == "ok"
                  and (($evidence[$p].findings // []) | any(.[]; .file == $finding.file))
                end))
@@ -323,14 +324,15 @@ validate_arbitration() {
           and .severity == "high")))
     and (.scope_findings|type=="array" and all(.[];scope) and ([.[].id]|length)==([.[].id]|unique|length))
     and (.findings as $final_findings | .provider_assessment
-         | exact(["codex","gemini","deepseek","qwen","grok","muse","claude"];
-                 ["codex","gemini","deepseek","qwen","grok","muse","claude"])
+         | exact(["codex","gemini","deepseek","qwen","grok","muse","claude","vibe"];
+                 ["codex","gemini","deepseek","qwen","grok","muse","claude","vibe"])
          and (.codex|assessment("codex";$final_findings))
          and (.gemini|assessment("gemini";$final_findings))
          and (.deepseek|assessment("deepseek";$final_findings))
          and (.qwen|assessment("qwen";$final_findings)) and (.grok|assessment("grok";$final_findings))
          and (.muse|assessment("muse";$final_findings))
-         and (.claude|assessment("claude";$final_findings)))
+         and (.claude|assessment("claude";$final_findings))
+         and (.vibe|assessment("vibe";$final_findings)))
     and (.conflicts_resolved|type=="array" and all(.[];type=="string")) and (.summary|text)
     and (if .tribunal_verdict.decision=="APPROVE" then
       (([$statuses[]|select(.=="ok")]|length) >= $min_ok_legs)

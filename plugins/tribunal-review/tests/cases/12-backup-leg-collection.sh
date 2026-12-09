@@ -219,7 +219,7 @@ else
   bash "$(dirname "$0")/fixture-review.sh" muse
 fi
 EOF
-  for provider in gemini qwen grok; do
+  for provider in gemini qwen grok vibe; do
     printf '#!/usr/bin/env bash\nprintf "%%s\\n" %s\n' \
       "'{\"provider\":\"$provider\",\"status\":\"disabled\",\"note\":\"fixture disabled\"}'" > "$plugin/scripts/run-$provider-review.sh"
   done
@@ -512,7 +512,7 @@ EOF
       [ "$ec" -eq 0 ] || return 1
       jq -e --argjson expected "$expected" --arg muse "$muse_status" '
         ([.providers[] | {key:.provider,value:.status}] | from_entries) as $actual
-        | $actual == ({gemini:"disabled",qwen:"disabled",grok:"disabled",muse:$muse} + $expected)
+        | $actual == ({gemini:"disabled",qwen:"disabled",grok:"disabled",vibe:"disabled",muse:$muse} + $expected)
       ' "$collection/manifest.json" >/dev/null || return 1
       manifest_sha="$(jq -r .manifest_sha256 "$work/collect-$n.json")"
       fixture_finalize() {

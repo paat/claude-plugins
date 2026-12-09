@@ -213,6 +213,7 @@ wrapper_for_provider() {
     grok) printf '%s/run-grok-review.sh\n' "$SCRIPT_DIR" ;;
     muse) printf '%s/run-muse-review.sh\n' "$SCRIPT_DIR" ;;
     claude) printf '%s/run-claude-review.sh\n' "$SCRIPT_DIR" ;;
+    vibe) printf '%s/run-vibe-review.sh\n' "$SCRIPT_DIR" ;;
     *) die "unknown provider: $1" ;;
   esac
 }

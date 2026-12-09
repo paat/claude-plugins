@@ -21,6 +21,13 @@ INSTALLATION_SCOPE_PHRASES = (
     "Install for you, in this repo only",
 )
 
+SHARED_SCRIPT_COPIES = (
+    (
+        Path("plugins/multi-model-orchestrator/scripts/lib-vibe-price.sh"),
+        Path("plugins/tribunal-review/scripts/lib-vibe-price.sh"),
+    ),
+)
+
 NON_POSIX_DEPS = {
     "codex": ("codex", "codex cli"),
     "curl": ("curl",),
@@ -125,6 +132,8 @@ def main() -> int:
         if name not in manifest_by_name:
             errors.append(f"{rel(MARKETPLACE_PATH)}: entry {name!r} has no plugin manifest")
 
+    check_shared_script_copies(REPO_ROOT, errors)
+
     if errors:
         for error in errors:
             print(f"error: {error}", file=sys.stderr)
@@ -228,6 +237,38 @@ def check_documented_dependencies(
                 f"{plugin_name}: dependency {dep!r} is referenced by scripts/hooks but "
                 f"not documented in {rel(readme_path)}"
             )
+
+
+def check_shared_script_copies(
+    repo_root: Path,
+    errors: list[str],
+    pairs: tuple[tuple[Path, Path], ...] = SHARED_SCRIPT_COPIES,
+) -> None:
+    for left_rel, right_rel in pairs:
+        resolved: list[tuple[str, Path]] = []
+        invalid = False
+        for rel_path in (left_rel, right_rel):
+            path = repo_root / rel_path
+            label = _shared_script_label(repo_root, rel_path, path)
+            if path.is_symlink() or not path.is_file():
+                errors.append(f"{label}: shared script copy must be a regular file")
+                invalid = True
+                continue
+            resolved.append((label, path))
+        if invalid:
+            continue
+        (left_label, left_path), (right_label, right_path) = resolved
+        if left_path.read_bytes() != right_path.read_bytes():
+            errors.append(f"shared script copies differ: {left_label} and {right_label}")
+
+
+def _shared_script_label(repo_root: Path, rel_path: Path, path: Path) -> str:
+    if not rel_path.is_absolute():
+        return rel_path.as_posix()
+    try:
+        return path.relative_to(repo_root).as_posix()
+    except ValueError:
+        return rel(path)
 
 
 def check_test_entrypoint(plugin_name: str, plugin_dir: Path, errors: list[str]) -> None:

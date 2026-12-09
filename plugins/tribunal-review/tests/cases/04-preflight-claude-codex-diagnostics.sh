@@ -747,7 +747,7 @@ EOF
 
   # Invalid values → exit 2 naming the key (including 1: one-leg APPROVE rejected); unset → floor 2.
   local bad
-  for bad in 0 1 8 abc 9; do
+  for bad in 0 1 abc 9; do
     ec=0
     (
       cd "$work"

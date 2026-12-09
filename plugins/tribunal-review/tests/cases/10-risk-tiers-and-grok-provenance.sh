@@ -15,7 +15,7 @@ EOF
   chmod +x "$fake/"*
   select_panel() (
     local p upper
-    for p in codex claude grok muse deepseek gemini qwen; do
+    for p in codex claude grok muse deepseek gemini qwen vibe; do
       upper="${p^^}"
       unset "TRIBUNAL_$upper" "TRIBUNAL_${upper}_MODEL" "TRIBUNAL_${upper}_EFFORT"
     done
@@ -28,14 +28,14 @@ EOF
       {panel:$panel,backups:($backups|split("\n")|map(select(length>0))),
        toggles:{codex:env.TRIBUNAL_CODEX,claude:env.TRIBUNAL_CLAUDE,
          grok:env.TRIBUNAL_GROK,muse:env.TRIBUNAL_MUSE,deepseek:env.TRIBUNAL_DEEPSEEK,
-         gemini:env.TRIBUNAL_GEMINI,qwen:env.TRIBUNAL_QWEN}}'
+         gemini:env.TRIBUNAL_GEMINI,qwen:env.TRIBUNAL_QWEN,vibe:env.TRIBUNAL_VIBE}}'
   )
   out="$(select_panel)"
   tr_check "default selection runs the T2 Codex Claude Gemini panel and disables every other provider" jqe '
     .panel == [{provider:"codex",model:"gpt-6.2-sol",effort:"medium"},
       {provider:"claude",model:"claude-sonnet-5-5",effort:"medium"},
       {provider:"gemini",model:"gemini-4-hydrogen-medium",effort:null}]
-    and .toggles == {codex:"on",claude:"on",gemini:"on",grok:"off",muse:"off",deepseek:"off",qwen:"off"}' <<< "$out"
+    and .toggles == {codex:"on",claude:"on",gemini:"on",grok:"off",muse:"off",deepseek:"off",qwen:"off",vibe:"off"}' <<< "$out"
   tr_check "default backup order uses the remaining available T2 rows" jqe \
     '.backups == ["grok","muse","deepseek","qwen"]' <<< "$out"
   out="$(select_panel TRIBUNAL_RISK=T3)"
@@ -73,7 +73,7 @@ EOF
   tr_check "TRIBUNAL_PANEL_SIZE=2 selects exactly two legs" jqe \
     '[.panel[].provider] == ["codex","claude"]' <<< "$out"
   invalid_panel_sizes() {
-    for bad in 1 8 9 invalid; do
+    for bad in 1 0 9 invalid; do
       if select_panel TRIBUNAL_PANEL_SIZE="$bad" > /dev/null 2> "$work/invalid.err"; then return 1; fi
       grep -q 'TRIBUNAL_PANEL_SIZE' "$work/invalid.err" || return 1
     done

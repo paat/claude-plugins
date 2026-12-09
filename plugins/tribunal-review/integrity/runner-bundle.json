@@ -2,19 +2,19 @@
   "files": [
     {
       "path": "schemas/review-output.json",
-      "sha256": "2aaf4cbec57f5f263f170d9a3ec0bbf66889befe5db06b038f4ecb586438f357"
+      "sha256": "bf07fba38631bae3972348863a51dfaf300880e46b960352cc9eb4c67ab17554"
     },
     {
       "path": "scripts/check-runner-bundle.sh",
-      "sha256": "9d196cc5b0c248ff17ffa06fb906a39bf911a62797aa118ae532816fd7eab03f"
+      "sha256": "02127757a785ecfcc12b7ed8910e3e15201c4b25ab5f6c2873a73c120ca6c55f"
     },
     {
       "path": "scripts/collect-review-evidence.sh",
-      "sha256": "e91f242818417587fa9c99a4339f59e210027db82604c61bd0b27b53444ad031"
+      "sha256": "947e4a0fbdec2bcf06690246a42c3f8c0a5c61c7c464b0004ecc51abd184ebb4"
     },
     {
       "path": "scripts/collector-containment.sh",
-      "sha256": "e04c16a3f36327da1d2436b39c7a00ff5b95a6201de862f96a6625cc083fca89"
+      "sha256": "d077af84448b6663dc2c85ca4855406f41dc876fe4df70c83fae9cd475c2269c"
     },
     {
       "path": "scripts/collector-git-surface.sh",
@@ -26,7 +26,7 @@
     },
     {
       "path": "scripts/collector-validate.sh",
-      "sha256": "6cb471145911289da1b240a7caded294ddb0d7c17f19201610daba8f0c354639"
+      "sha256": "519e9b557842225a43604000d0d3095f25fae60d4b2c7ef41429dce076657624"
     },
     {
       "path": "scripts/dsh-review.patch.yml",
@@ -34,7 +34,7 @@
     },
     {
       "path": "scripts/generate-runner-bundle.sh",
-      "sha256": "d9c6fa7b0dc32de2a162820f16e0afd2b0ec803370d69b50b62588173eb444b2"
+      "sha256": "9300b88b88bf2559aa0db15139b9191280aa37ef2bd12709a656433c8ab9cbff"
     },
     {
       "path": "scripts/lib-output.sh",
@@ -42,7 +42,7 @@
     },
     {
       "path": "scripts/lib-panel.sh",
-      "sha256": "d294bd397292dee9ad0f2ed36d51a17146c3265c3ab846c76a6b15fcd8082d03"
+      "sha256": "1f1aad447dc760b8c17ed2b68aebe517e908e86995b659ea9860e5e9e018b84d"
     },
     {
       "path": "scripts/lib-policy-gates.sh",
@@ -57,12 +57,16 @@
       "sha256": "d38816ea307d5e6bed7f247350f814aeaa5961d807119830d002260e5c72599c"
     },
     {
+      "path": "scripts/lib-vibe-price.sh",
+      "sha256": "af26086a8599983256d4d837aa24b1697be1e2dd54ac60badad4d3a0d4afd73a"
+    },
+    {
       "path": "scripts/lib.sh",
-      "sha256": "f70878a5cde821ec3991a865d1a88c00418632378ee1c0b10d895e305544c073"
+      "sha256": "53f3061ce9ce2a6ec03f7aedfe202405efe7fa866fbb33f650ec965ed12a79dc"
     },
     {
       "path": "scripts/review-panel.tsv",
-      "sha256": "e9ec560f6f1d9843b64a5bb1f69a9ffbe5d0f87d84f1e7e364122beb77269470"
+      "sha256": "f5b254d7cdc52358285a8fa60b37043a311f4f73eb30382c89f4daf4312b9282"
     },
     {
       "path": "scripts/run-claude-review.sh",
@@ -91,6 +95,10 @@
     {
       "path": "scripts/run-qwen-review.sh",
       "sha256": "be514060ec174a806cffd3a8cb006219eb78320caebb1159fd564a0927aaf760"
+    },
+    {
+      "path": "scripts/run-vibe-review.sh",
+      "sha256": "d24e480635a7feacae98a80cc02930395a95e3139f05f66282cb79654e5d2a21"
     }
   ],
   "plugin": "tribunal-review",

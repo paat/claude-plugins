@@ -112,5 +112,66 @@ class TestEntrypointTests(unittest.TestCase):
         self.assertEqual(self.run_check(create_runner=True, mode=0o755), [])
 
 
+class SharedScriptCopiesTests(unittest.TestCase):
+    LEFT = Path("plugins/multi-model-orchestrator/scripts/lib-vibe-price.sh")
+    RIGHT = Path("plugins/tribunal-review/scripts/lib-vibe-price.sh")
+
+    def run_check(self, setup) -> list[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            setup(root)
+            errors: list[str] = []
+            CHECKER.check_shared_script_copies(root, errors, ((self.LEFT, self.RIGHT),))
+            return errors
+
+    def test_accepts_matching_regular_files(self) -> None:
+        def setup(root: Path) -> None:
+            payload = b"#!/usr/bin/env bash\necho same\n"
+            for rel_path in (self.LEFT, self.RIGHT):
+                path = root / rel_path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(payload)
+
+        self.assertEqual(self.run_check(setup), [])
+
+    def test_rejects_drifted_bytes(self) -> None:
+        def setup(root: Path) -> None:
+            for rel_path, payload in ((self.LEFT, b"left\n"), (self.RIGHT, b"right\n")):
+                path = root / rel_path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(payload)
+
+        errors = self.run_check(setup)
+        self.assertEqual(len(errors), 1)
+        self.assertIn(self.LEFT.as_posix(), errors[0])
+        self.assertIn(self.RIGHT.as_posix(), errors[0])
+
+    def test_rejects_missing_or_non_regular_file(self) -> None:
+        def setup(root: Path) -> None:
+            left = root / self.LEFT
+            left.parent.mkdir(parents=True)
+            left.write_bytes(b"only-left\n")
+            missing_parent = root / self.RIGHT.parent
+            missing_parent.mkdir(parents=True)
+            (missing_parent / "not-a-file").mkdir()
+
+        errors = self.run_check(setup)
+        self.assertGreaterEqual(len(errors), 1)
+        self.assertTrue(any(self.RIGHT.as_posix() in error for error in errors))
+
+    def test_rejects_symlink(self) -> None:
+        def setup(root: Path) -> None:
+            left = root / self.LEFT
+            left.parent.mkdir(parents=True)
+            left.write_bytes(b"payload\n")
+            right = root / self.RIGHT
+            right.parent.mkdir(parents=True)
+            right.symlink_to(left)
+
+        errors = self.run_check(setup)
+        self.assertGreaterEqual(len(errors), 1)
+        self.assertTrue(any(self.RIGHT.as_posix() in error for error in errors))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,7 @@ for script in \
   scripts/run-grok-review.sh \
   scripts/run-muse-review.sh \
   scripts/run-claude-review.sh \
+  scripts/run-vibe-review.sh \
   scripts/collect-review-evidence.sh \
   scripts/collector-git-surface.sh \
   scripts/collector-containment.sh \
@@ -35,6 +36,8 @@ do
   assert_executable "$script executable" "$script"
   assert_bash_n "$script parses" "$script"
 done
+assert_file "vibe price gate exists" "scripts/lib-vibe-price.sh"
+assert_bash_n "vibe price gate parses" "scripts/lib-vibe-price.sh"
 assert_file "review panel table exists" "scripts/review-panel.tsv"
 assert_grep "diff_stat oid schema accepts sha256 ids" "scripts/collector-validate.sh" '{64}'
 assert_file "structured review schema exists" "schemas/review-output.json"
@@ -127,11 +130,12 @@ assert_json_field "gemini disabled JSON" "bash '$PLUGIN_ROOT/scripts/run-gemini-
 assert_json_field "qwen disabled JSON" "bash '$PLUGIN_ROOT/scripts/run-qwen-review.sh' | jq -e '.provider==\"qwen\" and .status==\"disabled\"'"
 assert_json_field "grok disabled JSON" "TRIBUNAL_GROK=off bash '$PLUGIN_ROOT/scripts/run-grok-review.sh' | jq -e '.provider==\"grok\" and .status==\"disabled\"'"
 assert_json_field "claude disabled JSON" "TRIBUNAL_CLAUDE=off bash '$PLUGIN_ROOT/scripts/run-claude-review.sh' | jq -e '.provider==\"claude\" and .status==\"disabled\"'"
+assert_json_field "vibe disabled JSON" "TRIBUNAL_VIBE=off bash '$PLUGIN_ROOT/scripts/run-vibe-review.sh' | jq -e '.provider==\"vibe\" and .status==\"disabled\"'"
 
 echo "Finding position validation:"
 assert_grep "lib defines line-bounds validator" "scripts/lib-output.sh" "tribunal_line_check()"
 assert_grep "line check derives NUL-delimited changed paths from pinned range" "scripts/lib-output.sh" 'diff --name-only -z "$base_oid...$head_oid"'
-for runner in run-codex-review.sh run-claude-review.sh run-gemini-review.sh run-qwen-review.sh run-grok-review.sh run-muse-review.sh run-deepseek-review.sh; do
+for runner in run-codex-review.sh run-claude-review.sh run-gemini-review.sh run-qwen-review.sh run-grok-review.sh run-muse-review.sh run-deepseek-review.sh run-vibe-review.sh; do
   assert_grep "$runner passes pinned range to line check" "scripts/$runner" 'tribunal_line_check "$REPO_ROOT" "$DIFF_STAT"'
   assert_grep "$runner stamps the reviewed range" "scripts/$runner" "tribunal_stamp_diff_stat"
   assert_grep "$runner takes the range off disk before the provider runs" "scripts/$runner" 'DIFF_STAT="$(tribunal_take_diff_stat "$DIFF_FILE")"'

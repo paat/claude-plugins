@@ -6,8 +6,110 @@ tribunal_deepseek_model() {
   printf '%s\n' "${TRIBUNAL_DEEPSEEK_MODEL:-deepseek-v4-pro}"
 }
 
+tribunal_vibe_model() {
+  printf '%s\n' "${TRIBUNAL_VIBE_MODEL:-mistral-large-4}"
+}
+
+# Drop vibe_* from this process (any case) except VIBE_HOME. ${name^^} follows
+# the locale (tr_TR maps i to İ), so match the ASCII spelling.
+tribunal_vibe_scrub_env() {
+  local name
+  local -a drop=()
+  while IFS= read -r name; do
+    [ "$name" = VIBE_HOME ] && continue
+    case "$name" in
+      [Vv][Ii][Bb][Ee]_*) drop+=("$name") ;;
+    esac
+  done < <(compgen -v)
+  [ "${#drop[@]}" -eq 0 ] || unset "${drop[@]}"
+}
+
+# Empty VIBE_HOME falls back to $HOME/.vibe. A relative home is rewritten to an
+# absolute path so the gate and the launch open the same directory.
+tribunal_vibe_normalize_home() {
+  if [ -n "${VIBE_HOME+x}" ] && [ -z "$VIBE_HOME" ]; then
+    unset VIBE_HOME
+    return 0
+  fi
+  if [ -n "${VIBE_HOME:-}" ] && [[ "$VIBE_HOME" != /* ]]; then
+    export VIBE_HOME="$(cd -- "$VIBE_HOME" 2>/dev/null && pwd -P || printf '%s/%s' "$PWD" "$VIBE_HOME")"
+  fi
+}
+
+# True when ${VIBE_HOME:-$HOME/.vibe}/.env holds a usable MISTRAL_API_KEY.
+# The last assignment wins. A symlink is refused. Empty or whitespace-only
+# values hold no key.
+tribunal_vibe_dotenv_key() {
+  local env_file="${VIBE_HOME:-${HOME}/.vibe}/.env"
+  [ -f "$env_file" ] && [ -r "$env_file" ] && [ ! -L "$env_file" ] || return 1
+  awk '
+    { line = $0; sub(/\r$/, "", line) }
+    {
+      s = line; sub(/^[ \t]+/, "", s)
+      sub(/^export[ \t]+/, "", s)
+      if (s !~ /^MISTRAL_API_KEY([ \t]*=|$)/) next
+      if (s !~ /=/) next
+      val = s; sub(/^[^=]*=[ \t]*/, "", val)
+      if (val ~ /^"/) {
+        rest = substr(val, 2); pos = index(rest, "\"")
+        if (pos == 0) next
+        val = substr(rest, 1, pos - 1)
+      } else if (val ~ /^'"'"'/) {
+        rest = substr(val, 2); pos = index(rest, "'"'"'")
+        if (pos == 0) next
+        val = substr(rest, 1, pos - 1)
+      } else {
+        sub(/[ \t]+#.*$/, "", val)
+        sub(/[ \t]+$/, "", val)
+      }
+      seen = 1; keyval = val
+    }
+    END { exit !(seen && keyval ~ /[^ \t]/) }
+  ' "$env_file"
+}
+
+# MISTRAL_API_KEY in the environment shadows the file. A whitespace-only value
+# is a failure even when .env holds a key.
+tribunal_vibe_auth_available() {
+  if [ -n "${MISTRAL_API_KEY:+x}" ]; then
+    case "$MISTRAL_API_KEY" in
+      *[![:space:]]*) return 0 ;;
+    esac
+    printf 'vibe is not configured: MISTRAL_API_KEY is set but blank (run `vibe --setup` once)\n'
+    return 1
+  fi
+  if tribunal_vibe_dotenv_key; then
+    return 0
+  fi
+  printf 'vibe is not configured: MISTRAL_API_KEY is unset and no key entry exists in ${VIBE_HOME:-$HOME/.vibe}/.env (run `vibe --setup` once)\n'
+  return 1
+}
+
+# Installed, authenticated, and a verified zero-price user route. Paid or
+# unverified Vibe never counts toward panel seats or backup quorum. The scrub
+# runs in a subshell so the caller keeps its own environment.
+tribunal_vibe_available() {
+  command -v vibe >/dev/null 2>&1 || { printf 'Vibe CLI (vibe) not on PATH\n'; return 1; }
+  local model repo_dir note
+  model="${1:-$(tribunal_vibe_model)}"
+  if [ "$#" -ge 2 ]; then
+    repo_dir="$2"
+  else
+    repo_dir="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  fi
+  note="$(
+    tribunal_vibe_scrub_env
+    tribunal_vibe_normalize_home
+    if ! auth_note="$(tribunal_vibe_auth_available)"; then
+      printf '%s\n' "$auth_note"
+      exit 1
+    fi
+    mmo_vibe_require_free_route "$model" "$repo_dir" 2>&1
+  )" || { printf '%s\n' "$note"; return 1; }
+}
+
 # Per-environment APPROVE floor (issue #519). Unset/empty ⇒ 2; otherwise an
-# integer in 2..7 (seven legs exist, so a floor of 8 could never pass).
+# integer in 2..8 (eight legs exist, so a floor of 9 could never pass).
 # A 1-leg APPROVE is never permitted.
 tribunal_min_ok_legs() {
   local raw="${TRIBUNAL_MIN_OK_LEGS:-}"
@@ -17,17 +119,17 @@ tribunal_min_ok_legs() {
   fi
   case "$raw" in
     1)
-      printf 'invalid TRIBUNAL_MIN_OK_LEGS value: 1 (a one-leg APPROVE is not allowed; want integer 2..7)\n' >&2
+      printf 'invalid TRIBUNAL_MIN_OK_LEGS value: 1 (a one-leg APPROVE is not allowed; want integer 2..8)\n' >&2
       return 1
       ;;
-    [2-7]) printf '%s\n' "$raw"; return 0 ;;
+    [2-8]) printf '%s\n' "$raw"; return 0 ;;
   esac
-  printf 'invalid TRIBUNAL_MIN_OK_LEGS value: %s (want integer 2..7)\n' "$raw" >&2
+  printf 'invalid TRIBUNAL_MIN_OK_LEGS value: %s (want integer 2..8)\n' "$raw" >&2
   return 1
 }
 
-# Selected panel size (environment only). Unset/empty ⇒ 3; otherwise 2..7
-# (seven legs exist, so a panel of 8 could never seat).
+# Selected panel size (environment only). Unset/empty ⇒ 3; otherwise 2..8
+# (eight legs exist, so a panel of 9 could never seat).
 tribunal_panel_size() {
   local raw="${TRIBUNAL_PANEL_SIZE:-}"
   if [ -z "$raw" ]; then
@@ -35,9 +137,9 @@ tribunal_panel_size() {
     return 0
   fi
   case "$raw" in
-    [2-7]) printf '%s\n' "$raw"; return 0 ;;
+    [2-8]) printf '%s\n' "$raw"; return 0 ;;
   esac
-  printf 'invalid TRIBUNAL_PANEL_SIZE value: %s (want integer 2..7)\n' "$raw" >&2
+  printf 'invalid TRIBUNAL_PANEL_SIZE value: %s (want integer 2..8)\n' "$raw" >&2
   return 1
 }
 
@@ -90,8 +192,8 @@ tribunal_backup_legs() {
   IFS=, read -r -a legs <<< "$raw"
   for leg in ${legs[@]+"${legs[@]}"}; do
     case "$leg" in
-      codex|gemini|deepseek|qwen|grok|muse|claude) ;;
-      *) printf 'invalid TRIBUNAL_BACKUP_LEGS entry: %s (want codex, gemini, deepseek, qwen, grok, muse, claude, or off)\n' "$leg" >&2; return 1 ;;
+      codex|gemini|deepseek|qwen|grok|muse|claude|vibe) ;;
+      *) printf 'invalid TRIBUNAL_BACKUP_LEGS entry: %s (want codex, gemini, deepseek, qwen, grok, muse, claude, vibe, or off)\n' "$leg" >&2; return 1 ;;
     esac
     case "$seen" in *" $leg "*) printf 'duplicate TRIBUNAL_BACKUP_LEGS entry: %s\n' "$leg" >&2; return 1 ;; esac
     seen="$seen$leg "
@@ -149,12 +251,19 @@ tribunal_backup_installed() {
     deepseek) tribunal_deepseek_available >/dev/null ;;
     gemini) command -v agy >/dev/null 2>&1 && tribunal_gemini_available >/dev/null ;;
     qwen) command -v qwen >/dev/null 2>&1 ;;
+    vibe)
+      if [ "$#" -ge 2 ]; then
+        tribunal_vibe_available "${2:-}" "${3:-}" >/dev/null
+      else
+        tribunal_vibe_available >/dev/null
+      fi
+      ;;
     *) return 1 ;;
   esac
 }
 
 # Select the active review panel and backup order from review-panel.tsv for the
-# effective risk tier (default T2). Exports TRIBUNAL_<P>=on|off for all 7 providers
+# effective risk tier (default T2). Exports TRIBUNAL_<P>=on|off for all 8 providers
 # and TRIBUNAL_<P>_MODEL / TRIBUNAL_<P>_EFFORT for selected and backup rows unless
 # already set by the operator. Sets TRIBUNAL_SELECTED_PANEL_SIZE,
 # TRIBUNAL_SELECTED_PANEL_JSON, TRIBUNAL_SELECTED_BACKUPS, and TRIBUNAL_EXPLICIT_OFF.
@@ -175,15 +284,15 @@ tribunal_select_panel() {
     return 1
   fi
 
-  for p in codex gemini deepseek qwen grok muse claude; do
+  for p in codex gemini deepseek qwen grok muse claude vibe; do
     upper="${p^^}"
     toggle_var="TRIBUNAL_${upper}"
     toggle_val="${!toggle_var:-}"
     case "$toggle_val" in
       '') ;;
       auto)
-        if [ "$p" != gemini ]; then
-          printf 'invalid %s value: auto (only TRIBUNAL_GEMINI accepts auto; want on or off)\n' "$toggle_var" >&2
+        if [ "$p" != gemini ] && [ "$p" != vibe ]; then
+          printf 'invalid %s value: auto (only TRIBUNAL_GEMINI and TRIBUNAL_VIBE accept auto; want on or off)\n' "$toggle_var" >&2
           return 1
         fi
         ;;
@@ -227,7 +336,7 @@ tribunal_select_panel() {
         ;;
     esac
     case "$row_provider" in
-      codex|gemini|deepseek|qwen|grok|muse|claude) ;;
+      codex|gemini|deepseek|qwen|grok|muse|claude|vibe) ;;
       *)
         printf 'invalid review panel row at %s:%d (bad provider: %s)\n' "$panel_file" "$lineno" "$row_provider" >&2
         return 1
@@ -251,13 +360,18 @@ tribunal_select_panel() {
 
   for p in ${row_providers[@]+"${row_providers[@]}"}; do
     case "$explicit_off" in *" $p "*) continue ;; esac
-    if tribunal_backup_installed "$p"; then
+    if [ "$p" = vibe ]; then
+      # The panel row's model, not the hardcoded mistral-large-4 default.
+      if tribunal_backup_installed "$p" "${TRIBUNAL_VIBE_MODEL:-${row_models[vibe]:-}}" "$(git rev-parse --show-toplevel 2>/dev/null || true)"; then
+        avail_set="${avail_set}${p} "
+      fi
+    elif tribunal_backup_installed "$p"; then
       avail_set="${avail_set}${p} "
     fi
   done
 
   local forced_count=0 remaining_seats=0
-  for p in codex gemini deepseek qwen grok muse claude; do
+  for p in codex gemini deepseek qwen grok muse claude vibe; do
     case "$forced_set" in *" $p "*) forced_count=$((forced_count + 1)) ;; esac
   done
   if [ "$panel_size" -gt "$forced_count" ]; then
@@ -285,7 +399,7 @@ tribunal_select_panel() {
     esac
   done
 
-  for p in codex gemini deepseek qwen grok muse claude; do
+  for p in codex gemini deepseek qwen grok muse claude vibe; do
     case "$forced_set" in
       *" $p "*)
         case "$selected_set" in
@@ -307,7 +421,7 @@ tribunal_select_panel() {
     active_or_backup="${active_or_backup}${p} "
   done
 
-  for p in codex gemini deepseek qwen grok muse claude; do
+  for p in codex gemini deepseek qwen grok muse claude vibe; do
     upper="${p^^}"
     case "$selected_set" in
       *" $p "*) export "TRIBUNAL_${upper}=on" ;;

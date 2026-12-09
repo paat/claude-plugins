@@ -221,7 +221,7 @@ DIFF_STAT="$(tribunal_take_diff_stat "$DIFF_FILE")"
 printf '%s\n' '{"provider":"grok","model":"fixture","files_examined":[],"findings":[],"summary":{"total_findings":0,"critical":0,"high":0,"medium":0,"low":0,"quality_score":10,"verdict":"APPROVE"}}' \
   | tribunal_stamp_diff_stat "$DIFF_STAT"
 EOF
-  for provider in gemini qwen muse; do
+  for provider in gemini qwen muse vibe; do
     cat > "$plugin/scripts/run-$provider-review.sh" <<EOF
 #!/usr/bin/env bash
 printf '%s\\n' '{"provider":"$provider","status":"disabled","note":"fixture disabled"}'
@@ -286,7 +286,8 @@ EOF
     "qwen":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"},
     "grok":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"failed"},
     "muse":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"},
-    "claude":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"ok"}
+    "claude":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"ok"},
+    "vibe":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"}
   },
   "conflicts_resolved":[],"summary":"Blind leg must block the 0.95 shortcut."
 }
@@ -609,7 +610,7 @@ base="$(git rev-parse --verify "${TRIBUNAL_BASE_REF}^{commit}")"
 head="$(git rev-parse --verify 'HEAD^{commit}')"
 printf '%s\n' "{\"provider\":\"codex\",\"model\":\"fixture\",\"files_examined\":[\"app.txt\"],\"findings\":[],\"summary\":{\"total_findings\":0,\"critical\":0,\"high\":0,\"medium\":0,\"low\":0,\"quality_score\":10,\"verdict\":\"APPROVE\"},\"diff_stat\":{\"files_changed\":1,\"insertions\":1,\"deletions\":0,\"base\":\"$TRIBUNAL_BASE_REF\",\"base_oid\":\"$base\",\"head_oid\":\"$head\",\"truncated\":false}}"
 EOF
-  for provider in gemini qwen grok muse claude; do
+  for provider in gemini qwen grok muse claude vibe; do
     cat > "$plugin/scripts/run-$provider-review.sh" <<EOF
 #!/usr/bin/env bash
 printf '%s\\n' '{"provider":"$provider","status":"disabled","note":"fixture disabled"}'
@@ -679,7 +680,8 @@ EOF
     "qwen":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"},
     "grok":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"},
     "muse":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"},
-    "claude":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"}
+    "claude":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"},
+    "vibe":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"}
   },
   "conflicts_resolved":[],"summary":"No blocking findings."
 }
@@ -715,7 +717,7 @@ EOF_GROK
         --output "$collection" > "$work/collect-recovery.json"
     manifest_sha="$(jq -r .manifest_sha256 "$work/collect-recovery.json")"
     if jq -e --arg policy "$recovery_policy" --arg status "$recovery_status" '
-      .grok_recovery==$policy and .panel_policy.min_ok_legs==2 and (.providers|length)==7
+      .grok_recovery==$policy and .panel_policy.min_ok_legs==2 and (.providers|length)==8
       and any(.providers[]; .provider=="grok" and .status==$status)' "$collection/manifest.json" >/dev/null \
       && { [ "$recovery_policy" = permit ] || jq -e '.error|contains("grok_recovery_rejected")' "$collection/providers/grok.json" >/dev/null; }; then
       echo -e "  ${GREEN}PASS${NC} collector seals $recovery_policy recovery policy, named status and unchanged panel floor"; PASS=$((PASS+1))

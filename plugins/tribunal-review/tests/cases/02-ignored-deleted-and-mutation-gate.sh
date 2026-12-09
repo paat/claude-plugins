@@ -394,7 +394,7 @@ head="$(git rev-parse --verify 'HEAD^{commit}')"
 printf '%s\n' "{\"provider\":\"codex\",\"model\":\"fixture\",\"files_examined\":[\"app.txt\"],\"findings\":[],\"summary\":{\"total_findings\":0,\"critical\":0,\"high\":0,\"medium\":0,\"low\":0,\"quality_score\":10,\"verdict\":\"APPROVE\",\"note\":\"native review (codex exec review) fed the verdict pass\"},\"diff_stat\":{\"files_changed\":1,\"insertions\":0,\"deletions\":1,\"base\":\"$TRIBUNAL_BASE_REF\",\"base_oid\":\"$base\",\"head_oid\":\"$head\",\"truncated\":false}}"
 EOF
   sed 's/"provider":"codex"/"provider":"claude"/' "$plugin/scripts/run-codex-review.sh" > "$plugin/scripts/run-claude-review.sh"
-  for provider in gemini qwen grok muse; do
+  for provider in gemini qwen grok muse vibe; do
     cat > "$plugin/scripts/run-$provider-review.sh" <<EOF
 #!/usr/bin/env bash
 printf '%s\\n' '{"provider":"$provider","status":"disabled","note":"fixture disabled"}'
@@ -460,7 +460,8 @@ EOF
     "qwen":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"},
     "grok":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"},
     "muse":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"},
-    "claude":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"ok"}
+    "claude":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"ok"},
+    "vibe":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"}
   },
   "conflicts_resolved":[],"summary":"No blocking findings."
 }
@@ -595,7 +596,7 @@ head="$(git rev-parse --verify 'HEAD^{commit}')"
 printf '%s\n' "{\"provider\":\"codex\",\"model\":\"fixture\",\"files_examined\":[\"app.txt\"],\"findings\":[],\"summary\":{\"total_findings\":0,\"critical\":0,\"high\":0,\"medium\":0,\"low\":0,\"quality_score\":10,\"verdict\":\"APPROVE\"},\"diff_stat\":{\"files_changed\":1,\"insertions\":1,\"deletions\":0,\"base\":\"$TRIBUNAL_BASE_REF\",\"base_oid\":\"$base\",\"head_oid\":\"$head\",\"truncated\":false}}"
 EOF
   sed 's/"provider":"codex"/"provider":"claude"/' "$plugin/scripts/run-codex-review.sh" > "$plugin/scripts/run-claude-review.sh"
-  for provider in gemini qwen grok muse; do
+  for provider in gemini qwen grok muse vibe; do
     cat > "$plugin/scripts/run-$provider-review.sh" <<EOF
 #!/usr/bin/env bash
 printf '%s\\n' '{"provider":"$provider","status":"disabled","note":"fixture disabled"}'
@@ -659,7 +660,8 @@ EOF
     "qwen":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"},
     "grok":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"},
     "muse":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"},
-    "claude":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"ok"}
+    "claude":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"ok"},
+    "vibe":{"findings_accepted":0,"findings_rejected":0,"false_positives":[],"status":"disabled"}
   },
   "conflicts_resolved":[],"summary":"No blocking findings."
 }
