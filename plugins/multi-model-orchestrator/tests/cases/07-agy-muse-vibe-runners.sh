@@ -364,5 +364,856 @@ git -C "$VR" checkout -q -- f.txt
 printf 'x\n' | "${vibe_env[@]}" MMO_OUTCOMES_FILE="$VB/outcomes.tsv" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30 >/dev/null 2>&1 \
   || fail 'run-vibe records an outcome'
 awk -F '\t' 'NR == 2 {exit !($5 == "vibe" && $6 == "default" && $7 == "mistral-large-4-0" && $11 == 173)} END {if (NR != 2) exit 1}' "$VB/outcomes.tsv" || fail "vibe outcome row has provider, served model and tokens: $(cat "$VB/outcomes.tsv")"
+
+vibe_calls() { find "$VB/calls" -name 'call.*.args' | wc -l | tr -d ' '; }
+vibe_same_calls() {
+  local before="$1" after
+  after="$(vibe_calls)"
+  [ "$after" = "$before" ] || fail "vibe launched (calls $before -> $after): $(cat "$VB/err")"
+}
+
+paid="$VB/paid-home"; mkdir -p "$paid"
+cat > "$paid/config.toml" <<'EOF'
+active_model = "paid-model"
+
+[[models]]
+name = "paid-model"
+alias = "paid-model"
+provider = "mistral"
+input_price = 0.5
+output_price = 1.5
+cached_input_price = 0
+
+[[models]]
+name = "paid-model"
+alias = "paid-alias"
+provider = "mistral"
+input_price = 0.5
+output_price = 1.5
+cached_input_price = 0
+EOF
+for vibe_mode in implement advise review; do
+  before="$(vibe_calls)"
+  if [ "$vibe_mode" = review ]; then
+    vibe_rc 77 env VIBE_HOME="$paid" bash "$VIBE_RUN" --mode review --repo "$VR" --base HEAD --timeout 30
+  else
+    vibe_rc 77 env VIBE_HOME="$paid" bash "$VIBE_RUN" --mode "$vibe_mode" --repo "$VR" --timeout 30
+  fi
+  contains "$VB/err" 'paid route' "paid config refuses --mode $vibe_mode"
+  contains "$VB/err" 'paid-model' "paid config names the effective model ($vibe_mode)"
+  contains "$VB/err" 'input_price=0.5' "paid config names input_price ($vibe_mode)"
+  contains "$VB/err" 'output_price=1.5' "paid config names output_price ($vibe_mode)"
+  vibe_same_calls "$before"
+done
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$paid" bash "$VIBE_RUN" --mode implement --model paid-alias --repo "$VR" --timeout 30
+contains "$VB/err" 'vibe model paid-alias is a paid route' 'alias = match still refuses a paid route'
+vibe_same_calls "$before"
+
+miss="$VB/missing-home"; mkdir -p "$miss"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$miss" bash "$VIBE_RUN" --mode implement --model mistral-medium-3.5 --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $miss/config.toml" 'missing config is unverified'
+vibe_same_calls "$before"
+
+noact="$VB/noactive-home"; mkdir -p "$noact"
+cat > "$noact/config.toml" <<'EOF'
+[[models]]
+name = "mistral-large-4-0"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$noact" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" 'vibe model mistral-large-4-0 is a paid route (input_price=0.7 output_price=2.1 per million tokens)' \
+  'default with no active_model is the priced built-in'
+vibe_same_calls "$before"
+
+free_alias="$VB/alias-home"; mkdir -p "$free_alias"
+cat > "$free_alias/config.toml" <<'EOF'
+active_model = "free-alias"
+
+[[models]]
+name = "real-name"
+alias = "free-alias"
+provider = "mistral"
+input_price = 0
+output_price = 0.0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$free_alias" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'default active_model matched via alias = did not launch'
+exact_line "$VB/calls/call.${before}.args" '--max-price' 'zero-price alias route still passes --max-price'
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$free_alias" bash "$VIBE_RUN" --mode implement --model free-alias --repo "$VR" --timeout 30
+exact_line "$VB/calls/call.${before}.args" 'free-alias' 'explicit --model matches alias ='
+
+# The backend name is not a vibe model key. A free entry whose name equals
+# active_model still misses when its alias is different.
+name_only="$VB/name-only-home"; mkdir -p "$name_only"
+cat > "$name_only/config.toml" <<'EOF'
+active_model = "mistral-large-4-0"
+
+[[models]]
+name = "mistral-large-4-0"
+alias = "local-large"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$name_only" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $name_only/config.toml" 'active_model equal only to the backend name is unverified'
+vibe_same_calls "$before"
+
+table_home="$VB/table-home"; mkdir -p "$table_home"
+cat > "$table_home/config.toml" <<'EOF'
+active_model = "mistral-large-4-0"
+
+[models.mistral-large-4-0]
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$table_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $table_home/config.toml" 'a price-only [models.X] table is unverified'
+vibe_same_calls "$before"
+
+last_paid="$VB/last-paid-home"; mkdir -p "$last_paid"
+cat > "$last_paid/config.toml" <<'EOF'
+active_model = "same-name"
+
+[[models]]
+name = "same-name"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "same-name"
+provider = "mistral"
+input_price = 0.5
+output_price = 1.5
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$last_paid" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" 'vibe model same-name is a paid route' 'the later name-keyed row wins when it is priced'
+vibe_same_calls "$before"
+
+last_free="$VB/last-free-home"; mkdir -p "$last_free"
+cat > "$last_free/config.toml" <<'EOF'
+active_model = "same-name"
+
+[[models]]
+name = "same-name"
+provider = "mistral"
+input_price = 0.5
+output_price = 1.5
+cached_input_price = 0
+
+[[models]]
+name = "same-name"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$last_free" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'the later free name-keyed row did not launch'
+
+missing_provider="$VB/missing-provider-home"; mkdir -p "$missing_provider"
+cat > "$missing_provider/config.toml" <<'EOF'
+active_model = "no-provider"
+
+[[models]]
+name = "no-provider"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$missing_provider" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $missing_provider/config.toml" 'a row without provider is unverified'
+vibe_same_calls "$before"
+
+cat_home="$VB/catalog-home"; mkdir -p "$cat_home"
+cat > "$cat_home/config.toml" <<'EOF'
+active_model = "other-free"
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "other-free"
+alias = "other-free"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$cat_home/model_catalog_cache.json" <<'EOF'
+[
+  {"payload": {"models": [{"id": "catalog-id", "aliases": ["catalog-alias"]}]}}
+]
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$cat_home" bash "$VIBE_RUN" --mode implement --model catalog-alias --repo "$VR" --timeout 30
+exact_line "$VB/calls/call.${before}.args" 'catalog-alias' 'catalog-cache alias links to the zero-priced entry'
+
+half="$VB/half-home"; mkdir -p "$half"
+cat > "$half/config.toml" <<'EOF'
+active_model = "half-priced"
+
+[[models]]
+name = "half-priced"
+alias = "half-priced"
+provider = "mistral"
+input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$half" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $half/config.toml" 'a missing output_price is unverified'
+vibe_same_calls "$before"
+
+link_home="$VB/link-home"; mkdir -p "$link_home" "$VB/link-target"
+cat > "$VB/link-target/config.toml" <<'EOF'
+active_model = "free-alias"
+
+[[models]]
+name = "real-name"
+alias = "free-alias"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+ln -s "$VB/link-target/config.toml" "$link_home/config.toml"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$link_home" bash "$VIBE_RUN" --mode implement --model free-alias --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $link_home/config.toml" 'symlinked config is unverified'
+vibe_same_calls "$before"
+
+unreadable="$VB/unreadable-home"; mkdir -p "$unreadable"
+cat > "$unreadable/config.toml" <<'EOF'
+active_model = "free-alias"
+
+[[models]]
+name = "real-name"
+alias = "free-alias"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+chmod a-r "$unreadable/config.toml"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$unreadable" bash "$VIBE_RUN" --mode implement --model free-alias --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $unreadable/config.toml" 'unreadable config is unverified'
+vibe_same_calls "$before"
+chmod u+r "$unreadable/config.toml"
+
+cat_link="$VB/catalog-link-home"; mkdir -p "$cat_link"
+cat > "$cat_link/config.toml" <<'EOF'
+active_model = "direct-free"
+
+[[models]]
+name = "direct-free"
+alias = "direct-free"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+printf '%s\n' '[]' > "$VB/catalog-real.json"
+ln -s "$VB/catalog-real.json" "$cat_link/model_catalog_cache.json"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$cat_link" bash "$VIBE_RUN" --mode implement --model direct-free --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $cat_link/config.toml" 'symlinked catalog is unverified'
+vibe_same_calls "$before"
+
+cat_dark="$VB/catalog-dark-home"; mkdir -p "$cat_dark"
+cp "$cat_link/config.toml" "$cat_dark/config.toml"
+printf '%s\n' '[]' > "$cat_dark/model_catalog_cache.json"
+chmod a-r "$cat_dark/model_catalog_cache.json"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$cat_dark" bash "$VIBE_RUN" --mode implement --model direct-free --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $cat_dark/config.toml" 'unreadable catalog is unverified'
+vibe_same_calls "$before"
+chmod u+r "$cat_dark/model_catalog_cache.json"
+
+cat_bad="$VB/catalog-corrupt-home"; mkdir -p "$cat_bad"
+cp "$cat_link/config.toml" "$cat_bad/config.toml"
+printf '%s\n' '{not-json' > "$cat_bad/model_catalog_cache.json"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$cat_bad" bash "$VIBE_RUN" --mode implement --model direct-free --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $cat_bad/config.toml" 'corrupt catalog is unverified'
+vibe_same_calls "$before"
+
+cat_obj="$VB/catalog-object-home"; mkdir -p "$cat_obj"
+cp "$cat_link/config.toml" "$cat_obj/config.toml"
+printf '%s\n' '{"models":[]}' > "$cat_obj/model_catalog_cache.json"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$cat_obj" bash "$VIBE_RUN" --mode implement --model direct-free --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'a JSON object catalog with no alias hit still launches a directly keyed free row'
+
+# Temp repos must not sit under some other .vibe/config.toml (the gate walks ancestors).
+vibe_fixture_clean() {
+  local dir
+  dir="$(readlink -f -- "$1")"
+  while [ "$dir" != / ]; do
+    dir="$(dirname -- "$dir")"
+    if [ -e "$dir/.vibe/config.toml" ] || [ -L "$dir/.vibe/config.toml" ]; then
+      fail "vibe fixture sits under $dir/.vibe/config.toml"
+    fi
+  done
+}
+
+inrepo="$(mktemp -d "${TMPDIR:-/tmp}/vibe-inrepo.XXXXXX")"
+vibe_fixture_clean "$inrepo"
+mkdir -p "$inrepo/.vibe"
+printf 'active_model = "from-project"\n' > "$inrepo/.vibe/config.toml"
+git -C "$inrepo" init -q
+printf 'one\n' > "$inrepo/f.txt"
+git -C "$inrepo" add f.txt
+git -C "$inrepo" -c user.email=t@t -c user.name=t commit -qm base
+inrepo="$(readlink -f -- "$inrepo")"
+for vibe_mode in implement advise review; do
+  before="$(vibe_calls)"
+  if [ "$vibe_mode" = review ]; then
+    vibe_rc 77 bash "$VIBE_RUN" --mode review --repo "$inrepo" --base HEAD --timeout 30
+  else
+    vibe_rc 77 bash "$VIBE_RUN" --mode "$vibe_mode" --repo "$inrepo" --timeout 30
+  fi
+  contains "$VB/err" "$inrepo/.vibe/config.toml" "project config names the file ($vibe_mode)"
+  vibe_same_calls "$before"
+done
+
+anc="$(mktemp -d "${TMPDIR:-/tmp}/vibe-ancestor.XXXXXX")"
+vibe_fixture_clean "$anc"
+mkdir -p "$anc/.vibe" "$anc/repo"
+printf 'active_model = "from-parent"\n' > "$anc/.vibe/config.toml"
+git -C "$anc/repo" init -q
+printf 'one\n' > "$anc/repo/f.txt"
+git -C "$anc/repo" add f.txt
+git -C "$anc/repo" -c user.email=t@t -c user.name=t commit -qm base
+anc="$(readlink -f -- "$anc")"
+before="$(vibe_calls)"
+vibe_rc 77 bash "$VIBE_RUN" --mode implement --repo "$anc/repo" --timeout 30
+contains "$VB/err" "$anc/.vibe/config.toml" 'parent .vibe/config.toml is named'
+vibe_same_calls "$before"
+for vibe_mode in advise review; do
+  before="$(vibe_calls)"
+  if [ "$vibe_mode" = review ]; then
+    vibe_rc 77 bash "$VIBE_RUN" --mode review --repo "$anc/repo" --base HEAD --timeout 30
+  else
+    vibe_rc 77 bash "$VIBE_RUN" --mode advise --repo "$anc/repo" --timeout 30
+  fi
+  contains "$VB/err" "$anc/.vibe/config.toml" "parent config refuses --mode $vibe_mode"
+  vibe_same_calls "$before"
+done
+
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_ACTIVE_MODEL=paid MISTRAL_API_KEY=mistral-test-key bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'withholding VIBE_ACTIVE_MODEL still launches the free user route'
+! grep -q '^VIBE_ACTIVE_MODEL=' "$VB/calls/call.${before}.env" \
+  || fail 'VIBE_ACTIVE_MODEL was forwarded to the vibe task'
+! grep -q '^VIBE_ACTIVE_MODEL=' "$VB/calls/version.env" \
+  || fail 'VIBE_ACTIVE_MODEL was forwarded to vibe --version'
+grep -q '^VIBE_HOME=' "$VB/calls/call.${before}.env" || fail 'VIBE_HOME was not forwarded'
+grep -q '^MISTRAL_API_KEY=mistral-test-key$' "$VB/calls/call.${before}.env" \
+  || fail 'MISTRAL_API_KEY was not forwarded'
+
+cached_paid="$VB/cached-paid-home"; mkdir -p "$cached_paid"
+cat > "$cached_paid/config.toml" <<'EOF'
+active_model = "cached-paid"
+
+[[models]]
+name = "cached-paid"
+alias = "cached-paid"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0.1
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$cached_paid" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" 'cached_input_price=0.1' 'a non-zero cached_input_price is paid'
+vibe_same_calls "$before"
+
+cached_free="$VB/cached-free-home"; mkdir -p "$cached_free"
+cat > "$cached_free/config.toml" <<'EOF'
+active_model = "cached-free"
+
+[[models]]
+name = "cached-free"
+alias = "cached-free"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$cached_free" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'cached_input_price = 0 still launches'
+
+omit_cached="$VB/omit-cached-home"; mkdir -p "$omit_cached"
+cat > "$omit_cached/config.toml" <<'EOF'
+active_model = "omit-cached"
+
+[[models]]
+name = "omit-cached"
+alias = "omit-cached"
+provider = "mistral"
+input_price = 0
+output_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$omit_cached" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $omit_cached/config.toml" 'omitted cached_input_price is unverified'
+vibe_same_calls "$before"
+
+allowed_home="$VB/allowed-models-home"; mkdir -p "$allowed_home"
+cat > "$allowed_home/config.toml" <<'EOF'
+active_model = "allowed-free"
+allowed_models = []
+
+[[models]]
+name = "allowed-free"
+alias = "allowed-free"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$allowed_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $allowed_home/config.toml" 'allowed_models present is unverified'
+vibe_same_calls "$before"
+
+compact_home="$VB/compaction-model-home"; mkdir -p "$compact_home"
+cat > "$compact_home/config.toml" <<'EOF'
+active_model = "compact-free"
+compaction_model = "mistral-large-4-0"
+
+[[models]]
+name = "compact-free"
+alias = "compact-free"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$compact_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $compact_home/config.toml" 'compaction_model present is unverified'
+vibe_same_calls "$before"
+
+# A free entry named like the alias must not hide a paid entry whose quoted alias has a comment.
+commented="$VB/comment-alias-home"; mkdir -p "$commented"
+cat > "$commented/config.toml" <<'EOF'
+active_model = "chosen"
+
+[[models]]
+name = "expensive"
+provider = "mistral"
+alias="chosen" # primary
+input_price = 0.5
+output_price = 1.5
+cached_input_price = 0
+
+[[models]]
+name = "chosen"
+alias = "decoy"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$commented" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" 'vibe model chosen is a paid route' 'quoted alias with a trailing comment still matches the paid entry'
+contains "$VB/err" 'input_price=0.5' 'quoted alias with a trailing comment reports the paid input price'
+vibe_same_calls "$before"
+
+quoted_key="$VB/quoted-cached-home"; mkdir -p "$quoted_key"
+cat > "$quoted_key/config.toml" <<'EOF'
+active_model = "qcache"
+
+[[models]]
+name = "qcache"
+alias = "qcache"
+provider = "mistral"
+input_price = 0
+output_price = 0
+"cached_input_price"=0.1
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$quoted_key" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" 'cached_input_price=0.1' 'a quoted cached_input_price key is paid'
+vibe_same_calls "$before"
+
+sci_free="$VB/sci-free-home"; mkdir -p "$sci_free"
+cat > "$sci_free/config.toml" <<'EOF'
+active_model = "sci-free"
+
+[[models]]
+name = "sci-free"
+alias = "sci-free"
+provider = "mistral"
+input_price = 0e0
+output_price = 0e0
+cached_input_price = 0e0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$sci_free" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'cached_input_price = 0e0 did not launch'
+
+# The runner unsets vibe_* (any case) except VIBE_HOME, so a passthrough cannot forward one.
+vibe_assert_model_scrubbed() {
+  local label="$1"
+  ! grep -q '^VIBE_ACTIVE_MODEL=' "$VB/calls/call.${before}.env" \
+    || fail "$label forwarded VIBE_ACTIVE_MODEL to the vibe task"
+  ! grep -q '^VIBE_ACTIVE_MODEL=' "$VB/calls/version.env" \
+    || fail "$label forwarded VIBE_ACTIVE_MODEL to vibe --version"
+  grep -q '^VIBE_HOME=' "$VB/calls/call.${before}.env" || fail "$label dropped VIBE_HOME from the task env"
+  grep -q '^VIBE_HOME=' "$VB/calls/version.env" || fail "$label dropped VIBE_HOME from vibe --version"
+}
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_ACTIVE_MODEL=paid MMO_LEG_ENV='*' \
+  bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'MMO_LEG_ENV=* with VIBE_ACTIVE_MODEL did not launch the free route'
+vibe_assert_model_scrubbed 'MMO_LEG_ENV=*'
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_ACTIVE_MODEL=paid MMO_LEG_ENV='V*' \
+  bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'MMO_LEG_ENV=V* with VIBE_ACTIVE_MODEL did not launch the free route'
+vibe_assert_model_scrubbed 'MMO_LEG_ENV=V*'
+before="$(vibe_calls)"
+vibe_rc 0 env vibe_active_model=paid MMO_LEG_ENV='*' \
+  bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'lowercase vibe_active_model with MMO_LEG_ENV=* did not launch'
+! grep -qi '^vibe_active_model=' "$VB/calls/call.${before}.env" \
+  || fail 'lowercase vibe_active_model was forwarded to the vibe task'
+! grep -qi '^vibe_active_model=' "$VB/calls/version.env" \
+  || fail 'lowercase vibe_active_model was forwarded to vibe --version'
+
+# ${VIBE_HOME}/.env is loaded by vibe itself. A vibe_* assignment is unverified.
+dotenv_home="$VB/dotenv-home"
+mkdir -p "$dotenv_home"
+cp "$VB/home/config.toml" "$dotenv_home/config.toml"
+printf 'VIBE_ACTIVE_MODEL=paid\n' > "$dotenv_home/.env"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "$dotenv_home/.env" 'VIBE_ACTIVE_MODEL in .env is named and unverified'
+vibe_same_calls "$before"
+printf 'export vibe_active_model=paid\n' > "$dotenv_home/.env"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "$dotenv_home/.env" 'export vibe_active_model in .env is unverified'
+vibe_same_calls "$before"
+printf '"VIBE_ACTIVE_MODEL"=paid\n' > "$dotenv_home/.env"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "$dotenv_home/.env" 'quoted VIBE_ACTIVE_MODEL in .env is unverified'
+vibe_same_calls "$before"
+printf 'export "vibe_active_model"=paid\n' > "$dotenv_home/.env"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "$dotenv_home/.env" 'export with a quoted vibe_active_model in .env is unverified'
+vibe_same_calls "$before"
+rm -f "$dotenv_home/.env"
+ln -s "$dotenv_home/config.toml" "$dotenv_home/.env"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "$dotenv_home/.env" 'a symlinked .env is unverified'
+vibe_same_calls "$before"
+rm -f "$dotenv_home/.env"
+printf 'MISTRAL_API_KEY=mistral-test-key\n' > "$dotenv_home/.env"
+chmod a-r "$dotenv_home/.env"
+if [ ! -r "$dotenv_home/.env" ]; then
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+  contains "$VB/err" "$dotenv_home/.env" 'an unreadable .env is unverified'
+  vibe_same_calls "$before"
+fi
+chmod u+r "$dotenv_home/.env"
+printf 'MISTRAL_API_KEY=mistral-test-key\n' > "$dotenv_home/.env"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail '.env with only MISTRAL_API_KEY did not launch'
+printf '# VIBE_ACTIVE_MODEL=x\n' > "$dotenv_home/.env"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'a commented VIBE_ACTIVE_MODEL in .env did not launch'
+printf 'SUBVIBE_FOO=1\n' > "$dotenv_home/.env"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$dotenv_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'SUBVIBE_FOO in .env did not launch'
+
+malformed="$VB/malformed-home"; mkdir -p "$malformed"
+printf 'active_model = "unterminated\n' > "$malformed/config.toml"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$malformed" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $malformed/config.toml" 'malformed TOML is unverified'
+vibe_same_calls "$before"
+
+nopy="$VB/nopy"
+mkdir -p "$nopy"
+for tool in bash env git jq timeout cksum find wc mktemp sed tr grep head tail cat cp date \
+  readlink dirname basename tee touch chmod rm mkdir ln ls stat cut paste awk uname id xargs realpath; do
+  src="$(command -v "$tool" 2>/dev/null || true)"
+  [ -n "$src" ] && ln -sfn "$src" "$nopy/$tool"
+done
+ln -sfn "$VB/bin/vibe" "$nopy/vibe"
+before="$(vibe_calls)"
+vibe_rc 77 env PATH="$nopy" VIBE_HOME="$free_alias" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $free_alias/config.toml" 'python3 missing from PATH is unverified'
+vibe_same_calls "$before"
+
+# Relative VIBE_HOME is resolved from the caller cwd. --repo is elsewhere, and
+# run_cli cds there before vibe starts, so the runner must absolutize first.
+rel_root="$VB/rel-home"
+rel_caller="$rel_root/caller"
+rel_home="$rel_root/profile"
+mkdir -p "$rel_caller" "$rel_home"
+cp "$VB/home/config.toml" "$rel_home/config.toml"
+printf 'VIBE_ACTIVE_MODEL=paid\n' > "$rel_home/.env"
+(
+  cd "$rel_caller"
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME=../profile bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+  contains "$VB/err" "$PWD/../profile/.env" 'relative VIBE_HOME .env with VIBE_ACTIVE_MODEL=paid is refused from the caller cwd'
+  vibe_same_calls "$before"
+)
+rm -f "$rel_home/.env"
+(
+  cd "$rel_caller"
+  before="$(vibe_calls)"
+  vibe_rc 0 env VIBE_HOME=../profile bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+  [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'relative free VIBE_HOME did not launch'
+  exact_line "$VB/calls/call.${before}.env" "VIBE_HOME=$PWD/../profile" 'stub records the relative VIBE_HOME as an absolute path'
+)
+
+# A set-but-empty VIBE_HOME must not stick: the gate and vibe both use $HOME/.vibe.
+empty_root="$(mktemp -d "${TMPDIR:-/tmp}/vibe-empty-home.XXXXXX")"
+vibe_fixture_clean "$empty_root"
+mkdir -p "$empty_root/.vibe"
+cat > "$empty_root/.vibe/config.toml" <<'EOF'
+active_model = "mistral-large-4-0"
+
+[[models]]
+name = "mistral-large-4-0"
+alias = "mistral-large-4-0"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME= HOME="$empty_root" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'empty VIBE_HOME did not launch against $HOME/.vibe'
+home_line="$(grep -E '^VIBE_HOME=' "$VB/calls/call.${before}.env" || true)"
+ver_line="$(grep -E '^VIBE_HOME=' "$VB/calls/version.env" || true)"
+if [ -n "$home_line" ]; then
+  [ "$home_line" = "VIBE_HOME=$empty_root/.vibe" ] || fail "empty VIBE_HOME reached the vibe task as ${home_line}"
+fi
+if [ -n "$ver_line" ]; then
+  [ "$ver_line" = "VIBE_HOME=$empty_root/.vibe" ] || fail "empty VIBE_HOME reached vibe --version as ${ver_line}"
+fi
+
+# T-014: vibe 3.2.1 stores model_catalog_cache.json as an account-keyed object.
+acct_free="$VB/acct-free-home"; mkdir -p "$acct_free"
+cat > "$acct_free/config.toml" <<'EOF'
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$acct_free/model_catalog_cache.json" <<'EOF'
+{"acct-1": {"stored_at_timestamp": 1700000000, "payload": {"models": [{"id": "catalog-id", "aliases": ["acct-alias"]}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$acct_free" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'account-keyed catalog alias did not launch the zero-priced row'
+exact_line "$VB/calls/call.${before}.args" 'acct-alias' 'account-keyed catalog alias reaches vibe'
+
+acct_paid="$VB/acct-paid-home"; mkdir -p "$acct_paid"
+cat > "$acct_paid/config.toml" <<'EOF'
+[[models]]
+name = "paid-id"
+alias = "paid-id"
+provider = "mistral"
+input_price = 0.5
+output_price = 1.5
+cached_input_price = 0
+EOF
+cat > "$acct_paid/model_catalog_cache.json" <<'EOF'
+{"acct-1": {"stored_at_timestamp": 1700000000, "payload": {"models": [{"id": "paid-id", "aliases": ["paid-acct-alias"]}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$acct_paid" bash "$VIBE_RUN" --mode implement --model paid-acct-alias --repo "$VR" --timeout 30
+contains "$VB/err" 'paid route' 'account-keyed catalog alias to a paid row is refused'
+vibe_same_calls "$before"
+
+acct_bad="$VB/acct-bad-home"; mkdir -p "$acct_bad"
+cp "$acct_free/config.toml" "$acct_bad/config.toml"
+printf '%s\n' '"bad"' > "$acct_bad/model_catalog_cache.json"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$acct_bad" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $acct_bad/config.toml" 'a JSON string catalog root is unverified'
+vibe_same_calls "$before"
+
+acct_conflict="$VB/acct-conflict-home"; mkdir -p "$acct_conflict"
+cat > "$acct_conflict/config.toml" <<'EOF'
+[[models]]
+name = "id-a"
+alias = "id-a"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "id-b"
+alias = "id-b"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$acct_conflict/model_catalog_cache.json" <<'EOF'
+{
+  "acct-1": {"stored_at_timestamp": 1700000000, "payload": {"models": [{"id": "id-a", "aliases": ["shared-alias"]}]}},
+  "acct-2": {"stored_at_timestamp": 1700000001, "payload": {"models": [{"id": "id-b", "aliases": ["shared-alias"]}]}}
+}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$acct_conflict" bash "$VIBE_RUN" --mode implement --model shared-alias --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $acct_conflict/config.toml" 'conflicting catalog ids for one alias are unverified'
+vibe_same_calls "$before"
+
+# T-015: provider must be a built-in or a [[providers]] row with name and api_base.
+unconfigured="$VB/unconfigured-provider-home"; mkdir -p "$unconfigured"
+cat > "$unconfigured/config.toml" <<'EOF'
+[[models]]
+name = "free-unconfigured"
+alias = "free-unconfigured"
+provider = "unconfigured-provider"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$unconfigured" bash "$VIBE_RUN" --mode implement --model free-unconfigured --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $unconfigured/config.toml" 'an unconfigured provider is unverified'
+vibe_same_calls "$before"
+
+llama_home="$VB/llamacpp-home"; mkdir -p "$llama_home"
+cat > "$llama_home/config.toml" <<'EOF'
+[[models]]
+name = "local-llama"
+alias = "local-llama"
+provider = "llamacpp"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$llama_home" bash "$VIBE_RUN" --mode implement --model local-llama --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'built-in llamacpp provider did not launch'
+
+custom_ok="$VB/custom-provider-home"; mkdir -p "$custom_ok"
+cat > "$custom_ok/config.toml" <<'EOF'
+[[providers]]
+name = "custom-free"
+api_base = "http://127.0.0.1:8080/v1"
+
+[[models]]
+name = "custom-model"
+alias = "custom-model"
+provider = "custom-free"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$custom_ok" bash "$VIBE_RUN" --mode implement --model custom-model --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'custom provider with api_base did not launch'
+
+custom_base="$VB/custom-no-base-home"; mkdir -p "$custom_base"
+cat > "$custom_base/config.toml" <<'EOF'
+[[providers]]
+name = "custom-free"
+
+[[models]]
+name = "custom-model"
+alias = "custom-model"
+provider = "custom-free"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$custom_base" bash "$VIBE_RUN" --mode implement --model custom-model --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $custom_base/config.toml" 'a provider row without api_base is unverified'
+vibe_same_calls "$before"
+
+providers_table="$VB/providers-table-home"; mkdir -p "$providers_table"
+cat > "$providers_table/config.toml" <<'EOF'
+[providers]
+name = "custom-free"
+api_base = "http://127.0.0.1:8080/v1"
+
+[[models]]
+name = "custom-model"
+alias = "custom-model"
+provider = "custom-free"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$providers_table" bash "$VIBE_RUN" --mode implement --model custom-model --repo "$VR" --timeout 30
+contains "$VB/err" "no verified zero-price route in $providers_table/config.toml" 'a [providers] table is unverified'
+vibe_same_calls "$before"
+
+# T-016: scrub vibe_* in any ASCII case, including under a Turkish locale.
+vibe_assert_scrubbed_name() {
+  local label="$1" pattern="$2"
+  ! grep -qiE "$pattern" "$VB/calls/call.${before}.env" \
+    || fail "$label reached the vibe task"
+  ! grep -qiE "$pattern" "$VB/calls/version.env" \
+    || fail "$label reached vibe --version"
+}
+before="$(vibe_calls)"
+vibe_rc 0 env vIbE_ACTIVE_MODEL=paid bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'mixed-case vIbE_ACTIVE_MODEL did not launch the free route'
+vibe_assert_scrubbed_name 'mixed-case vIbE_ACTIVE_MODEL' '^vIbE_ACTIVE_MODEL='
+before="$(vibe_calls)"
+vibe_rc 0 env vibe_active_model=paid bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'lowercase vibe_active_model did not launch the free route'
+vibe_assert_scrubbed_name 'lowercase vibe_active_model' '^vibe_active_model='
+if locale -a 2>/dev/null | grep -qiE '^tr_TR\.utf-?8$'; then
+  before="$(vibe_calls)"
+  vibe_rc 0 env LC_ALL=tr_TR.UTF-8 vibe_active_model=paid bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+  [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'tr_TR vibe_active_model did not launch the free route'
+  vibe_assert_scrubbed_name 'tr_TR vibe_active_model' '^vibe_active_model='
+fi
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 
