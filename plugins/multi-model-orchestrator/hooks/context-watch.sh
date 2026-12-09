@@ -22,7 +22,7 @@ limit="${MMO_CONTEXT_WARN_TOKENS:-400000}"
 case "$limit" in ''|*[!0-9]*) noop ;; esac
 
 reverse="tac"; command -v tac >/dev/null 2>&1 || reverse="tail -r"
-tokens=$($reverse "$transcript" | grep -E '"type":"assistant"|"last_token_usage"|"input_tokens"|"inputTokens"' | jq -R '
+tokens=$($reverse "$transcript" | grep -E '"type":"assistant"|"last_token_usage"|"input_tokens"|"inputTokens"' | jq --unbuffered -R '
   fromjson? | select(type == "object") |
   if (.message.usage? | type) == "object" then .message.usage
   elif (.payload.info.last_token_usage? | type) == "object" then .payload.info.last_token_usage
