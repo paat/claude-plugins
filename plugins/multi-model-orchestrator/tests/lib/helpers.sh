@@ -645,15 +645,23 @@ VB="$WORK/vibe"; mkdir -p "$VB/bin" "$VB/calls"
 VIBE_RUN="$PLUGIN_ROOT/scripts/run-vibe.sh"
 cat > "$VB/bin/vibe" <<'STUB'
 #!/usr/bin/env bash
+# @@VIBE_CALLS@@ is replaced with this fixture's calls dir so a leg env that
+# does not forward STUB_VIBE_CALLS (for example MMO_LEG_ENV=V*) still records.
+calls_dir="${STUB_VIBE_CALLS:-@@VIBE_CALLS@@}"
 [ -z "${STUB_SECRET_SEEN:-}" ] || printf '%s %s\n' "${0##*/}" "${LEG_SECRET-unset}" >> "$STUB_SECRET_SEEN"
-if [ "${1:-}" = --version ]; then printf '%s\n' "${STUB_VIBE_VERSION:-vibe 3.1.3}"; exit 0; fi
-n=$(find "$STUB_VIBE_CALLS" -name 'call.*.args' | wc -l)
-printf '%s\n' "$@" > "$STUB_VIBE_CALLS/call.$n.args"
-pwd > "$STUB_VIBE_CALLS/call.$n.cwd"
+if [ "${1:-}" = --version ]; then
+  env | sort > "$calls_dir/version.env"
+  printf '%s\n' "${STUB_VIBE_VERSION:-vibe 3.1.3}"
+  exit 0
+fi
+n=$(find "$calls_dir" -name 'call.*.args' | wc -l)
+env | sort > "$calls_dir/call.$n.env"
+printf '%s\n' "$@" > "$calls_dir/call.$n.args"
+pwd > "$calls_dir/call.$n.cwd"
 export_dir=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --prompt-file) cp "$2" "$STUB_VIBE_CALLS/call.$n.prompt"; shift 2 ;;
+    --prompt-file) cp "$2" "$calls_dir/call.$n.prompt"; shift 2 ;;
     --output-dir) export_dir="$2"; shift 2 ;;
     *) shift ;;
   esac
@@ -675,10 +683,47 @@ jq -n --arg o "${STUB_VIBE_OUTCOME:-finished}" --arg e "${STUB_VIBE_ERROR:-}" --
   '{outcome:$o,error:(if $e == "" then null else {message:$e,code:null} end),usage:{input_tokens:150,output_tokens:23,total_tokens:173},config:{active_model:$m}}' > "$export_dir/export.json"
 exit "${STUB_VIBE_EXIT:-0}"
 STUB
+sed -i "s|@@VIBE_CALLS@@|$VB/calls|g" "$VB/bin/vibe"
 chmod +x "$VB/bin/vibe"
+mkdir -p "$VB/home"
+cat > "$VB/home/config.toml" <<'EOF'
+active_model = "mistral-large-4-0"
+
+[[models]]
+name = "mistral-large-4-0"
+alias = "mistral-large-4-0"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-large-4-0"
+alias = "mistral-large-4"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-medium-3.5"
+alias = "mistral-medium-3.5"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "nope"
+alias = "nope"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
 VR="$VB/repo"; mkdir -p "$VR"; git -C "$VR" init -q
 printf 'one\n' > "$VR/f.txt"; git -C "$VR" add f.txt; git -C "$VR" -c user.email=t@t -c user.name=t commit -qm base
-vibe_env=(env -u MMO_VIBE_MODEL -u MMO_VIBE_EFFORT -u MMO_VIBE_MAX_TURNS PATH="$VB/bin:$PATH" STUB_VIBE_CALLS="$VB/calls")
+vibe_env=(env -u MMO_VIBE_MODEL -u MMO_VIBE_EFFORT -u MMO_VIBE_MAX_TURNS PATH="$VB/bin:$PATH" VIBE_HOME="$VB/home" STUB_VIBE_CALLS="$VB/calls")
 }
 
 mmo_ensure_outcome_repo() {

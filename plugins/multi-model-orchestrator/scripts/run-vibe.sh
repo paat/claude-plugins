@@ -12,16 +12,39 @@
 # Mistral Large 4 (mistral-large-4-0 in the vibe 3.1.3 catalog, or mistral-large-4) takes only
 # effort default, low, medium or high (mistralai/mistral-vibe#1439, 2026-11-05); default (no
 # --model, so the configured model decides) and other aliases pass any level through.
-# Every mode passes --max-price 0. A plan-funded call reports cost 0; once a call
-# has cost money the run stops. No flag or env var raises the cap (a plan budget
-# falls through to pay-as-you-go; paid usage is refused).
+# Every mode passes --max-price 0 as a backstop only. On vibe 3.1.4 that cap admits
+# the first priced call on a fresh budget and stops the next one. Prices may be set
+# to 0 only when the account behind the key cannot be billed at all (free, or a plan
+# with pay-as-you-go overage turned off), never for a pay-as-you-go key or a plan
+# with pay-as-you-go overage enabled (because vibe meters spend from local prices,
+# zeroing them prevents --max-price 0 from stopping overage). Before launch, the
+# effective model — the --model alias, or for default the top-level active_model in
+# ${VIBE_HOME:-$HOME/.vibe}/config.toml — is the last [[models]] row keyed by alias,
+# or by name when alias is absent (a [models.X] table is unverified; that row needs
+# a string provider and zero input, output, and cached prices). The model's provider
+# must be a built-in provider (mistral, llamacpp) or declared in [[providers]]. A config
+# that sets allowed_models is unverified. A set
+# compaction_model is unverified: vibe 3.2.1 uses it for compaction calls and
+# the gate does not price-check it; unset uses the active model. No
+# active_model means the built-in mistral-large-4-0 (input 0.7 / output 2.1) and is
+# refused. A paid or unverified route exits 77 and does not invoke vibe. No flag or
+# env var raises the cap.
+# Also refuses, in every mode, a .vibe/config.toml in the repo or any ancestor (except
+# the user config). Before the first vibe call this process unsets every variable whose
+# name starts with vibe_ (any case) except VIBE_HOME, so no passthrough can forward one.
+# A set-but-empty VIBE_HOME is unset before the version call so the gate and vibe both
+# use $HOME/.vibe. A set, non-empty, non-absolute VIBE_HOME is then rewritten to
+# $PWD/$VIBE_HOME and exported, so the gate and vibe open the same home after run_cli
+# cds into the repo.
+# Remote/admin config layers are not inspected; --max-price 0 remains the backstop.
 # Flags and the export/stream shapes were checked against vibe 3.1.3 on 2026-11-19.
 #
 # Exit codes: 0 ok; 2 usage; 3 nothing to review; 4 diff over the cap; 5 empty final
 # message; 6 review without APPROVE/NEEDS_WORK; 7 leg wrote to the repository; 75 transient
 # or plan limit (including outcome price_limit); 76 implement leg hit the turn cap (work
-# may be partial); 77 auth or no API key; 78 any other leg hit the turn cap without a
-# report; 124 timeout; 127 vibe 3+, git or jq missing.
+# may be partial); 77 auth, no API key, or a paid/unverified model (zero-spend guard;
+# the pool moves to the next worker and does not record a plan-limit reset); 78 any other
+# leg hit the turn cap without a report; 124 timeout; 127 vibe 3+, git or jq missing.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,6 +52,23 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/lib-review-verdict.sh"
 # shellcheck source=lib-outcomes.sh
 . "$SCRIPT_DIR/lib-outcomes.sh"
+# shellcheck source=lib-vibe-price.sh
+. "$SCRIPT_DIR/lib-vibe-price.sh"
+
+# Drop vibe_* from this process (any case) except VIBE_HOME, before the first vibe
+# call. A later MMO_LEG_ENV name or PREFIX* pattern then has nothing to forward.
+mmo_vibe_scrub_own_env() {
+  local name
+  local -a drop=()
+  while IFS= read -r name; do
+    [ "$name" = VIBE_HOME ] && continue
+    # ${name^^} follows the locale (tr_TR maps i to İ), so match the ASCII spelling.
+    case "$name" in
+      [Vv][Ii][Bb][Ee]_*) drop+=("$name") ;;
+    esac
+  done < <(compgen -v)
+  [ "${#drop[@]}" -eq 0 ] || unset "${drop[@]}"
+}
 
 usage() {
   printf '%s\n' 'Usage: run-vibe.sh --mode advise|implement|review [--repo DIR|--dir DIR] [--base REF] [--model default|ALIAS] [--effort default|off|low|medium|high|xhigh|max] [--max-turns N] [--timeout SECONDS] [--out FILE]'
@@ -80,11 +120,21 @@ repo_dir="$(git -C "$repo_dir" rev-parse --show-toplevel)" || exit 2
 # Every mode: read_file reaches an untracked .env* in the repository.
 mmo_guard_env_files run-vibe "$repo_dir" || exit 2
 # vibe 2 has no --prompt-file, --output-dir or run export.
-ver="$(mmo_leg_env 'VIBE_*' -- vibe --version 2>/dev/null)" || ver=""
+mmo_vibe_scrub_own_env
+# Gate and vibe must share one home. Empty is unset so both use $HOME/.vibe.
+# A relative value is resolved from this cwd; run_cli later cds to the repo,
+# where vibe would resolve a different path.
+case "${VIBE_HOME-}" in
+  "") unset VIBE_HOME ;;
+  /*) ;;
+  *) VIBE_HOME="$PWD/$VIBE_HOME"; export VIBE_HOME ;;
+esac
+ver="$(mmo_leg_env VIBE_HOME -- vibe --version 2>/dev/null)" || ver=""
 if ! [[ "$ver" =~ ^[^0-9]*([0-9]+)\. ]] || [ "${BASH_REMATCH[1]}" -lt 3 ]; then
   printf 'run-vibe: needs Mistral Vibe 3 or newer; found %s\n' "${ver:-none}" >&2
   exit 127
 fi
+mmo_vibe_require_free_route "$model" "$repo_dir" || exit 77
 
 runtime_dir="$(mktemp -d)"
 trap 'mmo_outcome_exit "$?"; rm -rf "$runtime_dir"' EXIT
@@ -153,7 +203,7 @@ fi
 
 run_cli() {
   cd "$repo_dir" || return
-  mmo_leg_env 'VIBE_*' MISTRAL_API_KEY -- timeout -k 10 "$run_timeout" vibe "${vibe_args[@]}" \
+  mmo_leg_env VIBE_HOME MISTRAL_API_KEY -- timeout -k 10 "$run_timeout" vibe "${vibe_args[@]}" \
   < /dev/null > "$stream_file" 2> "$runtime_dir/stderr.txt"
 }
 set +e
