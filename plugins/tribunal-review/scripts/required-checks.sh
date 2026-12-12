@@ -16,7 +16,7 @@
 # names with every check-run whose conclusion is not skipped/neutral.
 # A required name whose latest run is skipped/neutral fails (stricter than GitHub; deliberately fail-closed).
 # Empty check-runs list ⇒ ok=false (unearned green).
-# With no configured names, legacy statuses, or active Actions workflows either, ci=none.
+# With no configured names, legacy statuses, or active repository workflows either, ci=none.
 # Legacy statuses prevent the no-CI exception; status-only required contexts count as missing.
 # Does not use `gh pr checks` (can mis-label required vs optional).
 set -euo pipefail
@@ -240,12 +240,14 @@ if [ "$(printf '%s' "$OUT" | jq -r '.ci')" = none ]; then
     else error("invalid commit statuses") end
   ')" || invalid_response 'commit statuses'
   WORKFLOWS="$(api 'workflows' --paginate "repos/${REPO}/actions/workflows?per_page=100")" || exit 2
+  # GitHub can list its built-in Dependency Graph even when the repo has no CI.
   ACTIVE="$(printf '%s' "$WORKFLOWS" | jq -se '
     if length > 0 and all(.[]; (.workflows | type) == "array") then
       [.[].workflows[]
         | if (.state | type) == "string" then .
           else error("invalid workflow state") end
-        | select(.state == "active")] | length
+        | select(.state == "active")
+        | select(.name != "Dependency Graph" or .path != "dynamic/dependabot/update-graph")] | length
     else error("invalid workflows pages") end
   ')" || invalid_response 'workflows'
   if [ "$ACTIVE" -gt 0 ] || [ "$HAS_STATUSES" = yes ]; then

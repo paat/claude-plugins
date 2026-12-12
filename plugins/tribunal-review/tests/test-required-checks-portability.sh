@@ -29,6 +29,13 @@ case "$endpoint" in
       disabled) printf '%s\n' '{"workflows":[{"state":"disabled_manually"},{"state":"disabled_inactivity"}]}' ;;
       unreadable) printf '%s\n' 'workflows unavailable (HTTP 403)' >&2; exit 1 ;;
       active) printf '%s\n' '{"workflows":[]}' '{"workflows":[{"state":"active"}]}' ;;
+      graph|mixed)
+        printf '%s\n' '{"workflows":[{"state":"active","name":"Dependency Graph","path":"dynamic/dependabot/update-graph"}]}'
+        if [ "$FIXTURE_WORKFLOW_MODE" = mixed ]; then
+          printf '%s\n' '{"workflows":[{"state":"active","name":"CI","path":".github/workflows/ci.yml"}]}'
+        fi ;;
+      same_name) printf '%s\n' '{"workflows":[{"state":"active","name":"Dependency Graph","path":".github/workflows/graph.yml"}]}' ;;
+      same_path) printf '%s\n' '{"workflows":[{"state":"active","name":"Other","path":"dynamic/dependabot/update-graph"}]}' ;;
     esac
     exit 0
     ;;
@@ -43,6 +50,7 @@ case "$endpoint" in
   repos/example/fixture/commits/*/check-runs*)
     case "$FIXTURE_CHECK_MODE" in
       empty) printf '%s\n' '{"check_runs":[]}' ;;
+      graph) printf '%s\n' '{"check_runs":[{"name":"Dependency Graph","status":"completed","conclusion":"failure"}]}' ;;
       unreadable) printf '%s\n' 'check-runs unavailable (HTTP 403)' >&2; exit 1 ;;
       *) jq -nc --arg conclusion "$FIXTURE_CHECK_MODE" '{check_runs:[{name:"test",status:"completed",conclusion:$conclusion}]}' ;;
     esac
@@ -53,6 +61,7 @@ esac
 case "$mode" in
   ok) printf '%s\n' "$success"; exit 0 ;;
   configured) printf '%s\n' '{"protected":true,"protection":{"required_status_checks":{"contexts":["test"]}}}'; exit 0 ;;
+  graph) printf '%s\n' '{"protected":true,"protection":{"required_status_checks":{"contexts":["Dependency Graph"]}}}'; exit 0 ;;
 esac
 message='Upgrade to GitHub Pro or make this repository public to enable this feature.'
 status=403
@@ -74,6 +83,7 @@ STUB
   chmod +x "$work/bin/gh"
   for scenario in free_success free_failure free_empty free_skipped free_neutral \
       statuses_failure statuses_pending statuses_empty statuses_unreadable \
+      graph_only graph_mixed graph_same_name graph_same_path graph_status graph_run graph_required \
       free_branch_success free_both_empty ordinary_empty zero_active only_disabled workflows_unreadable configured_empty skipped_only \
       rules_permission rules_rate_limit rules_not_found rules_server_error rules_wrong_doc \
       rules_missing_status rules_stderr_only rules_partial_page branch_permission \
@@ -87,6 +97,14 @@ STUB
       free_branch_success) branch=free; rules=ok ;;
       free_both_empty) branch=free; checks=empty ;;
       ordinary_empty) rules=ok; checks=empty; expected=1; predicate='.ok == false and .ci == "checks"' ;;
+      graph_*) rules=ok; workflows=graph; checks=empty; expected=1; predicate='.ok == false and .ci == "checks"'
+        case "$scenario" in
+          graph_only) predicate='.ok == false and .ci == "none" and .reason == "no CI configured"' ;;
+          graph_mixed|graph_same_name|graph_same_path) workflows="${scenario#graph_}" ;;
+          graph_status) statuses=pending ;;
+          graph_run) checks=graph; predicate+=' and .checks[0].name == "Dependency Graph" and .checks[0].conclusion == "failure"' ;;
+          graph_required) branch=graph; predicate+=' and .checks[0].name == "Dependency Graph" and .checks[0].status == "missing"' ;;
+        esac ;;
       zero_active|only_disabled) rules=ok; checks=empty; workflows=empty
         [ "$scenario" != only_disabled ] || workflows=disabled
         expected=1; predicate='.ok == false and .ci == "none" and .reason == "no CI configured"' ;;
