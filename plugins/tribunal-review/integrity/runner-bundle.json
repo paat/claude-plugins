@@ -66,7 +66,7 @@
     },
     {
       "path": "scripts/review-panel.tsv",
-      "sha256": "e26a11d788cd5f193314ca85089347f5981cc8f0fd7c8d101a8826e57277c619"
+      "sha256": "e2ddc36f0d21c56dba21de4e19ed6be5c7c93cf561c483d3ab804c9d797f4f2a"
     },
     {
       "path": "scripts/run-claude-review.sh",
@@ -90,7 +90,7 @@
     },
     {
       "path": "scripts/run-muse-review.sh",
-      "sha256": "215de4bc12a2e4e930ca9af2e4e87366be47ea99f3a9b8c64ce8bc1f69aec223"
+      "sha256": "bc09fad534deaa5b73a6f4a60ad02b7d6c7fd62b79fca3e33b7b876897ac11d0"
     },
     {
       "path": "scripts/run-qwen-review.sh",

@@ -9,9 +9,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ "${TRIBUNAL_MUSE:-on}" = "off" ]; then tribunal_disabled muse "Muse leg disabled via TRIBUNAL_MUSE=off"; exit 0; fi
 command -v muse >/dev/null 2>&1 || { tribunal_error muse "Muse CLI not on PATH"; exit 0; }
 
-# Unset requests muse-spark-1.3. TRIBUNAL_MUSE_MODEL=default passes no --model and
+# Unset requests muse-ember-1.1. TRIBUNAL_MUSE_MODEL=default passes no --model and
 # skips the served-model check; any other id must be the one the run configured.
-MUSE_MODEL="${TRIBUNAL_MUSE_MODEL:-muse-spark-1.3}"
+MUSE_MODEL="${TRIBUNAL_MUSE_MODEL:-muse-ember-1.1}"
 model_args=()
 [ "$MUSE_MODEL" = default ] || model_args=(--model "$MUSE_MODEL")
 RISK_EFFORT="$(tribunal_risk_effort muse 2>&1)" || { tribunal_error muse "$RISK_EFFORT"; exit 0; }

@@ -124,7 +124,7 @@ for flag in exec --json --yolo medium --disable-web-tools --no-foreign-personal-
 done
 absent "$MU/calls/call.0.args" '--disable-write' 'muse implement keeps write tools'
 exact_line "$MU/calls/call.0.args" '--model' 'unset MMO_MUSE_MODEL passes --model'
-exact_line "$MU/calls/call.0.args" 'muse-spark-1.3' 'unset MMO_MUSE_MODEL requests muse-spark-1.3'
+exact_line "$MU/calls/call.0.args" 'muse-ember-1.1' 'unset MMO_MUSE_MODEL requests muse-ember-1.1'
 exact_line "$MU/calls/call.0.cwd" "$MR" 'muse implement runs in the repository'
 contains "$MU/calls/call.0.prompt" 'make f say two' 'muse prompt carries the task packet'
 case "$out" in *done*) ;; *) fail "run-muse prints the final response: $out" ;; esac
@@ -147,22 +147,26 @@ contains "$MU/calls/call.2.prompt" 'sources OUTSIDE this repository' 'muse resea
 rc=0; printf 'x\n' | "${muse_env[@]}" STUB_MUSE_TOUCH="$MR/f.txt" bash "$MUSE_RUN" --mode advise --repo "$MR" --timeout 30 >/dev/null 2>"$MU/err" || rc=$?
 [ "$rc" -eq 7 ] || fail "an advise leg that wrote to the repo exits 7 (got $rc)"
 printf 'two\n' > "$MR/f.txt"
-rc=0; printf 'x\n' | "${muse_env[@]}" STUB_MUSE_SERVED=muse-spark-1.3-contributor bash "$MUSE_RUN" --mode implement --model muse-spark-1.3 --repo "$MR" --timeout 30 >/dev/null 2>"$MU/err" || rc=$?
+rc=0; printf 'x\n' | "${muse_env[@]}" STUB_MUSE_SERVED=muse-ember-1.1-contributor bash "$MUSE_RUN" --mode implement --model muse-ember-1.1 --repo "$MR" --timeout 30 >/dev/null 2>"$MU/err" || rc=$?
 [ "$rc" -eq 7 ] || fail "a pinned leg served by another model exits 7 (got $rc)"
-contains "$MU/err" 'not the requested muse-spark-1.3' 'run-muse names the model it was served'
-printf 'x\n' | "${muse_env[@]}" STUB_MUSE_SERVED=none bash "$MUSE_RUN" --mode implement --model muse-spark-1.3 --repo "$MR" --timeout 30 >/dev/null 2>"$MU/err" \
+contains "$MU/err" 'not the requested muse-ember-1.1' 'run-muse names the model it was served'
+printf 'x\n' | "${muse_env[@]}" STUB_MUSE_SERVED=none bash "$MUSE_RUN" --mode implement --model muse-ember-1.1 --repo "$MR" --timeout 30 >/dev/null 2>"$MU/err" \
   || fail "a configured event without model_id is not a model mismatch: $(cat "$MU/err")"
 default_n="$(find "$MU/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
-printf 'x\n' | "${muse_env[@]}" STUB_MUSE_SERVED=muse-spark-1.3-contributor bash "$MUSE_RUN" --mode implement --model default --repo "$MR" --timeout 30 >/dev/null 2>"$MU/err" \
+printf 'x\n' | "${muse_env[@]}" STUB_MUSE_SERVED=muse-ember-1.1-contributor bash "$MUSE_RUN" --mode implement --model default --repo "$MR" --timeout 30 >/dev/null 2>"$MU/err" \
   || fail "run-muse --model default accepts the CLI-selected model: $(cat "$MU/err")"
 absent "$MU/calls/call.${default_n}.args" '--model' '--model default passes no --model'
+spark_n="$(find "$MU/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
+printf 'x\n' | "${muse_env[@]}" STUB_MUSE_SERVED=muse-spark-1.3 bash "$MUSE_RUN" --mode implement --model muse-spark-1.3 --repo "$MR" --timeout 30 >/dev/null 2>"$MU/err" \
+  || fail "run-muse accepts an explicit prior-gen muse-spark-1.3 pin: $(cat "$MU/err")"
+exact_line "$MU/calls/call.${spark_n}.args" 'muse-spark-1.3' 'muse-spark-1.3 remains directly pinnable'
 wonder_n="$(find "$MU/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
 printf 'x\n' | "${muse_env[@]}" STUB_MUSE_SERVED=muse-wonder-full-1.0 bash "$MUSE_RUN" --mode implement --model muse-wonder-full-1.0 --effort high --repo "$MR" --timeout 30 >/dev/null 2>"$MU/err" \
   || fail "run-muse accepts an explicit muse-wonder-full-1.0 pin: $(cat "$MU/err")"
 exact_line "$MU/calls/call.${wonder_n}.args" '--model' 'muse-wonder-full-1.0 is passed to the Muse CLI'
 exact_line "$MU/calls/call.${wonder_n}.args" 'muse-wonder-full-1.0' 'muse-wonder-full-1.0 reaches the Muse CLI model argument'
 exact_line "$MU/calls/call.${wonder_n}.args" 'high' 'muse-wonder-full-1.0 pin keeps the requested high effort'
-rc=0; printf 'x\n' | "${muse_env[@]}" STUB_MUSE_SERVED=muse-spark-1.3 bash "$MUSE_RUN" --mode implement --model muse-wonder-full-1.0 --repo "$MR" --timeout 30 >/dev/null 2>"$MU/err" || rc=$?
+rc=0; printf 'x\n' | "${muse_env[@]}" STUB_MUSE_SERVED=muse-ember-1.1 bash "$MUSE_RUN" --mode implement --model muse-wonder-full-1.0 --repo "$MR" --timeout 30 >/dev/null 2>"$MU/err" || rc=$?
 [ "$rc" -eq 7 ] || fail "a muse-wonder-full-1.0 pin served as another model exits 7 (got $rc)"
 contains "$MU/err" 'not the requested muse-wonder-full-1.0' 'run-muse names the wonder model it was not served'
 rc=0; printf 'x\n' | "${muse_env[@]}" STUB_MUSE_RESPONSE='looks fine' bash "$MUSE_RUN" --mode review --repo "$MR" --base HEAD --timeout 30 >/dev/null 2>"$MU/err" || rc=$?

@@ -628,7 +628,7 @@ prev=""; for a in "$@"; do [ "$prev" != --prompt-file ] || cp "$a" "$STUB_MUSE_C
 if [ "${STUB_MUSE_SERVED:-}" = none ]; then
   printf '%s\n' '{"payload_type":"run.model.configured","payload":{}}'
 else
-  jq -cn --arg m "${STUB_MUSE_SERVED:-muse-spark-1.3}" '{payload_type:"run.model.configured",payload:{model_id:$m}}'
+  jq -cn --arg m "${STUB_MUSE_SERVED:-muse-ember-1.1}" '{payload_type:"run.model.configured",payload:{model_id:$m}}'
 fi
 if [ -n "${STUB_MUSE_USAGE:-}" ]; then
   jq -cn --argjson allowance "$STUB_MUSE_USAGE" '{payload_type:"run.usage",payload:{allowance:$allowance}}'

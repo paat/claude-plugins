@@ -53,7 +53,7 @@ for provider in codex claude grok agy muse qwen; do
   done
 done
 outcome_check 'unreported served model and tokens stay empty' awk -F '\t' 'NR == 2 {exit !($7 == "" && $11 == "")} END {if (NR != 2) exit 1}' "$OUTCOMES/codex-success.tsv"
-outcome_check 'Muse records its configured model' awk -F '\t' 'NR == 2 {exit !($7 == "muse-spark-1.3")} END {if (NR != 2) exit 1}' "$OUTCOMES/muse-success.tsv"
+outcome_check 'Muse records its configured model' awk -F '\t' 'NR == 2 {exit !($7 == "muse-ember-1.1")} END {if (NR != 2) exit 1}' "$OUTCOMES/muse-success.tsv"
 
 printf 'task\n' | "${outcome_env[@]}" STUB_CODEX_RESULT=metadata MMO_OUTCOMES_FILE="$OUTCOMES/codex-metadata.tsv" \
   bash "$PLUGIN_ROOT/scripts/run-codex.sh" --mode implement --repo "$outcome_repo" --timeout 10 >/dev/null 2>&1
