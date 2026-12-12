@@ -15,7 +15,7 @@ Example requests:
 
 > Use Codex only. Do not call Claude or Grok.
 
-> Do not use Claude. Use Grok for the bounded implementation and GPT-6.2 Astra for review.
+> Do not use Claude. Use Grok for the bounded implementation and GPT-6.3 Astra for review.
 
 Natural-language restrictions are hard constraints. The router never silently substitutes a
 denied provider, model, or unsupported effort.
@@ -27,7 +27,7 @@ Prior Claude generations (Opus 5, Sonnet 5, Fable 5.1, Fable 5, Haiku 4.5) are k
 | Provider | Models | Typical role |
 |---|---|---|
 | Claude Code | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`; prior-generation `claude-haiku-4-5`, `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5-1`, `claude-fable-5` | Fast triage through highest-capability long-running work |
-| Codex | `gpt-6-luna`, `gpt-6.2-sol`, `gpt-6.2-astra`; fallbacks `gpt-6.1-sol`, `gpt-6-astra`, `gpt-5.6-luna`; directly pinnable only, not in the pool: `gpt-6-sol`, `gpt-6.1-terra`, `gpt-5.6-terra` | Mechanical work through hard technical implementation and review |
+| Codex | `gpt-6-luna`, `gpt-6.2-sol`, `gpt-6.3-astra`; fallbacks `gpt-6.1-sol`, `gpt-6.2-astra`, `gpt-5.6-luna`; directly pinnable only, not in the pool: `gpt-6-astra`, `gpt-6-sol`, `gpt-6.1-terra`, `gpt-5.6-terra` | Mechanical work through hard technical implementation and review |
 | Grok Build | `grok-4.7` (default), `grok-4.6`, `grok-4.5` | Fast bounded implementation, reproduction, and independent review |
 | Muse Code (`muse`) | `muse-spark-1.3` (bounded default), `muse-wonder-full-1.0` (T3); `default` passes no `--model` | Bounded implementation, reproduction, research, and review. Plain `muse-wonder-1.0` is not routed |
 | Local Qwen | `default` (whatever the llama.cpp endpoint serves); explicit pin: a served model id | Free mechanical edits and a cheap second review lens; one GPU slot, skipped when busy, down, or not serving a pinned model (needs the `subagent-local-qwen3.8-27b` plugin) |
@@ -36,7 +36,7 @@ Prior Claude generations (Opus 5, Sonnet 5, Fable 5.1, Fable 5, Haiku 4.5) are k
 
 Haiku 5.5 is the latest Haiku; the wrapper runs it without `--effort`. Claude Fable 5.2,
 Fable 5.1, Fable 5, Opus 5.5, Opus 5, Sonnet 5.5, and Sonnet 5 support `low` through `max`; GPT-5.6 and GPT-6 support `low` through `max`, with
-Astra-only `ultra` available for bounded internal fan-out; Grok 4.7 and Grok 4.6 support `low`,
+Astra-only `ultra` available for bounded internal fan-out and `gpt-6.3-astra`-only `persistent` for long-running autonomous tasks; Grok 4.7 and Grok 4.6 support `low`,
 `medium`, `high`, and `xhigh`; Grok 4.5, Gemini 4 Neon, Hydrogen, and Carbon support `low`, `medium`, and `high`; Muse catalog models support
 `minimal` through `max`. Vibe's `default` passes no `--thinking`; Mistral Large 4 (`mistral-large-4-0`, or `mistral-large-4`) takes only `low`, `medium`, `high` (`off`, `xhigh`, `max` exit 2: API 400, mistral-vibe#1439, 2026-11-05); `default` and other aliases pass the level as written.
 
@@ -55,8 +55,8 @@ Complexity sets a tier; `scripts/pool-tiers.tsv` lists each tier's workers in or
 |---|---|---|
 | T1 | Exact rename, fixture, file map, focused check | Local Qwen, GPT-6 Luna low |
 | T2 | Well-specified change with known tests | Sonnet 5.5 plan/API, Sonnet 5.5 via agy, GPT-6.2 Sol, Grok 4.7, Gemini 4 Hydrogen, GPT-6.1 Sol, Muse `muse-spark-1.3`, Mistral Large 4 (all medium unless noted) |
-| T3 | Cross-module work, hard debugging, ambiguous design | GPT-6.2 Astra, Opus 5.5 plan/API, Opus 5.5 via agy, Muse `muse-wonder-full-1.0`, GPT-6.2 Sol, Gemini 4 Neon, Gemini 4 Hydrogen, Gemini 4 Carbon, GPT-6 Astra, GPT-6.1 Sol, Mistral Large 4 (all high unless noted) |
-| T4 | Security, payments, destructive migration, concurrency | GPT-6.2 Astra xhigh, Opus 5.5 plan xhigh, GPT-6 Astra xhigh |
+| T3 | Cross-module work, hard debugging, ambiguous design | GPT-6.3 Astra, Opus 5.5 plan/API, Opus 5.5 via agy, Muse `muse-wonder-full-1.0`, GPT-6.2 Sol, Gemini 4 Neon, Gemini 4 Hydrogen, Gemini 4 Carbon, GPT-6.2 Astra, GPT-6.1 Sol, Mistral Large 4 (all high unless noted) |
+| T4 | Security, payments, destructive migration, concurrency | GPT-6.3 Astra xhigh, Opus 5.5 plan xhigh, GPT-6.2 Astra xhigh |
 
 `pool.sh` drops workers that are not allowed, not installed, advisory on a review (local Qwen,
 agy, Vibe; agy `claude-opus-5-5` excepted, paat/ai-overlord#474, 2026-11-18), or at 90%+ of a plan window that resets after the leg's timeout, then tries the rest in
@@ -104,7 +104,7 @@ work can pin Fable 5.2 outside the pool after the same restriction and usage che
 
 These are starting hypotheses, not a universal leaderboard. Local completion, latency,
 scope-control, and test data should override them. Higher effort is not a repair for unclear
-acceptance criteria. `max` and `ultra` require exceptional evidence or an explicit request.
+acceptance criteria. `max`, `ultra`, and `persistent` require exceptional evidence or an explicit request.
 
 The [dated evidence](skills/route-model-task/references/evidence-2026-10.md) distinguishes vendor
 guidance, observed availability, and unmeasured comparisons. Record task family, served model,
@@ -408,7 +408,7 @@ Check `truncated=` on the exit line of every Grok review or advise leg. Advice m
 |---|---|---|
 | `MMO_CLAUDE_MODEL` | `claude-opus-5-5` | Claude worker/reviewer model |
 | `MMO_CLAUDE_EFFORT` | `high` | Claude effort except Haiku |
-| `MMO_CODEX_MODEL` | `gpt-6.2-astra` | Codex worker/reviewer model |
+| `MMO_CODEX_MODEL` | `gpt-6.3-astra` | Codex worker/reviewer model |
 | `MMO_GROK_MODEL` | `grok-4.7` | Grok worker/reviewer model |
 | `MMO_GROK_EFFORT` | `medium` | Grok reasoning effort |
 | `MMO_GROK_MAX_TURNS` | `30` (`60` for review, `150` for implement and probe) | Turn cap of 1–100 (1–300 for implement and probe). Other modes clamp env values above 100. Explicit turn limits take precedence. Review/advise can resume once with the read-only allowlist after hitting the turn cap (`truncated=turns`). When `--timeout` is at least 600s, a timed-out inspection resumes once at low effort (`truncated=timeout`): exit 0 is a partial report that cannot approve, exit 124 means no report. Below 600s a timeout is exit 124 with an empty report. The stream retains any progress. A truncated review cannot approve. An exhausted turn cap without a report exits 78, including in research mode. Review, advise and probe with `--out FILE` default to `FILE.stream` |

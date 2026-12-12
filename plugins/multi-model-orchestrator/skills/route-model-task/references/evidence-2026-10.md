@@ -92,3 +92,11 @@ Result: Neon `high` enters T3 ahead of Argon, as the newer model Google position
 for complex coding. This is vendor positioning, not a measured ranking; local records override it.
 Argon, Hydrogen and Carbon keep their relative order. No T2 or T4 row: Hydrogen stays the T2
 Gemini worker and agy has no T4 route.
+
+## GPT-6.3 Astra leads Astra rows (as of 2026-12-12)
+
+- OpenAI released **GPT-6.3 Astra** (`gpt-6.3-astra`) on 2026-12-11 at the same API token pricing as GPT-6.2 Astra ($8 input / $0.40 cached / $40 output per M <=272K) with 3x ChatGPT/Codex usage limits, native audio/video, and `persistent` reasoning mode. Reported scores: Terminal-Bench 4.1 67.3%, Terminal-Bench-Science 0.1 78.9% (max) / up to 83% (persistent), Artificial Analysis Intelligence Index v5.0.2 64.0.
+- [Bug Hunt Bench](https://github.com/phuryn/bug-hunt-bench) `results/runs.csv` (fixes out of 105, Codex CLI `0.177.1` vs `0.166.0`): `gpt-6.3-astra` matches or exceeds `gpt-6.2-astra` across all five standard efforts while running faster — low 50.3 (17.2m) vs 46.3 (17.7m), medium 52.0 (21.0m) vs 50.3 (30.2m), high 59.7 (39.0m) vs 59.6 (48.5m), xhigh 63.3 (45.5m) vs 60.2 (84.0m), max 64.7 (54.3m) vs 62.7 (121.7m).
+- Live Codex CLI `0.177.3` `models_cache.json` (checked 2026-12-12) lists `gpt-6.3-astra` at `priority: 1`, `default_reasoning_level: medium`, `context_window: 272000`, `supported_reasoning_levels: low, medium, high, xhigh, max, ultra, persistent`. Minimal `codex exec -m gpt-6.3-astra` probes succeeded at both `low` and `persistent`. `gpt-6.2-astra` (`priority: 3`) and `gpt-6-astra` (`priority: 7`) remain listed without `persistent`.
+
+Result: `gpt-6.3-astra` leads Codex T3 (`high`) and T4 (`xhigh`) in `pool-tiers.tsv`, `gpt-6.2-astra` moves to the T3/T4 fallback slots, and `gpt-6-astra` moves out of the pool into `model-catalog.tsv` (`compat`, directly pinnable while still listed). `run-codex.sh` adds `persistent` guarded to `gpt-6.3-astra` only.

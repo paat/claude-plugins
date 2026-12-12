@@ -1,6 +1,6 @@
 {
   "name": "tribunal-review",
-  "version": "0.31.12",
+  "version": "0.31.13",
   "description": "Multi-provider code review — three legs selected per risk tier from Codex, Claude (read-only repo-walking), Gemini, Grok, Muse, DeepSeek, Qwen, and Mistral Vibe, at least two must succeed, with calling-context arbitration",
   "author": {
     "name": "Andre Paat"

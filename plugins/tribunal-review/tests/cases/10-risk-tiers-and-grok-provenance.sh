@@ -40,7 +40,7 @@ EOF
     '.backups == ["grok","muse","deepseek","qwen"]' <<< "$out"
   out="$(select_panel TRIBUNAL_RISK=T3)"
   tr_check "T3 selection uses tiered Codex Claude and Gemini models and efforts" jqe '
-    .panel == [{provider:"codex",model:"gpt-6.2-astra",effort:"high"},
+    .panel == [{provider:"codex",model:"gpt-6.3-astra",effort:"high"},
       {provider:"claude",model:"claude-opus-5-5",effort:"high"},
       {provider:"gemini",model:"gemini-4-neon-high",effort:null}]' <<< "$out"
   out="$(select_panel TRIBUNAL_CLAUDE=off TRIBUNAL_CODEX=off)"

@@ -250,7 +250,7 @@ EOF
         $0 == "--ignore-user-config" { isolated_seen = 1 }
         $0 == "--output-schema" { schema_seen = 1 }
         previous == "-c" && $0 == "model_reasoning_effort=\"high\"" { capped_seen = 1 }
-        previous == "-c" && $0 == "review_model=\"gpt-6.2-astra\"" { review_model_seen = 1 }
+        previous == "-c" && $0 == "review_model=\"gpt-6.3-astra\"" { review_model_seen = 1 }
         { previous = $0 }
         END { exit !(base_seen && bypass_seen && isolated_seen && !schema_seen && capped_seen && review_model_seen) }
       ' "$work/native.args" || ok=1
@@ -789,10 +789,10 @@ test_smoke_prompt_files_examined
 test_preflight_smoke_probe
 test_preflight_min_ok_legs
 test_claude_tmpdir_cleanup
-test_codex_pins gpt-6.2-astra medium no "codex defaults pin Astra and medium in argv"
+test_codex_pins gpt-6.3-astra medium no "codex defaults pin Astra and medium in argv"
 test_codex_pins test-model high yes "codex model and effort environment overrides stay explicit"
-test_codex_pins gpt-6.2-astra xhigh risk:T4 "TRIBUNAL_RISK=T4 lifts the Codex leg to xhigh"
-test_codex_pins gpt-6.2-astra low risk:T1 "TRIBUNAL_RISK=T1 lowers the Codex leg to low"
+test_codex_pins gpt-6.3-astra xhigh risk:T4 "TRIBUNAL_RISK=T4 lifts the Codex leg to xhigh"
+test_codex_pins gpt-6.3-astra low risk:T1 "TRIBUNAL_RISK=T1 lowers the Codex leg to low"
 test_codex_native_review ok "codex exec review runs against the pinned base and feeds the verdict pass"
 test_codex_native_review fail "a failed codex exec review is recorded and the verdict pass still runs"
 test_codex_native_review off "TRIBUNAL_NATIVE_REVIEW=off skips codex exec review"

@@ -453,7 +453,7 @@ EOF
   tr_check "T3 selection runs the Claude leg successfully" jq -e \
     '.provider=="claude" and .summary.verdict=="APPROVE"' "$work/claude.selected.json"
   tr_check "T3 selection sends Codex Astra high to the CLI" bash -c '
-    grep -qxF -- gpt-6.2-astra "$1" && grep -qxF -- "model_reasoning_effort=\"high\"" "$1"' _ "$work/codex.args"
+    grep -qxF -- gpt-6.3-astra "$1" && grep -qxF -- "model_reasoning_effort=\"high\"" "$1"' _ "$work/codex.args"
   tr_check "T3 selection sends Claude Opus high to the CLI" bash -c '
     grep -qxF -- claude-opus-5-5 "$1" && grep -qxF -- --effort "$1" && grep -qxF -- high "$1"' _ "$work/claude.args"
   rm -rf "$work"

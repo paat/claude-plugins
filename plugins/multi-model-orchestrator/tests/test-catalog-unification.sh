@@ -34,7 +34,7 @@ for m in gemini-4-neon gemini-4-hydrogen gemini-4-carbon claude-opus-5-5 claude-
 done
 pass 'agy catalog derives all 5 pool models from pool-tiers.tsv'
 
-for m in gpt-6.2-astra gpt-6.2-sol gpt-6-astra gpt-6.1-sol gpt-6-sol gpt-6-luna gpt-6.1-terra gpt-5.6-terra gpt-5.6-luna; do
+for m in gpt-6.3-astra gpt-6.2-astra gpt-6.2-sol gpt-6-astra gpt-6.1-sol gpt-6-sol gpt-6-luna gpt-6.1-terra gpt-5.6-terra gpt-5.6-luna; do
   mmo_catalog_has_model codex "$m" || fail "codex catalog missing $m"
 done
 pass 'codex catalog derives pool + direct-pin models'

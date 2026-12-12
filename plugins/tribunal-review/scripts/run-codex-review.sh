@@ -13,7 +13,7 @@ esac
 if [ "${TRIBUNAL_CODEX:-on}" = "off" ]; then tribunal_disabled codex "Codex leg disabled via TRIBUNAL_CODEX=off"; exit 0; fi
 command -v codex >/dev/null 2>&1 || { tribunal_error codex "Codex CLI not on PATH"; exit 0; }
 
-CODEX_MODEL="${TRIBUNAL_CODEX_MODEL:-gpt-6.2-astra}"
+CODEX_MODEL="${TRIBUNAL_CODEX_MODEL:-gpt-6.3-astra}"
 RISK_EFFORT="$(tribunal_risk_effort codex 2>&1)" || { tribunal_error codex "$RISK_EFFORT"; exit 0; }
 if [ "${TRIBUNAL_PANEL_SELECTED:-0}" = 1 ]; then
   CODEX_EFFORT="${TRIBUNAL_CODEX_EFFORT:-}"
@@ -70,7 +70,7 @@ else
       || NATIVE_ROOT="$WALK_ROOT"
     # The reviewer runs on review_model, not -m. Efforts above high would spend the native budget.
     native_effort_args=(${effort_args[@]+"${effort_args[@]}"})
-    case "$CODEX_EFFORT" in xhigh|max|ultra) native_effort_args=(-c 'model_reasoning_effort="high"') ;; esac
+    case "$CODEX_EFFORT" in xhigh|max|ultra|persistent) native_effort_args=(-c 'model_reasoning_effort="high"') ;; esac
     native_rc=0
     (cd "$NATIVE_ROOT" && env CODEX_HOME="$ISOLATED_CODEX_HOME" timeout -k 10 "$tribunal_native_seconds" codex exec review \
       "${model_args[@]}" ${native_effort_args[@]+"${native_effort_args[@]}"} -m "$CODEX_MODEL" -c "review_model=\"$CODEX_MODEL\"" \

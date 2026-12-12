@@ -15,7 +15,7 @@ usage() {
 }
 
 valid_effort() {
-  case "$1" in low|medium|high|xhigh|max|ultra) return 0 ;; *) return 1 ;; esac
+  case "$1" in low|medium|high|xhigh|max|ultra|persistent) return 0 ;; *) return 1 ;; esac
 }
 
 valid_model() {
@@ -24,7 +24,7 @@ valid_model() {
 
 repo_dir="$PWD"
 mode=implement
-model="${MMO_CODEX_MODEL:-gpt-6.2-astra}"
+model="${MMO_CODEX_MODEL:-gpt-6.3-astra}"
 effort="medium"
 run_timeout=1200
 final_file=""
@@ -55,7 +55,7 @@ done
 mmo_clear_out "$final_file"
 case "$mode" in implement|research|review) ;; *) printf 'run-codex: --mode must be implement, research, or review\n' >&2; exit 2 ;; esac
 valid_effort "$effort" || {
-  printf 'run-codex: unsupported effort %s (expected low|medium|high|xhigh|max|ultra)\n' "$effort" >&2
+  printf 'run-codex: unsupported effort %s (expected low|medium|high|xhigh|max|ultra|persistent)\n' "$effort" >&2
   exit 2
 }
 valid_model "$model" || {
@@ -64,6 +64,10 @@ valid_model "$model" || {
 }
 [ "$effort" != ultra ] || case "$model" in *-astra) true ;; *) false ;; esac || {
   printf 'run-codex: ultra is supported only with Astra models\n' >&2
+  exit 2
+}
+[ "$effort" != persistent ] || case "$model" in gpt-6.3-astra) true ;; *) false ;; esac || {
+  printf 'run-codex: persistent is supported only with gpt-6.3-astra\n' >&2
   exit 2
 }
 [[ "$run_timeout" =~ ^[1-9][0-9]*$ ]] || { printf 'run-codex: timeout must be a positive integer\n' >&2; exit 2; }
