@@ -1133,13 +1133,13 @@ esac
         # Identical feed. The name matched only the retired id; lookup then falls back to the pool id.
         self.prepare_main()
         self.append_bug_hunt(
-            "musec1,Muse Spark,live,muse-spark-1.3-contributor,Meta,Claude Code,medium,2026-11-21,33,10,23,0,0,1,15.0,1.00,list,70,30,40,muse-spark-1.3,h,"
+            "musec1,Muse Ember,live,muse-ember-1.1-contributor,Meta,Claude Code,medium,2026-12-09,33,10,23,0,0,1,15.0,1.00,list,70,30,40,muse-ember-1.1,h,"
         )
-        self.add_retired_ids("muse-spark-1.3-contributor")
+        self.add_retired_ids("muse-ember-1.1-contributor")
         seeded, _ = self.main_script("--feeds-only")
         self.assertEqual(seeded.returncode, 0, seeded.stdout + seeded.stderr)
         self.assertIn(
-            "muse-spark-1.3-contributor\tmuse-spark-1.3-contributor\tmeta\t",
+            "muse-ember-1.1-contributor\tmuse-ember-1.1-contributor\tmeta\t",
             (self.state / "evals.tsv").read_text(),
         )
         result, calls = self.main_script()
@@ -1149,7 +1149,7 @@ esac
         self.assertNotIn("new_model", (self.state / "eval-pending.txt").read_text())
         self.assertEqual((self.state / "eval-pending.txt").read_text(), "")
         self.assertIn(
-            "muse-spark-1.3\tmuse-spark-1.3-contributor\tmeta\t",
+            "muse-ember-1.1\tmuse-ember-1.1-contributor\tmeta\t",
             (self.state / "evals.tsv").read_text(),
         )
 
@@ -1157,16 +1157,16 @@ esac
         self.prepare_main()
         self.add_openrouter_model("openai/gpt-9-phantom")
         self.append_bug_hunt(
-            "musec1,Muse Spark,live,muse-spark-1.3-contributor,Meta,Claude Code,medium,2026-11-21,33,10,23,0,0,1,15.0,1.00,list,70,30,40,muse-spark-1.3,h,"
+            "musec1,Muse Ember,live,muse-ember-1.1-contributor,Meta,Claude Code,medium,2026-12-09,33,10,23,0,0,1,15.0,1.00,list,70,30,40,muse-ember-1.1,h,"
         )
-        self.add_retired_ids("gpt-9-phantom", "muse-spark-1.3-contributor")
+        self.add_retired_ids("gpt-9-phantom", "muse-ember-1.1-contributor")
         seeded, _ = self.main_script("--feeds-only")
         self.assertEqual(seeded.returncode, 0, seeded.stdout + seeded.stderr)
         before = (self.state / "evals.tsv").read_text()
         before_openrouter = self.rows_for(before, "openrouter")
-        before_muse = [line for line in self.rows_for(before, "bug-hunt") if "muse-spark-1.3-contributor" in line]
+        before_muse = [line for line in self.rows_for(before, "bug-hunt") if "muse-ember-1.1-contributor" in line]
         self.assertEqual(len(before_muse), 1)
-        self.assertTrue(before_muse[0].startswith("muse-spark-1.3-contributor\t"))
+        self.assertTrue(before_muse[0].startswith("muse-ember-1.1-contributor\t"))
         result, calls = self.main_script(fail="openrouter")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("keeping last good rows for failed feeds (openrouter)", result.stdout)
@@ -1176,8 +1176,8 @@ esac
         after = (self.state / "evals.tsv").read_text()
         self.assertEqual(self.rows_for(after, "openrouter"), before_openrouter)
         self.assertIn("gpt-9-phantom\topenai/gpt-9-phantom", "\n".join(before_openrouter))
-        after_muse = [line for line in self.rows_for(after, "bug-hunt") if "muse-spark-1.3-contributor" in line]
-        self.assertEqual(after_muse, ["muse-spark-1.3" + before_muse[0][len("muse-spark-1.3-contributor"):]])
+        after_muse = [line for line in self.rows_for(after, "bug-hunt") if "muse-ember-1.1-contributor" in line]
+        self.assertEqual(after_muse, ["muse-ember-1.1" + before_muse[0][len("muse-ember-1.1-contributor"):]])
         self.assertEqual((self.state / "eval-pending.txt").read_text(), "")
 
     def test_main_failed_retirement_feed_next_success_is_at_most_one_unmapped(self):

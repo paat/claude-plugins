@@ -100,3 +100,13 @@ Gemini worker and agy has no T4 route.
 - Live Codex CLI `0.177.3` `models_cache.json` (checked 2026-12-12) lists `gpt-6.3-astra` at `priority: 1`, `default_reasoning_level: medium`, `context_window: 272000`, `supported_reasoning_levels: low, medium, high, xhigh, max, ultra, persistent`. Minimal `codex exec -m gpt-6.3-astra` probes succeeded at both `low` and `persistent`. `gpt-6.2-astra` (`priority: 3`) and `gpt-6-astra` (`priority: 7`) remain listed without `persistent`.
 
 Result: `gpt-6.3-astra` leads Codex T3 (`high`) and T4 (`xhigh`) in `pool-tiers.tsv`, `gpt-6.2-astra` moves to the T3/T4 fallback slots, and `gpt-6-astra` moves out of the pool into `model-catalog.tsv` (`compat`, directly pinnable while still listed). `run-codex.sh` adds `persistent` guarded to `gpt-6.3-astra` only.
+
+## Muse Ember 1.1 replaces Muse Spark 1.3 (as of 2026-12-12)
+
+- Meta released **Muse Ember 1.1** (`muse-ember-1.1`) on 2026-12-08 (1M context / 128K output in CLI catalog; API list pricing $0.07 input / $0.002 cached / $0.35 output per M tokens, no long-context surcharge).
+- Terminal-Bench 4.1 (`4-1-0`, Muse Code harness, `xhigh`, 330 trials): `Muse Ember 1.1` 47.27% ± 3.6% (#28, $33.55) vs `Muse Spark 1.3` 14.85% ± 3.0% (#59), `Muse Ember 1.0` 30.61% (#45), `Grok 4.7` 38.79% (#37), and plain `Muse Wonder 1.0` 46.97% ± 3.8% (#29, $2,452).
+- [Bug Hunt Bench](https://github.com/phuryn/bug-hunt-bench) `results/runs.csv` (fixes out of 105, Muse Code 1.4.28 / Meta API, 2026-12-09): Ember 1.1 beats Spark 1.3 at every effort while running ~2x faster and ~30x cheaper — `minimal` 22.0 (n=3, 18.2m, $0.16), `low` 23.3 (n=3, 18.1m, $0.24) vs Spark 9.7 (36.4m, $5.61) and `gpt-6-luna` `low` 4.7, `medium` 26.3 (n=3, 27.6m, $0.31) vs Spark 13.0 (58.3m, $9.24), `high` 34.2 (n=5, 37.4m, $0.42) vs Spark 18.7 (75.7m, $12.93), `xhigh` 34.0 / `max` 34.8. `Muse Wonder Full 1.0` remains ahead at the top end (`xhigh` 41.5, `max` 42.0).
+- LMArena (2026-12-10): Agent overall Wonder Full #16 (0.098) > Ember 1.1 #27 (0.025) > Spark 1.3 #30 (0.012); Webdev-HTML Ember 1.1 #17 (1701) vs Spark 1.3 #28 (1649).
+- Live `Muse Code 1.4.28` (`muse exec --list-models` and `~/.local/share/muse/model-catalog/`, checked 2026-12-12) lists `muse-ember-1.1` with efforts `minimal..max` and `measured_tuning_cell: true`; minimal `muse exec --model muse-ember-1.1 --reasoning-effort low` probe succeeded.
+
+Result: `muse-ember-1.1` enters T1 (`low`, ahead of `gpt-6-luna`), replaces `muse-spark-1.3` in T2 (`medium`, ahead of prior-generation `gpt-6.1-sol` and `vibe`), and becomes the default in `run-muse.sh` and `run-muse-review.sh`; `muse-wonder-full-1.0` stays in T3/T4; `muse-spark-1.3` remains directly pinnable via `muse-*`.

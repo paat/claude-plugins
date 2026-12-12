@@ -138,7 +138,8 @@ for compat in gpt-5.6-luna; do
 done
 if grep -qiE 'terra|claude-sonnet-5([^-]|$)|gpt-6-sol([^-]|$)' "$PLUGIN_ROOT/scripts/pool-tiers.tsv"; then fail 'shipped table has a terra, claude-sonnet-5 or gpt-6-sol row'; fi
 [ "$(awk -F'\t' '$1=="T2" {print $2}' "$PLUGIN_ROOT/scripts/pool-tiers.tsv" | tail -n1)" = vibe ] || fail 'shipped T2 table ends with Vibe'
-[ "$(awk -F'\t' '$1=="T2" && $2=="muse" {n=NR} $1=="T2" && $2=="vibe" {v=NR} END {exit !(n && v && n+1==v)}' "$PLUGIN_ROOT/scripts/pool-tiers.tsv"; echo $?)" = 0 ] || fail 'shipped T2 table puts Muse Spark just before Vibe'
+[ "$(awk -F'\t' '$1=="T1" {print $2 ":" $3 ":" $4}' "$PLUGIN_ROOT/scripts/pool-tiers.tsv" | head -n3 | tr '\n' '|')" = "qwen:default:n/a|muse:muse-ember-1.1:low|codex:gpt-6-luna:low|" ] || fail 'shipped T1 table puts muse-ember-1.1 behind qwen and ahead of gpt-6-luna'
+[ "$(awk -F'\t' '$1=="T2" && $2=="muse" && $3=="muse-ember-1.1" {m=NR} $1=="T2" && $3=="gpt-6.1-sol" {s=NR} $1=="T2" && $2=="vibe" {v=NR} END {exit !(m && s && v && m<s && s<v)}' "$PLUGIN_ROOT/scripts/pool-tiers.tsv"; echo $?)" = 0 ] || fail 'shipped T2 table puts muse-ember-1.1 ahead of gpt-6.1-sol and vibe'
 cp "$MU/bin/muse" "$PL/bin/muse"
 muse_tight_reset=$(( $(date +%s) + 3 * 86400 ))
 jq -cn --argjson reset_ms "$((muse_tight_reset * 1000))" --argjson as_of_ms "$(( $(date +%s) * 1000 ))" \
@@ -150,13 +151,13 @@ case "$muse_usage" in *"muse 7d 99% resets"*) ;; *) fail "usage.sh emits a tight
 rc=0
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T2 --allow muse --usage "$PL/muse-usage.txt" 2>"$PL/err")" || rc=$?
 [ "$rc" -eq 75 ] || fail "pool pick skips Muse when its weekly window is at 99% (got $rc): $out"
-contains "$PL/err" 'skip T2 muse/muse-spark-1.3: plan window >= 90%' 'pick names the tight Muse weekly window'
+contains "$PL/err" 'skip T2 muse/muse-ember-1.1: plan window >= 90%' 'pick names the tight Muse weekly window'
 contains "$PL/err" 'skip T3 muse/muse-wonder-full-1.0: plan window >= 90%' 'a tight Muse window binds every Muse model'
 case "$out" in *muse*) fail "a tight Muse window still listed a Muse row: $out" ;; esac
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T2 --prefer gpt-6.1-sol --usage /dev/null 2>/dev/null)"
 [ "$(printf '%s\n' "$out" | head -n1 | cut -f3)" = gpt-6.1-sol ] || fail "exact preference distinguishes models within one provider: $out"
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T2 --allow muse --mode review --usage /dev/null 2>/dev/null)" || true
-[ "$(printf '%s\n' "$out" | head -n1 | cut -f2-4 | tr '\t' ' ')" = "muse muse-spark-1.3 medium" ] || fail "shipped T2 table routes Muse Spark, including review: $out"
+[ "$(printf '%s\n' "$out" | head -n1 | cut -f2-4 | tr '\t' ' ')" = "muse muse-ember-1.1 medium" ] || fail "shipped T2 table routes Muse Ember, including review: $out"
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T3 --usage /dev/null 2>/dev/null)" || true
 [ "$(printf '%s\n' "$out" | cut -f2-4 | tr '\t' ' ' | tr '\n' '|')" = "codex gpt-6.3-astra high|claude claude-opus-5-5 high|agy claude-opus-5-5 high|muse muse-wonder-full-1.0 high|codex gpt-6.2-sol high|agy gemini-4-neon high|agy gemini-4-hydrogen high|agy gemini-4-carbon high|codex gpt-6.2-astra high|codex gpt-6.1-sol high|" ] \
   || fail "shipped T3 table keeps Astra and Opus ahead of muse-wonder-full-1.0: $out"
@@ -340,7 +341,7 @@ contains "$PL/err" 'advisory reviewer' 'vibe stays an advisory reviewer'
 # Opus) and Mistral; a review can land on Muse and agy Opus, never on agy Gemini or Mistral.
 spare_rows() { "${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --usage /dev/null "$@" 2>/dev/null | cut -f1-3 | tr '\t' ' '; }
 out="$(spare_rows --tier T2)"
-for want in 'T2 muse muse-spark-1.3' 'T2 agy gemini-4-hydrogen' 'T2 vibe mistral-large-4' \
+for want in 'T2 muse muse-ember-1.1' 'T2 agy gemini-4-hydrogen' 'T2 vibe mistral-large-4' \
   'T3 muse muse-wonder-full-1.0' 'T3 agy claude-opus-5-5' 'T3 agy gemini-4-neon' 'T3 vibe mistral-large-4'; do
   printf '%s\n' "$out" | grep -qxF "$want" || fail "T2 implement pick reaches $want: $out"
 done
@@ -351,7 +352,7 @@ for want in 'T3 muse muse-wonder-full-1.0' 'T3 agy claude-opus-5-5' 'T3 agy gemi
 done
 [ "$(printf '%s\n' "$out" | tail -n1)" = 'T3 vibe mistral-large-4' ] || fail "Mistral stays last in T3: $out"
 out="$(spare_rows --tier T2 --mode review)"
-for want in 'T2 muse muse-spark-1.3' 'T3 muse muse-wonder-full-1.0' 'T3 agy claude-opus-5-5'; do
+for want in 'T2 muse muse-ember-1.1' 'T3 muse muse-wonder-full-1.0' 'T3 agy claude-opus-5-5'; do
   printf '%s\n' "$out" | grep -qxF "$want" || fail "T2 review pick can land on $want: $out"
 done
 case "$out" in *vibe*|*gemini*) fail "review keeps Mistral and agy Gemini advisory: $out" ;; esac

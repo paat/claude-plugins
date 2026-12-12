@@ -81,7 +81,7 @@ elif name == "agy":
         "status": "ERROR" if rc else "SUCCESS", "response": "" if rc else body,
         "error": message if rc else ""}}))
 elif name == "muse":
-    print(json.dumps({"payload_type": "run.model.configured", "payload": {"model_id": "muse-spark-1.3"}}))
+    print(json.dumps({"payload_type": "run.model.configured", "payload": {"model_id": "muse-ember-1.1"}}))
     print(json.dumps({"payload_type": "run.terminal.completed", "payload": {
         "terminal": "failed" if rc else "completed", "text": "" if rc else body,
         "reason": message if rc else ""}}))

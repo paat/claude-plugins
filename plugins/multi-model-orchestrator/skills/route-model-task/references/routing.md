@@ -26,8 +26,9 @@ tracks the latest Haiku 5.5 release instead of pinning an earlier dated snapshot
 | Grok Build | `grok-4.7` | Default Grok route: fast bounded agentic implementation, independent reproduction, extra review lens | `low`, `medium`, `high`, `xhigh` |
 | Grok Build | `grok-4.6` | Prior-generation Grok compatibility route | `low`, `medium`, `high`, `xhigh` |
 | Grok Build | `grok-4.5` | Older Grok compatibility route | `low`, `medium`, `high` |
-| Muse Code | `muse-spark-1.3` | Default for bounded implementation, reproduction, web research, and review. T2 worker at `medium` | `minimal`–`max` |
+| Muse Code | `muse-ember-1.1` | Default for bounded implementation, reproduction, web research, and review. T1 worker at `low`, T2 worker at `medium`; released 2026-12-08, replaced `muse-spark-1.3` on 2026-12-12 | `minimal`–`max` |
 | Muse Code | `muse-wonder-full-1.0` | Complex-coding pin. T3 worker at `high`. Plain `muse-wonder-1.0` is not routed | `minimal`–`max` |
+| Muse Code | `muse-spark-1.3` | Prior-generation Muse; directly pinnable only (runner accepts `muse-*`), not in the pool | `minimal`–`max` |
 | Muse Code | `default` | Explicit opt-in: passes no `--model`; the installed CLI selects its model | `minimal`–`max` |
 | Local Qwen | `default` | Runs whatever model the local endpoint serves (a pinned id must be served). Free bounded mechanical edits with a named test, and a cheap second review lens — only when the local endpoint answers | `n/a` (the wrapper pins `medium`) |
 | agy (Antigravity) | `gemini-4-neon` | First Gemini T3 candidate: Google places it between Carbon and Hydrogen for multi-file debugging and refactoring (released 2026-11-18; source `agy models` 2026-11-22, which also lists `xhigh`; the wrapper passes `low`–`high`). Review remains advisory | `low`, `medium`, `high` |
@@ -94,7 +95,7 @@ silently; select a supported level or return an incompatibility.
 - `Claude only`: choose Haiku 5.5, Sonnet 5.5, Opus 5.5, or Fable 5.2; use `n/a` for Haiku.
 - `Grok only`: use Grok 4.7 by default (or Grok 4.6 or Grok 4.5 when explicitly pinned) and scale
   only across that model's supported efforts.
-- `Muse only`: use `muse-spark-1.3` for ordinary bounded work and pin `muse-wonder-full-1.0` for complex coding; `default` passes no `--model`. Scale across `minimal`–`max`.
+- `Muse only`: use `muse-ember-1.1` for ordinary bounded work and pin `muse-wonder-full-1.0` for complex coding; `default` passes no `--model`. Scale across `minimal`–`max`.
 - `No Claude`: route between GPT-6, Grok 4.7, and Muse; any independence check must use
   another of them.
 - A pinned allowed model wins over defaults. A pinned unsupported effort produces a blocker unless

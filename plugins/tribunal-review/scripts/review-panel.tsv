@@ -3,14 +3,14 @@
 # repo-walking legs first, three distinct vendors per tier; only Codex reaches xhigh at T4.
 # Gemini (diff plus web/CVE lens) holds the vacated third-leg slot; T3/T4 run Neon
 # (released 2026-11-18, above Hydrogen in Google's lineup; `agy models` 2026-11-22),
-# T1/T2 run Hydrogen. Muse runs Wonder Full at T3/T4, Spark at T1/T2.
+# T1/T2 run Hydrogen. Muse runs Wonder Full at T3/T4, Ember 1.1 at T1/T2.
 # Override the table with TRIBUNAL_REVIEW_PANEL=<file>; unset TRIBUNAL_RISK uses T2; effort - passes none.
 # tier	provider	model	effort
 T1	codex	gpt-6.2-sol	low
 T1	gemini	gemini-4-hydrogen-low	-
 T1	grok	grok-4.7	low
 T1	claude	claude-sonnet-5-5	low
-T1	muse	muse-spark-1.3	low
+T1	muse	muse-ember-1.1	low
 T1	deepseek	deepseek-v4-pro	low
 T1	qwen	qwen3.8-max	-
 T1	vibe	mistral-large-4	low
@@ -18,7 +18,7 @@ T2	codex	gpt-6.2-sol	medium
 T2	claude	claude-sonnet-5-5	medium
 T2	gemini	gemini-4-hydrogen-medium	-
 T2	grok	grok-4.7	medium
-T2	muse	muse-spark-1.3	medium
+T2	muse	muse-ember-1.1	medium
 T2	deepseek	deepseek-v4-pro	high
 T2	qwen	qwen3.8-max	-
 T2	vibe	mistral-large-4	medium
