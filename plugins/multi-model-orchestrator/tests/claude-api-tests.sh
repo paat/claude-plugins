@@ -211,7 +211,7 @@ prepare spent-T4
 common+=(MMO_POOL_TIERS="$scripts/pool-tiers.tsv")
 pick --tier T4 --usage "$work/spent" --prefer claude-api
 check 'T4 tight plan with a key file keeps only Codex and never API' \
-  bash -c '[ "$1" -eq 0 ] && [ "$(cut -f2-4 "$2")" = "$(printf "codex\tgpt-6.2-astra\txhigh\ncodex\tgpt-6-astra\txhigh")" ]' _ "$rc" "$artifacts/pick"
+  bash -c '[ "$1" -eq 0 ] && [ "$(cut -f2-4 "$2")" = "$(printf "codex\tgpt-6.3-astra\txhigh\ncodex\tgpt-6.2-astra\txhigh")" ]' _ "$rc" "$artifacts/pick"
 pick --tier T4 --allow claude --usage "$work/spent"
 check 'T4 tight plan with Claude-only allowlist returns 75 without candidates' \
   bash -c '[ "$1" -eq 75 ] && [ ! -s "$2" ]' _ "$rc" "$artifacts/pick"

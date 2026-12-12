@@ -800,7 +800,7 @@ eval_get() {
         binaries.mkdir(parents=True)
         (home / ".codex").mkdir()
         (home / ".codex/models_cache.json").write_text(json.dumps({
-            "models": [{"slug": "gpt-6-astra"}, {"slug": "gpt-6.1-sol"}, {"slug": "gpt-6.2-astra"}]
+            "models": [{"slug": "gpt-6.1-sol"}, {"slug": "gpt-6.2-astra"}, {"slug": "gpt-6.3-astra"}]
         }))
         self.stub = r'''#!/usr/bin/env bash
 set -euo pipefail
@@ -837,7 +837,7 @@ esac
             path.write_text(self.stub)
             path.chmod(0o755)
         (self.state / "catalog.txt").write_text(
-            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
+            "## codex (~/.codex/models_cache.json)\ngpt-6.1-sol\ngpt-6.2-astra\ngpt-6.3-astra\n"
             "## grok (grok models)\ngrok-4.7\n"
             "## agy (agy models)\ngemini-4-hydrogen\n"
         )
@@ -1037,7 +1037,7 @@ esac
         # fresh snapshot replaces the block. A binary on PATH is not executed.
         self.prepare_main()
         (self.state / "catalog.txt").write_text(
-            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
+            "## codex (~/.codex/models_cache.json)\ngpt-6.1-sol\ngpt-6.2-astra\ngpt-6.3-astra\n"
             "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\ngpt-9-phantom\n"
             "## grok (grok models)\ngrok-4.7\n"
             "## agy (agy models)\ngemini-4-hydrogen\n"
@@ -1066,7 +1066,7 @@ esac
         self.assertEqual(catalog.count("grok-4.7\n"), 1)
         self.assertEqual(catalog.count("## agy (agy models)\n"), 1)
         self.assertEqual(catalog.count("gemini-4-hydrogen\n"), 1)
-        self.assertIn("gpt-6-astra\n", catalog)
+        self.assertIn("gpt-6.2-astra\n", catalog)
 
     def append_bug_hunt(self, line):
         path = self.fixtures / "bug-hunt.csv"
@@ -1922,15 +1922,15 @@ exec bash -s -- "$@"
     def set_codex_levels(self, levels):
         cache = self.temp / "home/.codex/models_cache.json"
         cache.write_text(json.dumps({"models": [
-            {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": level} for level in levels]},
+            {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": level} for level in levels]},
             {"slug": "gpt-6.1-sol"},
-            {"slug": "gpt-6.2-astra"}]}))
+            {"slug": "gpt-6.3-astra"}]}))
 
     def test_effort_drift_triggers_distinct_kinds_never_new_model(self):
         self.prepare_main()
         # Stored agy ids carry the effort suffix from before effort tracking.
         (self.state / "catalog.txt").write_text(
-            "## codex (~/.codex/models_cache.json)\ngpt-6-astra\ngpt-6.1-sol\ngpt-6.2-astra\n"
+            "## codex (~/.codex/models_cache.json)\ngpt-6.1-sol\ngpt-6.2-astra\ngpt-6.3-astra\n"
             "## grok (grok models)\ngrok-4.7\n"
             "## agy (agy models)\nclaude-opus-5-5-high\nclaude-opus-5-5-low\ngemini-4-hydrogen\n")
         (self.temp / "home/extra-agy-models").write_text("claude-opus-5-5-high\tOpus\nclaude-opus-5-5-low\tOpus\n")
@@ -1944,7 +1944,7 @@ exec bash -s -- "$@"
         catalog = (self.state / "catalog.txt").read_text()
         self.assertIn("## agy (agy models)\nclaude-opus-5-5\ngemini-4-hydrogen\n", catalog)
         self.assertIn("effort agy claude-opus-5-5 high\n", catalog)
-        self.assertIn("effort codex gpt-6-astra medium\n", catalog)
+        self.assertIn("effort codex gpt-6.2-astra medium\n", catalog)
         # A new level on each CLI, one removed, and one outside the pool families.
         (self.temp / "home/extra-agy-models").write_text(
             "claude-opus-5-5-high\tOpus\nclaude-opus-5-5-low\tOpus\nclaude-opus-5-5-xhigh\tOpus\nkimi-k3-high\tKimi\n")
@@ -1954,8 +1954,8 @@ exec bash -s -- "$@"
         changes = (self.state / "catalog-changes.txt").read_text().splitlines()
         self.assertEqual(sorted(changes), [
             "new_cli_effort\tagy\tclaude-opus-5-5\txhigh",
-            "new_cli_effort\tcodex\tgpt-6-astra\thigh",
-            "removed_cli_effort\tcodex\tgpt-6-astra\tlow",
+            "new_cli_effort\tcodex\tgpt-6.2-astra\thigh",
+            "removed_cli_effort\tcodex\tgpt-6.2-astra\tlow",
         ])
         self.assertIn("never invent a level", self.fake_text("author-prompt"))
         self.assertIn("effort agy claude-opus-5-5 xhigh", (self.state / "catalog.txt").read_text())
@@ -1969,7 +1969,7 @@ exec bash -s -- "$@"
         result, calls = self.main_script()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("no material model change; zero model calls", result.stdout)
-        self.assertIn("effort codex gpt-6-astra low", (self.state / "catalog.txt").read_text())
+        self.assertIn("effort codex gpt-6.2-astra low", (self.state / "catalog.txt").read_text())
         self.assertNotIn("claude", calls)
 
     def test_retirement_exception_in_prompts_and_sync_repo_main(self):
@@ -2188,7 +2188,7 @@ exec bash -s -- "$@"
         cache.write_text(json.dumps({
             "models": [
                 {"slug": "gpt-6.2-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
-                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "high"}]},
                 {"slug": "gpt-6.1-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
             ]
         }))
@@ -2215,10 +2215,10 @@ exec bash -s -- "$@"
         env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
         result, calls = self.main_script(env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("review gate: retired Codex default gpt-6.2-astra; using live model gpt-6-astra (high)", result.stdout)
-        self.assertIn("-m gpt-6-astra", self.fake_text("codex-args"))
+        self.assertIn("review gate: retired Codex default gpt-6.3-astra; using live model gpt-6.2-astra (high)", result.stdout)
+        self.assertIn("-m gpt-6.2-astra", self.fake_text("codex-args"))
         self.assertIn('model_reasoning_effort="high"', self.fake_text("codex-args"))
-        self.assertNotIn("gpt-6.2-astra", self.fake_text("codex-args"))
+        self.assertNotIn("gpt-6.3-astra", self.fake_text("codex-args"))
         self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
         self.assertEqual(calls.count("claude"), 1)
 
@@ -2246,11 +2246,11 @@ exec bash -s -- "$@"
         codex_stub.chmod(0o755)
         env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
 
-        # Case 1: gpt-6-astra lacks effort metadata while gpt-6.2-sol explicitly supports medium.
+        # Case 1: gpt-6.2-astra lacks effort metadata while gpt-6.2-sol explicitly supports medium.
         cache = self.temp / "home/.codex/models_cache.json"
         cache.write_text(json.dumps({
             "models": [
-                {"slug": "gpt-6-astra"},
+                {"slug": "gpt-6.2-astra"},
                 {"slug": "gpt-6.2-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
             ]
         }))
@@ -2259,26 +2259,26 @@ exec bash -s -- "$@"
         self.assertIn("using live model gpt-6.2-sol (medium)", r1.stdout)
         self.assertIn("-m gpt-6.2-sol", self.fake_text("codex-args"))
 
-        # Case 2: live default gpt-6.2-astra drops medium, supporting only high.
+        # Case 2: live default gpt-6.3-astra drops medium, supporting only high.
         (self.fake / "pr-opened").unlink(missing_ok=True)
         cache.write_text(json.dumps({
             "models": [
-                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.3-astra", "supported_reasoning_levels": [{"effort": "high"}]},
                 {"slug": "gpt-6.1-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
             ]
         }))
         r2, _ = self.main_script(env=env)
         self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
-        self.assertIn("Codex default gpt-6.2-astra lacks medium; using effort high", r2.stdout)
-        self.assertIn("-m gpt-6.2-astra", self.fake_text("codex-args"))
+        self.assertIn("Codex default gpt-6.3-astra lacks medium; using effort high", r2.stdout)
+        self.assertIn("-m gpt-6.3-astra", self.fake_text("codex-args"))
         self.assertIn('model_reasoning_effort="high"', self.fake_text("codex-args"))
 
-        # Case 3: MMO_CODEX_MODEL override selects gpt-6.1-sol (medium) while gpt-6.2-astra lacks medium.
+        # Case 3: MMO_CODEX_MODEL override selects gpt-6.1-sol (medium) while gpt-6.3-astra lacks medium.
         (self.fake / "pr-opened").unlink(missing_ok=True)
         (self.fake / "codex-args").unlink(missing_ok=True)
         cache.write_text(json.dumps({
             "models": [
-                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.3-astra", "supported_reasoning_levels": [{"effort": "high"}]},
                 {"slug": "gpt-6.1-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
                 {"slug": "gpt-6-sol"},
             ]
@@ -2289,18 +2289,18 @@ exec bash -s -- "$@"
         self.assertIn('model_reasoning_effort="medium"', self.fake_text("codex-args"))
         self.assertNotIn("lacks medium", r3.stdout)
 
-        # Case 4: MMO_CODEX_MODEL set to newly listed model outside runner allowlist falls back to usable gpt-6-astra (high).
+        # Case 4: MMO_CODEX_MODEL set to newly listed model outside runner allowlist falls back to usable gpt-6.2-astra (high).
         (self.fake / "pr-opened").unlink(missing_ok=True)
         (self.fake / "codex-args").unlink(missing_ok=True)
         cache.write_text(json.dumps({
             "models": [
                 {"slug": "gpt-99-new", "supported_reasoning_levels": [{"effort": "medium"}]},
-                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "high"}]},
             ]
         }))
         r4, _ = self.main_script(env={**env, "MMO_CODEX_MODEL": "gpt-99-new"})
         self.assertEqual(r4.returncode, 0, r4.stdout + r4.stderr)
-        self.assertIn("-m gpt-6-astra", self.fake_text("codex-args"))
+        self.assertIn("-m gpt-6.2-astra", self.fake_text("codex-args"))
         self.assertIn('model_reasoning_effort="high"', self.fake_text("codex-args"))
 
     def test_resume_merged_pr_uses_synced_main_version_when_newer_bump_landed(self):
@@ -2469,7 +2469,7 @@ exec bash -s -- "$@"
         cache = self.temp / "home/.codex/models_cache.json"
         for bad_models in (
             [{}, {"slug": "gpt-6.1-sol", "supported_reasoning_levels": [{"effort": "medium"}]}],
-            [{"slug": "gpt-6.2-astra\n", "supported_reasoning_levels": [{"effort": "medium"}]}],
+            [{"slug": "gpt-6.3-astra\n", "supported_reasoning_levels": [{"effort": "medium"}]}],
         ):
             cache.write_text(json.dumps({"models": bad_models}))
             result, calls = self.main_script(env=self.gate_env)
@@ -2489,7 +2489,7 @@ exec bash -s -- "$@"
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(calls.count("claude"), 1)
         changes = (self.state / "catalog-changes.txt").read_text()
-        self.assertIn("new_cli_effort\tcodex\tgpt-6-astra\textreme", changes)
+        self.assertIn("new_cli_effort\tcodex\tgpt-6.2-astra\textreme", changes)
 
     def test_proposed_runner_default_outside_pool_or_catalog_fails_closed(self):
         self.main_baseline()
@@ -2523,7 +2523,7 @@ exec bash -s -- "$@"
     def test_retired_codex_fallback_requires_confirmed_effort(self):
         self.main_baseline()
         cache = self.temp / "home/.codex/models_cache.json"
-        cache.write_text(json.dumps({"models": [{"slug": "gpt-6-astra"}]}))
+        cache.write_text(json.dumps({"models": [{"slug": "gpt-6.2-astra"}]}))
         self.prepare_gates()
         codex_stub = self.temp / "home/.local/bin/codex"
         codex_stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "$HOME/fake/codex-args"\nexit 1\n')
@@ -2544,16 +2544,16 @@ exec bash -s -- "$@"
         cache = self.temp / "home/.codex/models_cache.json"
         cache.write_text(json.dumps({
             "models": [
-                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "medium"}]},
-                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.3-astra", "supported_reasoning_levels": [{"effort": "medium"}]},
+                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "high"}]},
                 {"slug": "gpt-6.1-sol"},
             ]
         }))
         self.prepare_gates()
         seed, _ = self.main_script(env=self.gate_env)
         self.assertEqual(seed.returncode, 0, seed.stdout + seed.stderr)
-        self.assertIn("effort codex gpt-6-astra high", (self.state / "catalog.txt").read_text())
-        cache.write_text(json.dumps({"models": [{"slug": "gpt-6-astra"}]}))
+        self.assertIn("effort codex gpt-6.2-astra high", (self.state / "catalog.txt").read_text())
+        cache.write_text(json.dumps({"models": [{"slug": "gpt-6.2-astra"}]}))
         codex_stub = self.temp / "home/.local/bin/codex"
         codex_stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "$HOME/fake/codex-args"\nexit 1\n')
         codex_stub.chmod(0o755)
@@ -2561,7 +2561,7 @@ exec bash -s -- "$@"
         result, _ = self.main_script(env=env)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("no live compatible Codex reviewer model found", result.stdout)
-        self.assertIn("effort codex gpt-6-astra high", (self.state / "catalog.txt").read_text())
+        self.assertIn("effort codex gpt-6.2-astra high", (self.state / "catalog.txt").read_text())
         self.assertEqual(self.fake_text("codex-args"), "")
         self.assertTrue((self.state / "open-pr.tsv").exists())
 
@@ -2570,8 +2570,8 @@ exec bash -s -- "$@"
         cache = self.temp / "home/.codex/models_cache.json"
         cache.write_text(json.dumps({
             "models": [
-                {"slug": "gpt-6.2-astra"},
-                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.3-astra"},
+                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "high"}]},
             ]
         }))
         self.prepare_gates()
@@ -2589,17 +2589,17 @@ exec bash -s -- "$@"
         env = {k: v for k, v in self.gate_env.items() if k != "MODEL_REFRESH_REVIEWER"}
         result, _ = self.main_script(env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("-m gpt-6-astra", self.fake_text("codex-args"))
+        self.assertIn("-m gpt-6.2-astra", self.fake_text("codex-args"))
         self.assertIn('model_reasoning_effort="high"', self.fake_text("codex-args"))
-        self.assertNotIn("gpt-6.2-astra", self.fake_text("codex-args"))
+        self.assertNotIn("gpt-6.3-astra", self.fake_text("codex-args"))
 
     def test_malformed_effort_list_skips_snapshot_without_removing_valid_efforts(self):
         self.main_baseline()
         cache = self.temp / "home/.codex/models_cache.json"
         cache.write_text(json.dumps({
             "models": [
-                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "medium"}]},
-                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.3-astra", "supported_reasoning_levels": [{"effort": "medium"}]},
+                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "high"}]},
                 {"slug": "gpt-6.1-sol"},
             ]
         }))
@@ -2608,8 +2608,8 @@ exec bash -s -- "$@"
         self.assertEqual(seed.returncode, 0, seed.stdout + seed.stderr)
         cache.write_text(json.dumps({
             "models": [
-                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": "bad"},
-                {"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "gpt-6.3-astra", "supported_reasoning_levels": "bad"},
+                {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "high"}]},
                 {"slug": "gpt-6.1-sol"},
             ]
         }))
@@ -2620,7 +2620,7 @@ exec bash -s -- "$@"
         self.assertNotIn("claude", calls)
         self.assertEqual((self.state / "live-efforts.txt").read_text(), "")
         self.assertEqual((self.state / "catalog-changes.txt").read_text(), "")
-        self.assertIn("effort codex gpt-6-astra high", (self.state / "catalog.txt").read_text())
+        self.assertIn("effort codex gpt-6.2-astra high", (self.state / "catalog.txt").read_text())
 
     def test_unwritable_stale_feeds_marker_does_not_block_catalog_detection(self):
         self.main_baseline()

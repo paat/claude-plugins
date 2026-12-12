@@ -18,8 +18,9 @@ tracks the latest Haiku 5.5 release instead of pinning an earlier dated snapshot
 | Codex | `gpt-6.2-sol` | Current Sol: balanced everyday implementation and bounded investigation. Added 2026-11-18; the first Sol row in `pool-tiers.tsv` (public evidence, 2026-11-20) | `low`–`max` |
 | Codex | `gpt-6.1-sol` | Prior-generation Sol; fallback behind `gpt-6.2-sol` in `pool-tiers.tsv` | `low`–`max` |
 | Codex | `gpt-6-sol` | Directly pinnable only (runner accepts it); not in the pool | `low`–`max` |
-| Codex | `gpt-6.2-astra` | Hard technical implementation, debugging, adversarial review, security. Added 2026-11-18; the first Astra row in `pool-tiers.tsv` (public evidence, 2026-11-20) | `low`–`max`; `ultra` only as below |
-| Codex | `gpt-6-astra` | Prior-generation Astra; fallback behind `gpt-6.2-astra` in `pool-tiers.tsv` | `low`–`max`; `ultra` only as below |
+| Codex | `gpt-6.3-astra` | Hard technical implementation, debugging, adversarial review, security. Released 2026-12-11; first Astra row in `pool-tiers.tsv` (public evidence, 2026-12-12) | `low`–`max`; `ultra` and `persistent` only as below |
+| Codex | `gpt-6.2-astra` | Prior-generation Astra; fallback behind `gpt-6.3-astra` in `pool-tiers.tsv` | `low`–`max`; `ultra` only as below |
+| Codex | `gpt-6-astra` | Older Astra compatibility route; directly pinnable only, not in the pool | `low`–`max`; `ultra` only as below |
 | Codex | `gpt-5.6-luna` | Prior-generation Luna; T1 fallback in `pool-tiers.tsv` | `low`–`max` |
 | Codex | `gpt-6.1-terra`, `gpt-5.6-terra` | Directly pinnable only (runner accepts them); not in the pool: weak coding evidence, see `evidence-2026-10.md` | `low`–`max` |
 | Grok Build | `grok-4.7` | Default Grok route: fast bounded agentic implementation, independent reproduction, extra review lens | `low`, `medium`, `high`, `xhigh` |
@@ -79,11 +80,12 @@ evidence, not because the product matters.
 - `ultra`: GPT-6 Astra CLI orchestration with internal subagents. Use only when explicit or when a
   bounded, high-impact task has genuinely independent workstreams. Cap fan-out, name one gate, and
   prohibit recursive review/fix loops.
+- `persistent`: `gpt-6.3-astra` long-running autonomous mode (Codex CLI 0.177.3 `models_cache.json`, 2026-12-12). Use only when explicit or for bounded multi-stage work with automated verification checks and a deliberate timeout; consumes substantially more tokens than fixed efforts.
 - `n/a`: the selected model does not support the provider's current effort parameter. Do not pass
   an effort flag.
 
 Grok 4.7 and Grok 4.6 accept `low`, `medium`, `high`, and `xhigh`. Grok 4.5 does not accept
-`xhigh`, `max`, or `ultra`. Claude models do not accept `ultra`. Never map an unsupported effort
+`xhigh`, `max`, or `ultra`. Claude models do not accept `ultra` or `persistent`. Never map an unsupported effort
 silently; select a supported level or return an incompatibility.
 
 ## Restrictions and fallbacks

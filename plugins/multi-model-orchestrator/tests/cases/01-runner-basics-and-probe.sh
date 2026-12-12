@@ -203,7 +203,7 @@ pass 'run-claude and run-grok --mode probe: verdict enforced, repo writes exit 7
 
 out="$(printf 'bounded review\n' | "$PLUGIN_ROOT/scripts/run-codex.sh" --mode review --dir "$WORK/repo" --effort ultra --timeout 5 2> "$WORK/codex.err")"
 [ "$out" = $'codex findings\nAPPROVE' ] || fail 'Codex final output'
-contains "$WORK/codex.args" 'gpt-6.2-astra' 'Codex model pin'
+contains "$WORK/codex.args" 'gpt-6.3-astra' 'Codex model pin'
 contains "$WORK/codex.args" 'model_reasoning_effort="ultra"' 'Codex Ultra pin'
 contains "$WORK/codex.args" '--dangerously-bypass-approvals-and-sandbox' 'Codex unrestricted posture'
 # One argument per line: both flags must belong to `codex exec`, before -C and the prompt.
@@ -226,6 +226,15 @@ fi
 if printf x | "$PLUGIN_ROOT/scripts/run-codex.sh" --dir "$WORK/repo" --model gpt-6.1-sol --effort ultra >/dev/null 2>&1; then
   fail 'Ultra on non-Astra model rejected'
 fi
+printf x | "$PLUGIN_ROOT/scripts/run-codex.sh" --dir "$WORK/repo" --model gpt-6.3-astra --effort persistent --timeout 5 >/dev/null 2>&1 || fail 'gpt-6.3-astra accepts persistent'
+contains "$WORK/codex.args" 'model_reasoning_effort="persistent"' 'Codex persistent pin forwarded'
+if printf x | "$PLUGIN_ROOT/scripts/run-codex.sh" --dir "$WORK/repo" --model gpt-6.2-astra --effort persistent >/dev/null 2>&1; then
+  fail 'persistent on gpt-6.2-astra rejected'
+fi
+if printf x | "$PLUGIN_ROOT/scripts/run-codex.sh" --dir "$WORK/repo" --model gpt-6.2-sol --effort persistent >/dev/null 2>&1; then
+  fail 'persistent on non-Astra model rejected'
+fi
+printf x | "$PLUGIN_ROOT/scripts/run-codex.sh" --dir "$WORK/repo" --model gpt-6.2-astra --effort ultra --timeout 5 >/dev/null 2>&1 || fail 'prior-generation gpt-6.2-astra keeps Ultra'
 printf x | "$PLUGIN_ROOT/scripts/run-codex.sh" --dir "$WORK/repo" --model gpt-6.2-sol --effort high --timeout 5 >/dev/null 2>&1 || fail 'gpt-6.2-sol accepted'
 contains "$WORK/codex.args" 'gpt-6.2-sol' 'current Sol pin forwarded'
 printf x | "$PLUGIN_ROOT/scripts/run-codex.sh" --dir "$WORK/repo" --model gpt-6.1-sol --effort high --timeout 5 >/dev/null 2>&1 || fail 'prior-generation gpt-6.1-sol stays routable'
@@ -233,7 +242,7 @@ printf x | "$PLUGIN_ROOT/scripts/run-codex.sh" --dir "$WORK/repo" --model gpt-6-
 printf x | "$PLUGIN_ROOT/scripts/run-codex.sh" --dir "$WORK/repo" --model gpt-6-sol --effort high --timeout 5 >/dev/null 2>&1 || fail 'prior-generation gpt-6-sol stays routable'
 printf x | "$PLUGIN_ROOT/scripts/run-codex.sh" --dir "$WORK/repo" --model gpt-6.1-terra --effort high --timeout 5 >/dev/null 2>&1 || fail 'gpt-6.1-terra accepted'
 contains "$WORK/codex.args" 'gpt-6.1-terra' 'current Terra pin forwarded'
-pass 'Codex runner enforces the GPT-5.6/GPT-6 catalog and Astra-only Ultra'
+pass 'Codex runner enforces the GPT-5.6/GPT-6 catalog, Astra-only Ultra, and 6.3-Astra persistent'
 
 if printf x | STUB_CODEX_RESULT=empty "$PLUGIN_ROOT/scripts/run-codex.sh" --mode implement --dir "$WORK/repo" >/dev/null 2>&1; then
   fail 'Codex empty success rejected'

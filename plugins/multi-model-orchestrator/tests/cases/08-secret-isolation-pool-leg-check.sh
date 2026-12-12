@@ -158,13 +158,13 @@ out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bas
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T2 --allow muse --mode review --usage /dev/null 2>/dev/null)" || true
 [ "$(printf '%s\n' "$out" | head -n1 | cut -f2-4 | tr '\t' ' ')" = "muse muse-spark-1.3 medium" ] || fail "shipped T2 table routes Muse Spark, including review: $out"
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T3 --usage /dev/null 2>/dev/null)" || true
-[ "$(printf '%s\n' "$out" | cut -f2-4 | tr '\t' ' ' | tr '\n' '|')" = "codex gpt-6.2-astra high|claude claude-opus-5-5 high|agy claude-opus-5-5 high|muse muse-wonder-full-1.0 high|codex gpt-6.2-sol high|agy gemini-4-neon high|agy gemini-4-hydrogen high|agy gemini-4-carbon high|codex gpt-6-astra high|codex gpt-6.1-sol high|" ] \
+[ "$(printf '%s\n' "$out" | cut -f2-4 | tr '\t' ' ' | tr '\n' '|')" = "codex gpt-6.3-astra high|claude claude-opus-5-5 high|agy claude-opus-5-5 high|muse muse-wonder-full-1.0 high|codex gpt-6.2-sol high|agy gemini-4-neon high|agy gemini-4-hydrogen high|agy gemini-4-carbon high|codex gpt-6.2-astra high|codex gpt-6.1-sol high|" ] \
   || fail "shipped T3 table keeps Astra and Opus ahead of muse-wonder-full-1.0: $out"
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T3 --allow muse-wonder-full-1.0 --usage /dev/null 2>/dev/null)" || true
 [ "$(printf '%s\n' "$out" | cut -f2-4 | tr '\t' ' ')" = "muse muse-wonder-full-1.0 high" ] || fail "allow muse-wonder-full-1.0 keeps only that T3 worker: $out"
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T3 --deny muse-wonder-full-1.0 --usage /dev/null 2>/dev/null)" || true
 case "$out" in *muse-wonder-full-1.0*) fail "deny muse-wonder-full-1.0 still listed it: $out" ;; esac
-[ "$(printf '%s\n' "$out" | cut -f3 | tr '\n' ' ')" = "gpt-6.2-astra claude-opus-5-5 claude-opus-5-5 gpt-6.2-sol gemini-4-neon gemini-4-hydrogen gemini-4-carbon gpt-6-astra gpt-6.1-sol " ] || fail "deny muse-wonder-full-1.0 keeps the other T3 workers: $out"
+[ "$(printf '%s\n' "$out" | cut -f3 | tr '\n' ' ')" = "gpt-6.3-astra claude-opus-5-5 claude-opus-5-5 gpt-6.2-sol gemini-4-neon gemini-4-hydrogen gemini-4-carbon gpt-6.2-astra gpt-6.1-sol " ] || fail "deny muse-wonder-full-1.0 keeps the other T3 workers: $out"
 # The agy review fixture leaves f.txt dirty; implement preflight would stop these runs.
 git -C "$AR" checkout -q -- f.txt
 rm -rf "$PL/muse-calls"; mkdir -p "$PL/muse-calls"
@@ -185,7 +185,7 @@ printf 'fixture-api-key\n' > "$PL/api-key"
 printf 'claude 7d 95%% resets %s\n' "$(utc_min "$far")" > "$PL/claude-usage.txt"
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" MMO_CLAUDE_API_KEY_FILE="$PL/api-key" \
   bash "$POOL" pick --tier T4 --usage "$PL/claude-usage.txt" 2>/dev/null)"
-[ "$(printf '%s\n' "$out" | cut -f2-4 | tr '\t' ' ' | tr '\n' '|')" = 'codex gpt-6.2-astra xhigh|codex gpt-6-astra xhigh|' ] \
+[ "$(printf '%s\n' "$out" | cut -f2-4 | tr '\t' ' ' | tr '\n' '|')" = 'codex gpt-6.3-astra xhigh|codex gpt-6.2-astra xhigh|' ] \
   || fail "T4 with a tight Claude plan and key file keeps only Codex: $out"
 pass 'T4 never routes claude-api with a tight Claude plan and key file'
 neon_n="$(find "$PL/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
@@ -214,7 +214,7 @@ out="$(agy_pools --tier T1 --allow agy --usage "$PL/agy-usage.txt" 2>/dev/null)"
 [ "$(printf '%s\n' "$out" | cut -f3 | tr '\n' ' ')" = "gemini-3.8-flash gemini-4-hydrogen gemini-4-neon gemini-4-argon gemini-4-hydrogen gemini-4-carbon " ] || fail "a spent agy Claude 5h pool skips only agy Claude: $out"
 printf 'claude 7d 95%% resets %s\n' "$(utc_min "$far")" > "$PL/agy-usage.txt"
 out="$(ship --tier T3 --usage "$PL/agy-usage.txt" 2>/dev/null)"
-[ "$(printf '%s\n' "$out" | cut -f2,3 | tr '\t\n' ':|')" = "codex:gpt-6.2-astra|agy:claude-opus-5-5|muse:muse-wonder-full-1.0|codex:gpt-6.2-sol|agy:gemini-4-neon|agy:gemini-4-hydrogen|agy:gemini-4-carbon|codex:gpt-6-astra|codex:gpt-6.1-sol|" ] \
+[ "$(printf '%s\n' "$out" | cut -f2,3 | tr '\t\n' ':|')" = "codex:gpt-6.3-astra|agy:claude-opus-5-5|muse:muse-wonder-full-1.0|codex:gpt-6.2-sol|agy:gemini-4-neon|agy:gemini-4-hydrogen|agy:gemini-4-carbon|codex:gpt-6.2-astra|codex:gpt-6.1-sol|" ] \
   || fail "a spent Claude plan moves Opus to agy in its table position: $out"
 out="$(ship --tier T2 --usage "$PL/agy-usage.txt" 2>/dev/null)"
 [ "$(printf '%s\n' "$out" | head -n1 | cut -f2,3 | tr '\t' ':')" = "agy:claude-sonnet-5-5" ] || fail "a spent Claude plan moves Sonnet to agy first: $out"
