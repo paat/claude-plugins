@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # run-agy.sh — dispatch a bounded task to the Google Antigravity CLI (agy) in print mode.
 #
-# implement: YOLO in the repository. review: diff-only from an empty directory. agy print
-# mode enforces no read-only mode (`--mode plan` still edits files, and edits by absolute
-# path need no permission), so a review leg that changed the repository exits 7.
+# implement: YOLO in the repository. review: diff-only from an empty directory, with file,
+# shell, URL-fetch, and MCP tools denied via --settings. agy print mode enforces no read-only mode
+# (`--mode plan` still edits files, and edits by absolute path need no permission), so a
+# review leg that changed the repository exits 7.
 #
 # Exit codes: 0 ok; 2 usage; 3 nothing to review; 4 diff over the cap; 5 empty final
 # message; 6 review without APPROVE/NEEDS_WORK; 7 review leg wrote to the repository;
@@ -93,6 +94,7 @@ if [ "$mode" = review ]; then
   mmo_review_diff run-agy "$repo_dir" "$base_ref" "$diff_file" "$output_file"
   {
     printf '%s\n' 'You are an independent, read-only reviewer. Do not create or modify any file.'
+    printf '%s\n' 'Running from an empty directory with file and shell tools denied; review strictly from the inline unified diff below without calling file or shell tools.'
     printf '%s\n' 'Return at most 10 actionable findings with severity, file:line, reachable failure, and a test.'
     printf '%s\n' 'End with one terminal line: APPROVE or NEEDS_WORK.'
     mmo_adjustment_lines "$mmo_outcome_provider" "$model" review
@@ -103,7 +105,13 @@ if [ "$mode" = review ]; then
   } > "$prompt_file"
   work_dir="$runtime_dir/empty"
   mkdir "$work_dir"
-  agy_args=()
+  # Review mode matches tribunal-review's deny list and omits --dangerously-skip-permissions.
+  # Without --settings tool denies, agy 1.5.30 attempts shell commands in request-review
+  # mode, gets auto-denied, and returns an empty response.
+  agy_args=(
+    --settings
+    '{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)","execute_url(*)","mcp(*)"]}}'
+  )
   tree_before="$(mmo_tree_state "$repo_dir" "$output_file")"
 else
   mmo_implement_prompt "$request_file" > "$prompt_file"

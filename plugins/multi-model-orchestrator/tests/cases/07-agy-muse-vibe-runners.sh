@@ -22,6 +22,11 @@ absent "$AG/calls/call.1.args" '--dangerously-skip-permissions' 'agy review is n
 [ "$(cat "$AG/calls/call.1.cwd")" != "$AR" ] || fail 'agy review runs outside the repository'
 jq -r '.message.content' "$AG/calls/call.1.stdin" | grep -qF '+two' || fail 'agy review is handed the diff'
 case "$out" in *APPROVE*) ;; *) fail "run-agy review prints the verdict: $out" ;; esac
+exact_line "$AG/calls/call.1.args" '--settings' 'agy review passes a tool-deny policy'
+exact_line "$AG/calls/call.1.args" '{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)","execute_url(*)","mcp(*)"]}}' 'agy review denies file, shell, network, and MCP tools'
+review_prompt="$(jq -r '.message.content' "$AG/calls/call.1.stdin")"
+printf '%s\n' "$review_prompt" | grep -qF 'file and shell tools denied' || fail 'agy review says file and shell tools are denied'
+printf '%s\n' "$review_prompt" | grep -qF 'review strictly from the inline unified diff' || fail 'agy review must use the inline unified diff'
 
 rc=0; printf 'review it\n' | "${agy_env[@]}" STUB_AGY_TOUCH="$AR/f.txt" bash "$AGY_RUN" --mode review --repo "$AR" --base HEAD --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
 [ "$rc" -eq 7 ] || fail "a review leg that wrote to the repo exits 7 (got $rc)"
