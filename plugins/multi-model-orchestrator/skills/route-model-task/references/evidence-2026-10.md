@@ -110,3 +110,24 @@ Result: `gpt-6.3-astra` leads Codex T3 (`high`) and T4 (`xhigh`) in `pool-tiers.
 - Live `Muse Code 1.4.28` (`muse exec --list-models` and `~/.local/share/muse/model-catalog/`, checked 2026-12-12) lists `muse-ember-1.1` with efforts `minimal..max` and `measured_tuning_cell: true`; minimal `muse exec --model muse-ember-1.1 --reasoning-effort low` probe succeeded.
 
 Result: `muse-ember-1.1` enters T1 (`low`, ahead of `gpt-6-luna`), replaces `muse-spark-1.3` in T2 (`medium`, ahead of prior-generation `gpt-6.1-sol` and `vibe`), and becomes the default in `run-muse.sh` and `run-muse-review.sh`; `muse-wonder-full-1.0` stays in T3/T4; `muse-spark-1.3` remains directly pinnable via `muse-*`.
+
+## Gemini 4 Neon vs Hydrogen live comparison (as of 2026-12-13)
+
+Environment: `agy 1.5.30`, tested 2026-12-13 on an isolated seeded-bug bash/python diff (`cleanup.sh`, `runner.py`; 2 seeded defects + 1 benign refactor) and an isolated multi-file Python implementation task (`parser.py`, `validator.py`, `cli.py`, 2 failing `unittest` cases). `gemini-4-argon` was retired on 2026-12-01 (#782), making `gemini-4-hydrogen` Neon's T3 Gemini peer.
+
+`tribunal-review/scripts/run-gemini-review.sh` (`TRIBUNAL_BASE_REF=HEAD~1`):
+
+- `gemini-4-neon-high`: `rc=0`, `47.09s`, `verdict=BLOCK`, `files_examined=["cleanup.sh","runner.py"]`, `2` findings (`critical` unguarded/unquoted `rm -rf $target/*`, `high` swallowed `TimeoutExpired` returning `0`), `0` false positives.
+- `gemini-4-hydrogen-high`: `rc=0`, `21.89s`, `verdict=BLOCK`, `files_examined=["cleanup.sh","runner.py"]`, `2` findings (both seeded defects), `0` false positives.
+
+`multi-model-orchestrator/scripts/run-agy.sh --mode review --effort high --base HEAD~1`:
+
+- Before the review tool-deny fix: both `gemini-4-neon` (`5.72s`) and `gemini-4-hydrogen` (`4.86s`) failed with `rc=5` (`denied_actions: Bash`, empty response) because `agy` attempted `run_command` (`ls -la`) in `request-review` mode.
+- With the inline-diff instruction and `--settings` tool-deny policy (`agy 1.5.30`, `high`): `gemini-4-neon-high` succeeded in `40.41s` (`NEEDS_WORK`, caught both seeded defects plus symlink traversal and skipped dotfiles); `gemini-4-hydrogen-high` succeeded in `28.16s` (`NEEDS_WORK`, caught both seeded defects plus skipped dotfiles).
+
+`multi-model-orchestrator/scripts/run-agy.sh --mode implement --effort high`:
+
+- `gemini-4-neon`: `rc=0`, `22.52s`, `3 files changed (+5/-2)`, `unittest` `2/2 OK` (`test_app.py` untouched).
+- `gemini-4-hydrogen`: `rc=0`, `17.92s`, `3 files changed (+5/-2)`, `unittest` `2/2 OK` (`test_app.py` untouched); produced a byte-for-byte identical diff to Neon.
+
+Routing conclusion: both models are verified reliable at `high` on `agy 1.5.30` once `run-agy.sh --mode review` blocks tool calls. On these bounded tasks, accuracy matched while `gemini-4-hydrogen` ran ~1.3x-2.1x faster; keep `pool-tiers.tsv` T3 `gemini-4-neon` ahead of `gemini-4-hydrogen` pending broader cross-module T3 data (no contradiction on correctness).
