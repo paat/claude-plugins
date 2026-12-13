@@ -124,10 +124,11 @@ Environment: `agy 1.5.30`, tested 2026-12-13 on an isolated seeded-bug bash/pyth
 
 - Before the review tool-deny fix: both `gemini-4-neon` (`5.72s`) and `gemini-4-hydrogen` (`4.86s`) failed with `rc=5` (`denied_actions: Bash`, empty response) because `agy` attempted `run_command` (`ls -la`) in `request-review` mode.
 - With the inline-diff instruction and `--settings` tool-deny policy (`agy 1.5.30`, `high`): `gemini-4-neon-high` succeeded in `40.41s` (`NEEDS_WORK`, caught both seeded defects plus symlink traversal and skipped dotfiles); `gemini-4-hydrogen-high` succeeded in `28.16s` (`NEEDS_WORK`, caught both seeded defects plus skipped dotfiles).
+- Verified post-fix `run-agy.sh --mode review --effort high --base HEAD~1` live run on `acf0f80c`: `gemini-4-neon` `43.00s` `rc=0` `NEEDS_WORK`; `gemini-4-hydrogen` `17.93s` `rc=0` `NEEDS_WORK`.
 
 `multi-model-orchestrator/scripts/run-agy.sh --mode implement --effort high`:
 
 - `gemini-4-neon`: `rc=0`, `22.52s`, `3 files changed (+5/-2)`, `unittest` `2/2 OK` (`test_app.py` untouched).
 - `gemini-4-hydrogen`: `rc=0`, `17.92s`, `3 files changed (+5/-2)`, `unittest` `2/2 OK` (`test_app.py` untouched); produced a byte-for-byte identical diff to Neon.
 
-Routing conclusion: both models are verified reliable at `high` on `agy 1.5.30` once `run-agy.sh --mode review` blocks tool calls. On these bounded tasks, accuracy matched while `gemini-4-hydrogen` ran ~1.3x-2.1x faster; keep `pool-tiers.tsv` T3 `gemini-4-neon` ahead of `gemini-4-hydrogen` pending broader cross-module T3 data (no contradiction on correctness).
+Routing conclusion: on these bounded fixtures on `agy 1.5.30`, once `run-agy.sh --mode review` denies file/shell tools, both models succeeded, matched on seeded-defect recall (with Neon also flagging symlink traversal in the direct-settings probe), and produced identical implementation diffs while `gemini-4-hydrogen` ran ~1.3x–2.4x faster; keep `pool-tiers.tsv` T3 `gemini-4-neon` ahead of `gemini-4-hydrogen` pending broader cross-module T3 data.

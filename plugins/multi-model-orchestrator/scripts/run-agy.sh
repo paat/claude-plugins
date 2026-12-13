@@ -2,7 +2,7 @@
 # run-agy.sh — dispatch a bounded task to the Google Antigravity CLI (agy) in print mode.
 #
 # implement: YOLO in the repository. review: diff-only from an empty directory, with file,
-# shell, network, and MCP tools denied. agy print mode enforces no read-only mode
+# shell, URL-fetch, and MCP tools denied via --settings. agy print mode enforces no read-only mode
 # (`--mode plan` still edits files, and edits by absolute path need no permission), so a
 # review leg that changed the repository exits 7.
 #
@@ -94,7 +94,7 @@ if [ "$mode" = review ]; then
   mmo_review_diff run-agy "$repo_dir" "$base_ref" "$diff_file" "$output_file"
   {
     printf '%s\n' 'You are an independent, read-only reviewer. Do not create or modify any file.'
-    printf '%s\n' 'The repository is not mounted and repository/shell tools are unavailable; review strictly from the inline unified diff below without calling tools.'
+    printf '%s\n' 'Running from an empty directory with file and shell tools denied; review strictly from the inline unified diff below without calling file or shell tools.'
     printf '%s\n' 'Return at most 10 actionable findings with severity, file:line, reachable failure, and a test.'
     printf '%s\n' 'End with one terminal line: APPROVE or NEEDS_WORK.'
     mmo_adjustment_lines "$mmo_outcome_provider" "$model" review
@@ -105,8 +105,9 @@ if [ "$mode" = review ]; then
   } > "$prompt_file"
   work_dir="$runtime_dir/empty"
   mkdir "$work_dir"
-  # Match tribunal-review's deny list. Do not pass --dangerously-skip-permissions here:
-  # agy 1.5.30 otherwise enters request-review, calls the shell, and returns an empty message.
+  # Review mode matches tribunal-review's deny list and omits --dangerously-skip-permissions.
+  # Without --settings tool denies, agy 1.5.30 attempts shell commands in request-review
+  # mode, gets auto-denied, and returns an empty response.
   agy_args=(
     --settings
     '{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)","execute_url(*)","mcp(*)"]}}'
