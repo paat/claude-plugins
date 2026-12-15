@@ -59,8 +59,10 @@ Complexity sets a tier; `scripts/pool-tiers.tsv` lists each tier's workers in or
 | T4 | Security, payments, destructive migration, concurrency | GPT-6.3 Astra xhigh, Opus 5.5 plan xhigh, GPT-6.2 Astra xhigh |
 
 `pool.sh` drops workers that are not allowed, not installed, advisory on a review (local Qwen,
-agy, Vibe; agy `claude-opus-5-5` excepted, paat/ai-overlord#474, 2026-11-18), or at 90%+ of a plan window that resets after the leg's timeout, then tries the rest in
-order and moves past any that exit 75 (busy, down, or at a limit), skipping a provider/model that already exited 75 later in the run. T1 and T2 fall back to the
+agy, Vibe; agy `claude-opus-5-5` excepted, paat/ai-overlord#474, 2026-11-18), or bound by a tight
+plan window. A window that resets after the leg's timeout is tight at 85%+ usage for weekly
+windows (`7d`/`7d_*`) and 90%+ for shorter windows. The pool tries the remaining workers in order
+and moves past any that exit 75 (busy, down, or at a limit), skipping a provider/model that already exited 75 later in the run. T1 and T2 fall back to the
 higher tiers' workers; T3 and T4 never fall to a weaker tier and exit 75 with the earliest reset
 instead.
 
@@ -264,7 +266,8 @@ window) at start, resume and every item boundary: the desktop app's `get_usage` 
 (`--muse-log`; `weekly` as `7d`, `window` as `5h`), agy's local `/usage` command (two pools:
 Gemini models `5h_gemini`/`7d_gemini`, Claude and GPT models `5h_claude`/`7d_claude`), and Claude
 `rate_limit_event`s (a run-claude stream log, or one tiny `--probe-claude` call). `pool.sh` skips
-a provider or model whose window is at 90% or more and resets after the next leg would finish, and
+a provider or model when its window resets after the next leg's timeout and usage reaches
+85% or more for weekly windows (`7d`/`7d_*`) or 90% or more for shorter windows. It
 moves the rows a weekly window binds (a provider, or one agy pool's models) to the front of each
 tier when it is at most 60% used and resets within 24h (use it or lose it; an explicit `--prefer` still goes first); when no allowed route has headroom, or the host
 itself passes 95%, the run stops at the item boundary with the reset time in the handoff. Grok
