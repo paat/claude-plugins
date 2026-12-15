@@ -35,7 +35,8 @@ For `claude-api` eligibility, authentication, identity, and credit policy, see [
 
 ## Act
 
-A window is **tight** at ≥ 90% used when it resets after the leg would finish (its timeout).
+A window that resets after the leg's timeout is **tight** at ≥ 85% used for weekly windows
+(`7d`/`7d_*`) and ≥ 90% used for shorter windows.
 
 - Pass the saved file to every `pool.sh pick|run` as `--usage <file>`; the pool skips tight
   provider-wide windows and tight per-model windows (Claude `7d_opus` binds Opus only; agy

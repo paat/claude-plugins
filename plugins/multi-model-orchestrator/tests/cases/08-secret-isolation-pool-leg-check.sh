@@ -58,7 +58,7 @@ T3	claude	claude-opus-5-5	high
 TSV
 far=$(( $(date +%s) + 86400 )); soon=$(( $(date +%s) + 60 ))
 utc_min() { date -u -d "@$1" +%Y-%m-%dT%H:%MZ; }
-printf 'codex 7d 98%% resets %s in 1d as-of x\nclaude 7d_opus 95%% resets %s in 1d as-of x\nclaude 5h 95%% resets %s in 1m as-of x\ngrok unknown (none)\n' \
+printf 'codex 7d 85%% resets %s in 1d as-of x\nclaude 7d_opus 85%% resets %s in 1d as-of x\nclaude 5h 95%% resets %s in 1m as-of x\ngrok unknown (none)\n' \
   "$(utc_min "$far")" "$(utc_min "$far")" "$(utc_min "$soon")" > "$PL/usage.txt"
 mkdir -p "$PL/home"
 # HOME and PATH hide any real local-Qwen wrapper, so the qwen row answers 75 (no wrapper).
@@ -67,10 +67,10 @@ pick() { "${pool_env[@]}" bash "$POOL" pick --usage "$PL/usage.txt" "$@"; }
 
 out="$(pick --tier T2 2>"$PL/err")"
 [ "$(printf '%s\n' "$out" | cut -f2,4 | tr '\t\n' ': ')" = "claude:medium agy:low agy:high " ] || fail "T2 pick keeps table order and skips a tight provider: $out"
-contains "$PL/err" 'skip T2 codex/gpt-5.6-terra: plan window >= 90%' 'pick names the tight window it skipped'
+contains "$PL/err" 'skip T2 codex/gpt-5.6-terra: plan window >= 85%' 'pick names the tight window it skipped'
 rc=0; pick --tier T3 >/dev/null 2>"$PL/err" || rc=$?
 [ "$rc" -eq 75 ] || fail "T3 with Astra tight and Opus behind 7d_opus exits 75 (got $rc)"
-contains "$PL/err" 'skip T3 claude/claude-opus-5-5: plan window' 'a per-model window binds Opus'
+contains "$PL/err" 'skip T3 claude/claude-opus-5-5: plan window >= 85%' 'a per-model window binds Opus'
 contains "$PL/err" "earliest plan reset $(utc_min "$far")" 'no-worker exit names the earliest reset'
 absent "$PL/err" 'claude-sonnet-5' 'T3 never falls to a weaker tier'
 out="$(pick --tier T2 --deny agy 2>/dev/null)"
@@ -85,15 +85,36 @@ out="$(pick --tier T2 --prefer gpt-6-astra --usage /dev/null 2>/dev/null)"
 [ "$(printf '%s\n' "$out" | head -n1 | cut -f1)" = T2 ] || fail "a preferred model cannot pull a higher tier ahead of the requested tier: $out"
 out="$(pick --tier T2 --prefer gpt-5.6-terra --deny codex --usage /dev/null 2>/dev/null)"
 case "$out" in *gpt-5.6-terra*) fail 'model preference cannot bypass provider denial' ;; esac
-out="$(pick --tier T2 --prefer gpt-5.6-terra 2>/dev/null)"
-case "$out" in *gpt-5.6-terra*) fail 'model preference cannot bypass tight usage windows' ;; esac
+for preferred in codex gpt-5.6-terra; do
+  out="$(pick --tier T2 --prefer "$preferred" 2>"$PL/err")"
+  case "$out" in *gpt-5.6-terra*) fail "--prefer $preferred cannot bypass a weekly window at 85%" ;; esac
+  contains "$PL/err" 'skip T2 codex/gpt-5.6-terra: plan window >= 85%' "pick reports the weekly ceiling with --prefer $preferred"
+done
+for window_usage in '7d 84' '7d 87' '5h 89'; do
+  read -r window used <<< "$window_usage"
+  reset_at="$far"
+  [ "$used" != 87 ] || reset_at=$(( $(date +%s) + 600 ))
+  printf 'codex %s %s%% resets %s\n' "$window" "$used" "$(utc_min "$reset_at")" > "$PL/boundary.txt"
+  out="$(pick --tier T2 --allow gpt-5.6-terra --usage "$PL/boundary.txt" 2>"$PL/err")" \
+    || fail "Codex $window at $used% stays eligible: $(cat "$PL/err")"
+  [ "$out" = $'T2\tcodex\tgpt-5.6-terra\tmedium' ] || fail "Codex $window at $used% stays eligible: $out"
+done
+printf 'codex 5h 90%% resets %s\n' "$(utc_min "$far")" > "$PL/boundary.txt"
+rc=0; pick --tier T2 --allow gpt-5.6-terra --usage "$PL/boundary.txt" >/dev/null 2>"$PL/err" || rc=$?
+[ "$rc" -eq 75 ] || fail "5h at 90% blocks the only worker (got $rc)"
+contains "$PL/err" "skip T2 codex/gpt-5.6-terra: plan window >= 90% until $(utc_min "$far")" 'pick reports the short-window ceiling'
+pass 'pool enforces weekly and short-window ceilings past the timeout'
 # A worker bound by several tight windows is usable only after the LATEST of them resets.
 two_h=$(( $(date +%s) + 7200 )); three_d=$(( $(date +%s) + 259200 ))
-printf 'claude 5h 95%% resets %s in 2h as-of x\nclaude 7d 97%% resets %s in 3d as-of x\n' "$(utc_min "$two_h")" "$(utc_min "$three_d")" > "$PL/usage-multi.txt"
+printf 'claude 5h 95%% resets %s in 2h as-of x\nclaude 7d 86%% resets %s in 3d as-of x\n' "$(utc_min "$two_h")" "$(utc_min "$three_d")" > "$PL/usage-multi.txt"
 rc=0; pick --tier T2 --allow claude --usage "$PL/usage-multi.txt" >/dev/null 2>"$PL/err" || rc=$?
 [ "$rc" -eq 75 ] || fail "two tight Claude windows with only Claude allowed exit 75 (got $rc)"
-contains "$PL/err" "skip T2 claude/claude-sonnet-5: plan window >= 90% until $(utc_min "$three_d")" 'skip line shows the latest binding reset'
+contains "$PL/err" "skip T2 claude/claude-sonnet-5: plan window >= 85% until $(utc_min "$three_d")" 'skip line shows the latest binding reset'
 contains "$PL/err" "earliest plan reset $(utc_min "$three_d")" 'no-worker exit shows the latest binding reset of the only worker'
+printf 'claude 5h 95%% resets %s\nclaude 7d 86%% resets %s\n' "$(utc_min "$two_h")" "$(utc_min "$two_h")" > "$PL/usage-multi.txt"
+rc=0; pick --tier T2 --allow claude --usage "$PL/usage-multi.txt" >/dev/null 2>"$PL/err" || rc=$?
+[ "$rc" -eq 75 ] || fail "two tight Claude windows with equal resets exit 75 (got $rc)"
+contains "$PL/err" "skip T2 claude/claude-sonnet-5: plan window >= 85% until $(utc_min "$two_h")" 'equal resets report the lower ceiling'
 pass 'pool reports the latest reset among the tight windows binding a worker'
 # Use it or lose it: a 7d window <= 60% used that resets within 24h moves that provider first.
 half=$(( $(date +%s) + 43200 )); twodays=$(( $(date +%s) + 172800 ))
@@ -120,7 +141,7 @@ out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bas
 [ "$(printf '%s\n' "$out" | head -n1 | cut -f2)" = grok ] || fail "an operator-written spare Grok line moves Grok first: $out"
 printf 'grok 7d 95%% resets %s\n' "$(utc_min "$far")" > "$PL/manual.txt"
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T2 --usage "$PL/manual.txt" 2>"$PL/err")" || true
-contains "$PL/err" 'skip T2 grok/grok-4.7: plan window >= 90%' 'an operator-written tight Grok line skips Grok'
+contains "$PL/err" 'skip T2 grok/grok-4.7: plan window >= 85%' 'an operator-written tight Grok line skips Grok'
 out="$(pick --tier T2 --mode review 2>"$PL/err")"
 [ "$(printf '%s\n' "$out" | cut -f2 | tr '\n' ' ')" = "claude " ] || fail "review skips advisory engines: $out"
 contains "$PL/err" 'advisory reviewer' 'pick names the advisory skip'
@@ -143,16 +164,16 @@ if grep -qiE 'terra|claude-sonnet-5([^-]|$)|gpt-6-sol([^-]|$)' "$PLUGIN_ROOT/scr
 cp "$MU/bin/muse" "$PL/bin/muse"
 muse_tight_reset=$(( $(date +%s) + 3 * 86400 ))
 jq -cn --argjson reset_ms "$((muse_tight_reset * 1000))" --argjson as_of_ms "$(( $(date +%s) * 1000 ))" \
-  '{payload_type:"run.usage",payload:{allowance:{weekly:{resets_at_ms:$reset_ms,used_percent:99},window:{resets_at_ms:$reset_ms,used_percent:6},as_of_ms:$as_of_ms}}}' \
+  '{payload_type:"run.usage",payload:{allowance:{weekly:{resets_at_ms:$reset_ms,used_percent:87},window:{resets_at_ms:$reset_ms,used_percent:6},as_of_ms:$as_of_ms}}}' \
   > "$U/muse-tight.jsonl"
 muse_usage=$(CODEX_HOME="$U/none" PATH="$U/bin:/usr/bin:/bin" bash "$USAGE_SH" --muse-log "$U/muse-tight.jsonl")
 printf '%s\n' "$muse_usage" > "$PL/muse-usage.txt"
-case "$muse_usage" in *"muse 7d 99% resets"*) ;; *) fail "usage.sh emits a tight Muse weekly window for pool: $muse_usage" ;; esac
+case "$muse_usage" in *"muse 7d 87% resets"*) ;; *) fail "usage.sh emits a tight Muse weekly window for pool: $muse_usage" ;; esac
 rc=0
-out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T2 --allow muse --usage "$PL/muse-usage.txt" 2>"$PL/err")" || rc=$?
-[ "$rc" -eq 75 ] || fail "pool pick skips Muse when its weekly window is at 99% (got $rc): $out"
-contains "$PL/err" 'skip T2 muse/muse-ember-1.1: plan window >= 90%' 'pick names the tight Muse weekly window'
-contains "$PL/err" 'skip T3 muse/muse-wonder-full-1.0: plan window >= 90%' 'a tight Muse window binds every Muse model'
+out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T2 --allow muse --prefer muse --usage "$PL/muse-usage.txt" 2>"$PL/err")" || rc=$?
+[ "$rc" -eq 75 ] || fail "pool pick skips Muse when its weekly window is at 87% (got $rc): $out"
+contains "$PL/err" 'skip T2 muse/muse-ember-1.1: plan window >= 85%' 'pick names the tight Muse weekly window'
+contains "$PL/err" 'skip T3 muse/muse-wonder-full-1.0: plan window >= 85%' 'a tight Muse window binds every Muse model'
 case "$out" in *muse*) fail "a tight Muse window still listed a Muse row: $out" ;; esac
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T2 --prefer gpt-6.1-sol --usage /dev/null 2>/dev/null)"
 [ "$(printf '%s\n' "$out" | head -n1 | cut -f3)" = gpt-6.1-sol ] || fail "exact preference distinguishes models within one provider: $out"
@@ -195,20 +216,40 @@ printf 'debug a bounded problem\n' | "${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_RO
   || fail "pool executes the exact preferred Neon route: $(cat "$PL/err")"
 exact_line "$PL/calls/call.${neon_n}.args" 'gemini-4-neon-high' 'pool execution preserves selected model and effort'
 
+weekly_run() {
+  printf 'task\n' | "${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" \
+    STUB_MUSE_CALLS="$PL/muse-calls" STUB_MUSE_SERVED=muse-wonder-full-1.0 \
+    bash "$POOL" run --tier T3 --allow muse-wonder-full-1.0,gemini-4-neon --prefer muse \
+    --usage "$PL/weekly-run.txt" --repo "$AR" --timeout 30
+}
+cat "$PL/muse-usage.txt" > "$PL/weekly-run.txt"
+printf 'agy 7d 84%% resets %s\n' "$(utc_min "$far")" >> "$PL/weekly-run.txt"
+weekly_run >/dev/null 2>"$PL/err" || fail "run falls through from Muse at 87%: $(cat "$PL/err")"
+contains "$PL/err" 'skip T3 muse/muse-wonder-full-1.0: plan window >= 85%' 'run skips preferred Muse at 87%'
+contains "$PL/err" 'pool: exit=0 worker=agy model=gemini-4-neon' 'run dispatches Neon at 84%'
+absent "$PL/err" 'T3 -> muse/' 'run never dispatches Muse at 87%'
+cat "$PL/muse-usage.txt" > "$PL/weekly-run.txt"
+printf 'agy 7d 85%% resets %s\n' "$(utc_min "$far")" >> "$PL/weekly-run.txt"
+rc=0; weekly_run >/dev/null 2>"$PL/err" || rc=$?
+[ "$rc" -eq 75 ] || fail "run exits 75 when all workers reach the weekly ceiling (got $rc)"
+contains "$PL/err" "earliest plan reset $(utc_min "$far")" 'all-tight run reports the earliest worker reset'
+absent "$PL/err" 'T3 ->' 'all-tight run dispatches no worker'
+pass 'pool run skips preferred workers at the weekly ceiling and reports exhaustion'
+
 # agy quota pools: a window <w>_<x> binds models whose id contains <x>.
 ship() { "${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick "$@"; }
 # Gemini windows bind every agy gemini-* row. Claude/GPT windows bind agy claude-* only.
 printf 'T1\tagy\tgemini-3.8-flash\tlow\nT2\tagy\tclaude-sonnet-5-5\tmedium\nT2\tagy\tgemini-4-hydrogen\tmedium\nT3\tcodex\tgpt-6.2-astra\thigh\nT3\tagy\tclaude-opus-5-5\thigh\nT3\tagy\tgemini-4-neon\thigh\nT3\tagy\tgemini-4-argon\thigh\nT3\tagy\tgemini-4-hydrogen\thigh\nT3\tagy\tgemini-4-carbon\thigh\n' > "$PL/agy-pools.tsv"
 agy_pools() { "${pool_env[@]}" MMO_POOL_TIERS="$PL/agy-pools.tsv" bash "$POOL" pick "$@"; }
-printf 'agy 7d_gemini 95%% resets %s\n' "$(utc_min "$far")" > "$PL/agy-usage.txt"
+printf 'agy 7d_gemini 85%% resets %s\n' "$(utc_min "$far")" > "$PL/agy-usage.txt"
 out="$(ship --tier T3 --usage "$PL/agy-usage.txt" 2>"$PL/err")"
 printf '%s\n' "$out" | cut -f2,3 | grep -Fx $'agy\tclaude-opus-5-5' >/dev/null \
   || fail "a spent agy Gemini pool skips Neon, Hydrogen and Carbon and keeps agy Opus: $out"
 [ "$(printf '%s\n' "$out" | awk -F '\t' '$2=="agy" && $3 ~ /^gemini-/ { c++ } END { print c+0 }')" = 0 ] \
   || fail "a spent agy Gemini pool skips Neon, Hydrogen and Carbon and keeps agy Opus: $out"
-contains "$PL/err" 'skip T3 agy/gemini-4-neon: plan window >= 90%' 'pick skips Neon on the Gemini pool'
-contains "$PL/err" 'skip T3 agy/gemini-4-hydrogen: plan window >= 90%' 'pick skips Hydrogen on the Gemini pool'
-contains "$PL/err" 'skip T3 agy/gemini-4-carbon: plan window >= 90%' 'pick skips Carbon on the Gemini pool'
+contains "$PL/err" 'skip T3 agy/gemini-4-neon: plan window >= 85%' 'pick skips Neon on the Gemini pool'
+contains "$PL/err" 'skip T3 agy/gemini-4-hydrogen: plan window >= 85%' 'pick skips Hydrogen on the Gemini pool'
+contains "$PL/err" 'skip T3 agy/gemini-4-carbon: plan window >= 85%' 'pick skips Carbon on the Gemini pool'
 case "$out" in *gemini-4-*) fail "a spent agy Gemini pool still listed a Gemini row: $out" ;; esac
 printf 'agy 5h_claude 95%% resets %s\n' "$(utc_min "$far")" > "$PL/agy-usage.txt"
 out="$(agy_pools --tier T1 --allow agy --usage "$PL/agy-usage.txt" 2>/dev/null)"

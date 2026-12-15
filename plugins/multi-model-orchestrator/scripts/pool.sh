@@ -10,8 +10,9 @@
 # The tier comes from the caller (route-model-task); the worker order per tier comes from
 # pool-tiers.tsv (or MMO_POOL_TIERS). This script only removes workers that cannot take the
 # task now: a provider with no runner, not allowed or denied (LIST = comma-separated providers or models), CLI not
-# installed, an advisory engine (local qwen, agy, vibe; agy claude-opus-5-5 excepted, paat/ai-overlord#474, 2026-11-18) on a review, or a plan window >= 90% used
-# that resets after the timeout. claude-api shares Claude's identity, but not its plan windows.
+# installed, an advisory engine (local qwen, agy, vibe; agy claude-opus-5-5 excepted, paat/ai-overlord#474, 2026-11-18) on a review, or a tight plan window
+# that resets after the timeout (>= 85% used for weekly 7d/7d_* windows, >= 90% for other windows).
+# claude-api shares Claude's identity, but not its plan windows.
 # --deny claude also removes agy's claude-* rows (same model).
 # Within each tier, --prefer's rows go first, then the rows a 7d window binds when it is
 # <= 60% used and resets within 24h (use it or lose it).
@@ -106,7 +107,7 @@ in_list() {  # in_list LIST provider model
   case "$list" in *",$provider,"*|*",$3,"*) return 0 ;; *) return 1 ;; esac
 }
 
-# Tight windows as "provider window reset_epoch". A window named <w>_<x> (Claude's 7d_opus)
+# Tight windows as "provider window reset_epoch limit". A window named <w>_<x> (Claude's 7d_opus)
 # binds only models containing <x>; any other window binds the whole provider.
 # Spare windows as "provider window": a 7d window with headroom that is about to reset.
 now=$(date +%s)
@@ -123,8 +124,13 @@ while read -r u_provider u_window u_used u_word u_reset _; do
   u_used="${u_used%\%}"
   [[ "$u_used" =~ ^[0-9]+$ ]] || continue
   u_epoch="$(date -u -d "$u_reset" +%s 2>/dev/null)" || continue
-  if [ "$u_used" -ge 90 ] && [ "$u_epoch" -gt $((now + run_timeout)) ]; then
-    tight+="$u_provider $u_window $u_epoch"$'\n'
+  if [[ "$u_window" == 7d || "$u_window" == 7d_* ]]; then
+    u_limit=85
+  else
+    u_limit=90
+  fi
+  if [ "$u_used" -ge "$u_limit" ] && [ "$u_epoch" -gt $((now + run_timeout)) ]; then
+    tight+="$u_provider $u_window $u_epoch $u_limit"$'\n'
   elif [[ "$u_window" == 7d || "$u_window" == 7d_* ]] && [ "$u_used" -le 60 ] && [ "$u_epoch" -gt "$now" ] && [ "$u_epoch" -le $((now + 86400)) ]; then
     spare+="$u_provider $u_window"$'\n'
     printf 'pool: use it or lose it: %s %s %s%% used, resets %s\n' "$u_provider" "$u_window" "$u_used" "$u_reset" >&2
@@ -135,15 +141,19 @@ binds() {  # binds window model
   case "$1" in *_*) [[ "$2" == *"${1#*_}"* ]] ;; esac
 }
 
-# Prints the latest reset among the tight windows that bind this worker (it is usable only
-# after all of them reset); fails when none does.
+# Prints the latest binding reset and its limit, using the lower limit on a tie.
+# Fails when no tight window binds this worker.
 tight_reset() {  # tight_reset provider model
-  local t_provider t_window t_epoch found=""
-  while read -r t_provider t_window t_epoch; do
+  local t_provider t_window t_epoch t_limit found="" found_limit=""
+  while read -r t_provider t_window t_epoch t_limit; do
     [ "$t_provider" = "$1" ] && binds "$t_window" "$2" || continue
-    [ -n "$found" ] && [ "$found" -ge "$t_epoch" ] || found="$t_epoch"
+    if [ -z "$found" ] || [ "$t_epoch" -gt "$found" ] ||
+       { [ "$t_epoch" -eq "$found" ] && [ "$t_limit" -lt "$found_limit" ]; }; then
+      found="$t_epoch"
+      found_limit="$t_limit"
+    fi
   done <<< "$tight"
-  [ -n "$found" ] && printf '%s' "$found"
+  [ -n "$found" ] && printf '%s %s' "$found" "$found_limit"
 }
 
 is_spare() {  # is_spare provider model
@@ -198,8 +208,9 @@ for t in $chain; do
         fi
         why="Claude plan row available"
       fi
-    elif reset="$(tight_reset "$r_provider" "$r_model")"; then
-      why="plan window >= 90% until $(date -u -d "@$reset" +%Y-%m-%dT%H:%MZ)"
+    elif reset_info="$(tight_reset "$r_provider" "$r_model")"; then
+      read -r reset reset_limit <<< "$reset_info"
+      why="plan window >= ${reset_limit}% until $(date -u -d "@$reset" +%Y-%m-%dT%H:%MZ)"
       [ -n "$earliest" ] && [ "$earliest" -le "$reset" ] || earliest="$reset"
     fi
     if [ -n "$why" ]; then
