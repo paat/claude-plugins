@@ -366,6 +366,8 @@ done
 # {timeout} is the inspection budget: full --timeout below 600s, else --timeout minus the 240s reserve.
 # A 1200s review therefore shows 960s, not the full timeout and not a skipped row.
 printf '%s\n' $'grok\tgrok-4.7\treview\tYour wall-clock limit is {timeout} seconds: write the verdict early.\tev\t2026-11-01' > "$FR/adj-grok-timeout.tsv"
+[ -z "$(MMO_HARNESS_ADJUSTMENTS="$FR/adj-grok-timeout.tsv" mmo_adjustment_lines grok grok-4.7 review 9 2>"$FR/adj.err")" ] && [ ! -s "$FR/adj.err" ] \
+  || fail 'a {timeout} review row stays out of a default-timeout review, silently'
 for t in 300 1200; do
   printf x | MMO_HARNESS_ADJUSTMENTS="$FR/adj-grok-timeout.tsv" "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD \
     --model grok-4.7 --effort high --timeout "$t" >/dev/null 2>"$FR/grok-t.err" || fail "run-grok review --timeout $t: $(cat "$FR/grok-t.err")"
