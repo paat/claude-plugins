@@ -302,11 +302,9 @@ pass 'friction-report kinds, thresholds, window, combined inputs and usage error
 
 # --- harness-adjustments.tsv: provider prompt lines with evidence, matched by provider, model glob and mode ---
 mmo_adjustment_rows check 2>"$FR/adj.err" || fail "shipped harness-adjustments.tsv is malformed: $(cat "$FR/adj.err")"
-[ "$(grep -vc -E '^[[:space:]]*(#|$)' "$PLUGIN_ROOT/scripts/harness-adjustments.tsv")" -eq 2 ] \
-  || fail 'harness-adjustments.tsv holds exactly the seeded Grok rows'
-case "$(mmo_adjustment_lines grok grok-4.7 review 9 300)" in 'Your wall-clock limit is 300 seconds:'*) ;; *) fail 'the shipped Grok 4.7 review row answers its short-timeout friction' ;; esac
-[ -z "$(mmo_adjustment_lines grok grok-4.7 review 9 2>"$FR/adj.err")" ] && [ ! -s "$FR/adj.err" ] \
-  || fail 'the shipped Grok 4.7 short-review row stays out of a default-timeout review, silently'
+[ "$(grep -vc -E '^[[:space:]]*(#|$)' "$PLUGIN_ROOT/scripts/harness-adjustments.tsv")" -eq 1 ] \
+  || fail 'harness-adjustments.tsv holds exactly the seeded Grok implement row'
+[ -z "$(mmo_adjustment_lines grok grok-4.7 review 9 300)" ] || fail 'the cleared Grok 4.7 short-review row stays removed'
 for provider in claude codex grok muse agy vibe qwen; do
   for adj_mode in implement review research advise; do
     out="$(mmo_adjustment_lines "$provider" any-model "$adj_mode" 9)"
@@ -367,8 +365,9 @@ for bad_row in $'codex\t*\timplement\tAt most {budget} turns.\tev\t2026-11-01' $
 done
 # {timeout} is the inspection budget: full --timeout below 600s, else --timeout minus the 240s reserve.
 # A 1200s review therefore shows 960s, not the full timeout and not a skipped row.
+printf '%s\n' $'grok\tgrok-4.7\treview\tYour wall-clock limit is {timeout} seconds: write the verdict early.\tev\t2026-11-01' > "$FR/adj-grok-timeout.tsv"
 for t in 300 1200; do
-  printf x | "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD \
+  printf x | MMO_HARNESS_ADJUSTMENTS="$FR/adj-grok-timeout.tsv" "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD \
     --model grok-4.7 --effort high --timeout "$t" >/dev/null 2>"$FR/grok-t.err" || fail "run-grok review --timeout $t: $(cat "$FR/grok-t.err")"
   if [ "$t" = 300 ]; then
     grep -qF 'Your wall-clock limit is 300 seconds:' "$STUB_GROK_PROMPT" || fail 'a 300 s Grok 4.7 review gets the short-review line'
