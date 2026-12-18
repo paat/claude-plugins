@@ -442,6 +442,43 @@ EOF
   )" || info_ctrl_rc=$?
   tr_check "mmo_vibe_require_free_route_info refuses tab and ESC control characters" bash -c '
     [ "$1" -ne 0 ] && [ -z "$2" ]' _ "$info_ctrl_rc" "$info_ctrl"
+
+  mkdir -p "$work/emptyaliashome"
+  cat > "$work/emptyaliashome/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-flash"
+alias = ""
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  empty_alias_pre_rc=0
+  env VIBE_HOME="$work/emptyaliashome" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route mistral-5-flash ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || empty_alias_pre_rc=$?
+  empty_alias_info_rc=0
+  env VIBE_HOME="$work/emptyaliashome" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route_info mistral-5-flash ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || empty_alias_info_rc=$?
+  tr_check "explicit empty alias is refused by both preflight and route info" bash -c '
+    [ "$1" -ne 0 ] && [ "$2" -ne 0 ]' _ "$empty_alias_pre_rc" "$empty_alias_info_rc"
+
+  mkdir -p "$work/badcathome"
+  cat > "$work/badcathome/config.toml" <<'EOF'
+[[models]]
+name = "good-backend"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cat > "$work/badcathome/model_catalog_cache.json" <<'EOF'
+{"acct":{"payload":{"models":[{"id":"bad\u2028id","aliases":["good-backend"]}]}}}
+EOF
+  bad_cat_pre_rc=0
+  env VIBE_HOME="$work/badcathome" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route mistral-5-flash ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || bad_cat_pre_rc=$?
+  bad_cat_info_rc=0
+  env VIBE_HOME="$work/badcathome" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route_info mistral-5-flash ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || bad_cat_info_rc=$?
+  tr_check "U+2028 in backend catalog id is refused by both preflight and launch" bash -c '
+    [ "$1" -ne 0 ] && [ "$2" -ne 0 ]' _ "$bad_cat_pre_rc" "$bad_cat_info_rc"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/defaulthome" TRIBUNAL_VIBE_MODEL=default \
     TRIBUNAL_RISK=T2 TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash > "$work/default-model.json" 2>/dev/null || true
   tr_check "TRIBUNAL_VIBE_MODEL=default omits --model, follows active_model, and selects high at T2 for Mistral 5" bash -c '

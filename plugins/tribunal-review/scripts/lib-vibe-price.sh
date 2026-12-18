@@ -200,11 +200,11 @@ if configured is not None and not isinstance(configured, list):
     die_unverified(want, config)
 
 def row_key(row):
-    alias = row.get("alias")
-    if isinstance(alias, str) and alias:
-        return alias
+    if "alias" in row:
+        alias = row.get("alias")
+        return alias if isinstance(alias, str) and alias else None
     name = row.get("name")
-    return name if isinstance(name, str) else None
+    return name if isinstance(name, str) and name else None
 
 rows = [row for row in (configured or []) if isinstance(row, dict)]
 keys = [row_key(row) for row in rows]
@@ -266,10 +266,10 @@ if prices[0] != 0 or prices[1] != 0 or prices[2] != 0:
         show(chosen["output_price"]),
         None if prices[2] == 0 else show(chosen["cached_input_price"]),
     )
+want_catalog = lookup_catalog(chosen["name"]) or ""
+if has_bad_char(want_catalog):
+    die_unverified(want, config)
 if emit_route:
-    want_catalog = lookup_catalog(chosen["name"]) or ""
-    if has_bad_char(want_catalog):
-        die_unverified(want, config)
     sys.stdout.write(want + "\n" + target + "\n" + chosen["name"] + "\n" + want_catalog + "\n")
 PY
 
