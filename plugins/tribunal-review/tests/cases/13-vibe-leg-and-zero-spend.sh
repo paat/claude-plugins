@@ -429,6 +429,15 @@ EOF
   )"
   tr_check "select_panel preserves compatible custom T2 low effort when overridden to mistral-5-nano" bash -c '[ "$1" = low ]' _ "$select_custom_low"
 
+  sed 's/^T2	vibe	mistral-5-flash	high/T2	vibe	mistral-5-nano	high/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-nano-high.tsv"
+  select_custom_high="$(
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/free/.vibe" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_REVIEW_PANEL="$work/panel-nano-high.tsv" TRIBUNAL_VIBE=on TRIBUNAL_VIBE_MODEL=mistral-large-4 \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "%s\n" "${TRIBUNAL_VIBE_EFFORT:-}"' _ "$PLUGIN_ROOT"
+  )"
+  tr_check "select_panel preserves compatible custom T2 high effort when overridden to mistral-large-4" bash -c '[ "$1" = high ]' _ "$select_custom_high"
+
   sed 's/^T2	vibe	mistral-5-flash	/T2	vibe	panel-free	/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-free.tsv"
   mkdir -p "$work/panelfree"
   cat > "$work/panelfree/config.toml" <<'EOF'

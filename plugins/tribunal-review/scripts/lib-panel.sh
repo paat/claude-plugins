@@ -561,7 +561,7 @@ tribunal_select_panel() {
               else
                 export "$effort_var=$row_effort"
               fi
-            elif tribunal_vibe_is_mistral_5 "$row_model" && [ "$row_effort" = high ]; then
+            elif [ -z "${TRIBUNAL_REVIEW_PANEL:-}" ] && tribunal_vibe_is_mistral_5 "$row_model" && [ "$row_effort" = high ]; then
               export "$effort_var=medium"
             else
               export "$effort_var=$row_effort"
