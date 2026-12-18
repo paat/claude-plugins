@@ -797,17 +797,23 @@ EOF
   cat > "$work/catmerge/model_catalog_cache.json" <<'EOF'
 {"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
 EOF
+  catmerge_pre=0; env VIBE_HOME="$work/catmerge" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route mistral-5-0-flash ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || catmerge_pre=$?
+  catmerge_info=0; env VIBE_HOME="$work/catmerge" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route_info mistral-5-flash ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || catmerge_info=$?
+  select_catmerge="$(
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/catmerge" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do if [ -n "$leg" ]; then printf "BACKUP %s\n" "$leg"; fi; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+  )"
   before="$(calls_n)"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catmerge" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
     TRIBUNAL_BASE_REF=HEAD~1 > "$work/catmerge-bad.json" 2>/dev/null || true
-  tr_check "standalone review rejects catalog-aliased merged thinking=medium on Mistral 5 without launch" bash -c '
-    jq -e ".provider==\"vibe\" and (.error|contains(\"is rejected by Mistral 5\"))" "$1" >/dev/null &&
-    [ "$2" = "$3" ]' _ "$work/catmerge-bad.json" "$before" "$(calls_n)"
-  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catmerge" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
-    TRIBUNAL_VIBE_EFFORT=high TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-0-flash \
-    FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash > "$work/catmerge-ok.json" 2>/dev/null || true
-  tr_check "explicit TRIBUNAL_VIBE_EFFORT=high overrides catalog-aliased merged thinking=medium" jq -e \
-    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/catmerge-ok.json"
+  tr_check "partial [[models]] row fails preflight/info, excludes vibe, and refuses launch" bash -c '
+    [ "$1" -ne 0 ] && [ "$2" -ne 0 ] &&
+    printf "%s\n" "$3" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+    ! printf "%s\n" "$3" | grep -qx "BACKUP vibe" &&
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$4" >/dev/null &&
+    [ "$5" = "$6" ]' _ "$catmerge_pre" "$catmerge_info" "$select_catmerge" "$work/catmerge-bad.json" "$before" "$(calls_n)"
 
   mkdir -p "$work/tlevels"
   cat > "$work/tlevels/config.toml" <<'EOF'
@@ -970,6 +976,84 @@ EOF
     ! printf "%s\n" "$3" | grep -qx "BACKUP vibe" &&
     jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$4" >/dev/null &&
     [ "$5" = "$6" ]' _ "$cm_pre" "$cm_info" "$select_cm" "$work/catmapoverride.json" "$before" "$(calls_n)"
+
+  mkdir -p "$work/fraghome/config.d"
+  cat > "$work/fraghome/config.toml" <<'EOF'
+active_model = "mistral-5-0-flash"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cat > "$work/fraghome/config.d/01-override.toml" <<'EOF'
+compaction_model = "mistral-large-4-0"
+EOF
+  fg_pre=0; env VIBE_HOME="$work/fraghome" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route default ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || fg_pre=$?
+  fg_info=0; env VIBE_HOME="$work/fraghome" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route_info default ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || fg_info=$?
+  select_fg="$(
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/fraghome" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_VIBE_MODEL=default \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do if [ -n "$leg" ]; then printf "BACKUP %s\n" "$leg"; fi; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+  )"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/fraghome" TRIBUNAL_VIBE_MODEL=default \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/fraghome.json" 2>/dev/null || true
+  tr_check "config.d fragment excludes vibe and refuses launch" bash -c '
+    [ "$1" -ne 0 ] && [ "$2" -ne 0 ] &&
+    printf "%s\n" "$3" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+    ! printf "%s\n" "$3" | grep -qx "BACKUP vibe" &&
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$4" >/dev/null &&
+    [ "$5" = "$6" ]' _ "$fg_pre" "$fg_info" "$select_fg" "$work/fraghome.json" "$before" "$(calls_n)"
+
+  mkdir -p "$work/catreasonbad"
+  cat > "$work/catreasonbad/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cat > "$work/catreasonbad/model_catalog_cache.json" <<'EOF'
+{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","parameters":{"reasoning":["low","medium"]}}]}}}
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catreasonbad" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/catreasonbad.json" 2>/dev/null || true
+  tr_check "standalone review rejects catalog reasoning=[low,medium] default without launch" bash -c '
+    jq -e ".provider==\"vibe\" and (.error|contains(\"is rejected by Mistral 5\"))" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/catreasonbad.json" "$before" "$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catreasonbad" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+    TRIBUNAL_VIBE_EFFORT=high TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-0-flash \
+    FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash > "$work/catreasonbad-ok.json" 2>/dev/null || true
+  tr_check "explicit TRIBUNAL_VIBE_EFFORT=high overrides catalog reasoning default" jq -e \
+    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/catreasonbad-ok.json"
+
+  mkdir -p "$work/catreasonkeep"
+  cat > "$work/catreasonkeep/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+thinking_levels = ["low", "medium"]
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cat > "$work/catreasonkeep/model_catalog_cache.json" <<'EOF'
+{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catreasonkeep" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-0-flash \
+    FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash > "$work/catreasonkeep.json" 2>/dev/null || true
+  tr_check "standalone review keeps catalog high default over local thinking_levels=[low,medium]" jq -e \
+    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/catreasonkeep.json"
 
   sed 's/^T2	vibe	mistral-5-flash	/T2	vibe	panel-free	/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-free.tsv"
   mkdir -p "$work/panelfree"

@@ -1373,7 +1373,7 @@ before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$nontable_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 
-# Catalog-aliased partial settings row merges thinking into target model and is checked when effort is omitted.
+# Partial [[models]] rows lacking name or provider must fail closed across the entire config.
 cat_merge_home="$VB/cat-merge-home"; mkdir -p "$cat_merge_home"
 cat > "$cat_merge_home/config.toml" <<'EOF'
 [[models]]
@@ -1393,11 +1393,8 @@ cat > "$cat_merge_home/model_catalog_cache.json" <<'EOF'
 EOF
 for cat_merge_req in mistral-5-0-flash mistral-5-flash; do
   before="$(vibe_calls)"
-  vibe_rc 2 env VIBE_HOME="$cat_merge_home" bash "$VIBE_RUN" --mode implement --model "$cat_merge_req" --repo "$VR" --timeout 30
-  contains "$VB/err" 'is rejected by Mistral 5' "run-vibe rejects catalog-aliased merged thinking=medium via $cat_merge_req"
+  vibe_rc 77 env VIBE_HOME="$cat_merge_home" bash "$VIBE_RUN" --mode implement --model "$cat_merge_req" --repo "$VR" --timeout 30
   vibe_same_calls "$before"
-  vibe_rc 0 env VIBE_HOME="$cat_merge_home" bash "$VIBE_RUN" --mode implement --model "$cat_merge_req" --effort high --repo "$VR" --timeout 30
-  [ "$(vibe_calls)" = "$((before + 1))" ] || fail "run-vibe allows --effort high overriding catalog-aliased thinking via $cat_merge_req"
 done
 
 # Curated thinking_levels default (["low", "medium"] -> medium) must be caught when CLI thinking is omitted.
@@ -1511,6 +1508,68 @@ for cm_req in default mistral-5-0-flash; do
   vibe_rc 77 env VIBE_HOME="$cat_map_override" bash "$VIBE_RUN" --mode implement --model "$cm_req" --repo "$VR" --timeout 30
   vibe_same_calls "$before"
 done
+
+# Unverified config.d/*.toml fragments must fail closed before launch.
+frag_home="$VB/frag-home"; mkdir -p "$frag_home/config.d"
+cat > "$frag_home/config.toml" <<'EOF'
+active_model = "mistral-5-0-flash"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$frag_home/config.d/01-override.toml" <<'EOF'
+compaction_model = "mistral-large-4-0"
+EOF
+for frag_req in default mistral-5-0-flash; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$frag_home" bash "$VIBE_RUN" --mode implement --model "$frag_req" --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Catalog parameters.reasoning default (["low","medium"] -> medium) must be caught when CLI thinking is omitted.
+cat_reason_bad="$VB/cat-reason-bad"; mkdir -p "$cat_reason_bad"
+cat > "$cat_reason_bad/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$cat_reason_bad/model_catalog_cache.json" <<'EOF'
+{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","parameters":{"reasoning":["low","medium"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 2 env VIBE_HOME="$cat_reason_bad" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+contains "$VB/err" 'is rejected by Mistral 5' 'run-vibe rejects catalog reasoning=["low","medium"] default when effort omitted'
+vibe_same_calls "$before"
+vibe_rc 0 env VIBE_HOME="$cat_reason_bad" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'run-vibe allows --effort high overriding catalog reasoning default'
+
+# Catalog thinking="high" survives local thinking_levels=["low","medium"] when local thinking is unset.
+cat_reason_keep="$VB/cat-reason-keep"; mkdir -p "$cat_reason_keep"
+cat > "$cat_reason_keep/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+thinking_levels = ["low", "medium"]
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$cat_reason_keep/model_catalog_cache.json" <<'EOF'
+{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$cat_reason_keep" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'run-vibe keeps catalog high default over local thinking_levels=["low","medium"]'
 
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 

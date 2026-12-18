@@ -12,8 +12,8 @@
 # Mistral Large 4 (mistral-large-4-0 in the vibe 3.1.3 catalog, or mistral-large-4) takes only
 # effort default, low, medium or high (mistralai/mistral-vibe#1439, 2026-11-05); Mistral 5
 # (mistral-5-flash/mistral-5-0-flash/mistral-flash-5-0 and mistral-5-nano/mistral-5-0-nano/mistral-nano-5-0)
-# takes only default, low, high or max (live vibe catalog 2026-12-18). Default (no --model,
-# so the configured model decides) and other aliases pass any level through.
+# accepts CLI --effort default (omit --thinking, validating inherited config/catalog thinking),
+# low, high or max (live vibe catalog 2026-12-18). Non-Mistral-5 default and other aliases pass any level through.
 # Every mode passes --max-price 0 as a backstop only. On vibe 3.1.4 that cap admits
 # the first priced call on a fresh budget and stops the next one. Prices may be set
 # to 0 only when the account behind the key cannot be billed at all (free, or a plan

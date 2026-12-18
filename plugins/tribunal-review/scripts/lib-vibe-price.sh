@@ -126,6 +126,20 @@ config = os.path.join(home, "config.toml")
 catalog = os.path.join(home, "model_catalog_cache.json")
 if not trusted(config, False):
     die_unverified("default" if requested == "default" else requested, config)
+config_d = os.path.join(home, "config.d")
+if os.path.lexists(config_d):
+    err_want = "default" if requested == "default" else requested
+    if os.path.islink(config_d) or not os.path.isdir(config_d):
+        die_unverified(err_want, config_d)
+    try:
+        entries_d = os.listdir(config_d)
+    except OSError:
+        die_unverified(err_want, config_d)
+    for name_d in entries_d:
+        if (not name_d.startswith(".") and name_d.endswith(".toml")) or os.path.islink(
+            os.path.join(config_d, name_d)
+        ):
+            die_unverified(err_want, os.path.join(config_d, name_d))
 if requested == "default":
     doc = load_doc(config, "default")
     # get_active_model falls back to the default allowed model when the pin is not listed.
@@ -148,11 +162,50 @@ else:
             die_unverified(want, config)
 if not trusted(catalog, True):
     die_unverified(want, config)
+THINKING_LEVELS = {"off", "low", "medium", "high", "xhigh", "max"}
+DEFAULT_THINKING_LEVELS = {"off", "low", "medium", "high", "max"}
+
+def has_bad_char(s):
+    return any(
+        ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F or ch in "\u2028\u2029"
+        for ch in s
+    )
+
+def std_level(s):
+    w = s.strip()
+    low = w.lower()
+    return low if low in THINKING_LEVELS else w
+
+def catalog_entry_base(model):
+    caps = model.get("capabilities")
+    if isinstance(caps, dict) and caps.get("function_calling") is False:
+        return None
+    if model.get("provider") not in (None, "mistral"):
+        return None
+    params = model.get("parameters")
+    reasoning = params.get("reasoning") if isinstance(params, dict) else None
+    if not isinstance(reasoning, list):
+        return None
+    cat_levels = []
+    seen = set()
+    for v in reasoning:
+        if not isinstance(v, str) or not v.strip() or has_bad_char(v):
+            continue
+        norm = "off" if v.strip() == "none" else std_level(v)
+        if norm not in seen:
+            seen.add(norm)
+            cat_levels.append(norm)
+    if not cat_levels:
+        cat_levels = ["off"]
+    cat_thinking = "high" if "high" in cat_levels else cat_levels[-1]
+    return {"thinking": cat_thinking, "thinking_levels": cat_levels}
+
 # Missing catalog is fine. A readable file must be a JSON list (legacy fixtures) or an
 # account-keyed object (vibe 3.2.1: {"<account>": {"payload": {"models": [...]}}}).
-# Any other JSON root is unverified. Per-account views are kept separate so conflicting
-# cross-account alias settings fail closed instead of masking an unsupported effort.
-catalog_views = []
+# Any other JSON root is unverified. Per-account reasoning defaults are tracked separately
+# so conflicting account caches fail closed instead of masking an unsupported effort.
+catalog_models = []
+catalog_cat_bases = []
 if os.path.isfile(catalog) and not os.path.islink(catalog):
     try:
         with open(catalog, encoding="utf-8") as fh:
@@ -167,30 +220,32 @@ if os.path.isfile(catalog) and not os.path.islink(catalog):
         is_account_map = True
     else:
         die_unverified(want, config)
-    flat_models = []
+    flat_cat_base = {}
     for item in entries:
         payload = item.get("payload") if isinstance(item, dict) else None
         listed = payload.get("models") if isinstance(payload, dict) else None
         if not isinstance(listed, list):
             if is_account_map:
-                catalog_views.append([])
+                catalog_cat_bases.append({})
             continue
-        view_models = []
+        view_cat_base = {}
         for model in listed:
             if not isinstance(model, dict):
                 continue
             mid = model.get("id")
             aliases = model.get("aliases") if isinstance(model.get("aliases"), list) else []
             if isinstance(mid, str):
-                view_models.append((mid, aliases))
-                flat_models.append((mid, aliases))
+                catalog_models.append((mid, aliases))
+                cbase = catalog_entry_base(model)
+                if cbase is not None:
+                    view_cat_base[mid] = cbase
+                    flat_cat_base[mid] = cbase
         if is_account_map:
-            catalog_views.append(view_models)
+            catalog_cat_bases.append(view_cat_base)
     if not is_account_map:
-        catalog_views = [flat_models]
-if not catalog_views:
-    catalog_views = [[]]
-catalog_models = [pair for view in catalog_views for pair in view]
+        catalog_cat_bases = [flat_cat_base]
+if not catalog_cat_bases:
+    catalog_cat_bases = [{}]
 
 def lookup_catalog(ident):
     if not ident:
@@ -209,7 +264,7 @@ if configured is not None and not isinstance(configured, list):
     die_unverified(want, config)
 
 def row_key(row):
-    if not isinstance(row, dict):
+    if not isinstance(row, dict) or not ({"name", "provider"} <= row.keys()):
         die_unverified(want, config)
     field = "alias" if "alias" in row else "name"
     val = row.get(field)
@@ -221,13 +276,9 @@ rows = configured or []
 keys = [row_key(row) for row in rows]
 by_key = dict(zip(keys, rows))
 
-def defines_model(row):
-    return {"name", "provider"} <= row.keys()
-
-model_keys = {k for k, r in by_key.items() if defines_model(r)}
-if want in model_keys:
+if want in by_key:
     target = want
-elif isinstance(catalog_id, str) and catalog_id in model_keys:
+elif isinstance(catalog_id, str) and catalog_id in by_key:
     target = catalog_id
 else:
     die_unverified(want, config)
@@ -249,11 +300,6 @@ if raw_providers is not None:
             and p["api_base"]
         ):
             configured_providers.add(p["name"])
-def has_bad_char(s):
-    return any(
-        ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F or ch in "\u2028\u2029"
-        for ch in s
-    )
 
 if (
     not isinstance(chosen.get("name"), str)
@@ -283,13 +329,6 @@ if prices[0] != 0 or prices[1] != 0 or prices[2] != 0:
 want_catalog = lookup_catalog(chosen["name"]) or ""
 if has_bad_char(want_catalog):
     die_unverified(want, config)
-THINKING_LEVELS = {"off", "low", "medium", "high", "xhigh", "max"}
-DEFAULT_THINKING_LEVELS = {"off", "low", "medium", "high", "max"}
-
-def std_level(s):
-    w = s.strip()
-    low = w.lower()
-    return low if low in THINKING_LEVELS else w
 
 def resolve_thinking(merged):
     if "thinking" in merged:
@@ -317,24 +356,7 @@ def resolve_thinking(merged):
         return ""
     return ""
 
-view_thinkings = set()
-for view in catalog_views:
-    claims = {}
-    for mid, aliases in view:
-        if mid not in model_keys:
-            continue
-        for alias in aliases:
-            if isinstance(alias, str) and alias.strip() and alias != mid and alias not in model_keys:
-                claims.setdefault(alias, set()).add(mid)
-    src_aliases = sorted(
-        k
-        for k, r in by_key.items()
-        if not defines_model(r) and claims.get(k) == {target}
-    )
-    merged = {}
-    for src in reversed([target, *src_aliases]):
-        merged.update(by_key[src])
-    view_thinkings.add(resolve_thinking(merged))
+view_thinkings = {resolve_thinking({**cat_base.get(target, {}), **chosen}) for cat_base in catalog_cat_bases}
 if len(view_thinkings) > 1:
     die_unverified(want, config)
 want_thinking = next(iter(view_thinkings))
