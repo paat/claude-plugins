@@ -237,6 +237,9 @@ if raw_providers is not None:
             configured_providers.add(p["name"])
 if (
     not isinstance(chosen.get("name"), str)
+    or not chosen["name"]
+    or any(ch in chosen["name"] for ch in "\r\n\x00")
+    or any(ch in target for ch in "\r\n\x00")
     or not isinstance(chosen.get("provider"), str)
     or chosen["provider"] not in configured_providers
 ):
@@ -258,6 +261,8 @@ if prices[0] != 0 or prices[1] != 0 or prices[2] != 0:
     )
 if emit_route:
     want_catalog = lookup_catalog(chosen["name"]) or ""
+    if any(ch in want_catalog for ch in "\r\n\x00"):
+        die_unverified(want, config)
     sys.stdout.write(want + "\n" + target + "\n" + chosen["name"] + "\n" + want_catalog + "\n")
 PY
 

@@ -58,7 +58,7 @@
     },
     {
       "path": "scripts/lib-vibe-price.sh",
-      "sha256": "26fb0777c432fc31e83ef9dbde4e1edc9e5ae63edac6c99f03d34fe974c55aa2"
+      "sha256": "1036f029e480c65bea47cb23d9d59925eecf26700f1ee27f509f4e4b9a54933f"
     },
     {
       "path": "scripts/lib.sh",
@@ -98,7 +98,7 @@
     },
     {
       "path": "scripts/run-vibe-review.sh",
-      "sha256": "011d36ba2161971bbf20b0425255988ec045878e20805fc43d54fa23d99d4134"
+      "sha256": "c3ee90835f2033b23c77604537fec0f2a8814d455f3b8839b6b8bb2e47ce1dc0"
     }
   ],
   "plugin": "tribunal-review",

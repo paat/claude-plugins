@@ -148,11 +148,11 @@ if [ "$MODE" != smoke ]; then
   } >> "$PROMPT_FILE"
 fi
 
-# default lets the installed CLI use active_model; any other alias is explicit.
+# default lets the installed CLI use active_model; any other route pins the verified row key.
 vibe_args=(--prompt-file "$PROMPT_FILE" --output streaming --max-turns "$MAX_TURNS"
   --max-price 0 --output-dir "$EXPORT_PARENT"
   --enabled-tools read_file)
-[ "$VIBE_MODEL" = default ] || vibe_args+=(--model "$VIBE_MODEL")
+[ "$VIBE_MODEL" = default ] || vibe_args+=(--model "$want_key")
 [ -z "$VIBE_EFFORT" ] || vibe_args+=(--thinking "$VIBE_EFFORT")
 
 # Exact match, or <want>-<digits/dots/hyphens> starting with a digit. Case-insensitive.
