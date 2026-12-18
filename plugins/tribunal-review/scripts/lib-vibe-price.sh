@@ -38,7 +38,7 @@ mmo_vibe_project_config() {
 # argv: requested-model home. Exit 0 when the last matching [[models]] row is numerically free.
 # shellcheck disable=SC2016
 read -r -d '' MMO_VIBE_PRICE_PY <<'PY' || true
-import json, os, re, sys
+import json, os, re, sys, time
 
 def die_unverified(model, config):
     sys.stderr.write(
@@ -160,6 +160,9 @@ else:
     for key in ("allowed_models", "compaction_model", "catalog_model_aliases"):
         if key in doc:
             die_unverified(want, config)
+if "enable_model_catalog" in doc and not isinstance(doc["enable_model_catalog"], bool):
+    die_unverified(want, config)
+catalog_enabled = doc.get("enable_model_catalog", True)
 if not trusted(catalog, True):
     die_unverified(want, config)
 THINKING_LEVELS = {"off", "low", "medium", "high", "xhigh", "max"}
@@ -177,13 +180,20 @@ def std_level(s):
     return low if low in THINKING_LEVELS else w
 
 def catalog_entry_base(model):
+    label = model.get("label")
+    if not isinstance(label, str) or not label:
+        return None
     caps = model.get("capabilities")
-    if isinstance(caps, dict) and caps.get("function_calling") is False:
+    if not isinstance(caps, dict) or caps.get("function_calling") is not True:
         return None
     if model.get("provider") not in (None, "mistral"):
         return None
     params = model.get("parameters")
+    if params is not None and not isinstance(params, dict):
+        return None
     reasoning = params.get("reasoning") if isinstance(params, dict) else None
+    if reasoning is None:
+        return {"thinking": "off", "thinking_levels": list(DEFAULT_THINKING_LEVELS)}
     if not isinstance(reasoning, list):
         return None
     cat_levels = []
@@ -206,7 +216,7 @@ def catalog_entry_base(model):
 # so conflicting account caches fail closed instead of masking an unsupported effort.
 catalog_models = []
 catalog_cat_bases = []
-if os.path.isfile(catalog) and not os.path.islink(catalog):
+if catalog_enabled and os.path.isfile(catalog) and not os.path.islink(catalog):
     try:
         with open(catalog, encoding="utf-8") as fh:
             data = json.load(fh)
@@ -220,6 +230,7 @@ if os.path.isfile(catalog) and not os.path.islink(catalog):
         is_account_map = True
     else:
         die_unverified(want, config)
+    now_s = int(time.time())
     flat_cat_base = {}
     for item in entries:
         payload = item.get("payload") if isinstance(item, dict) else None
@@ -228,6 +239,15 @@ if os.path.isfile(catalog) and not os.path.islink(catalog):
             if is_account_map:
                 catalog_cat_bases.append({})
             continue
+        stored_at = item.get("stored_at_timestamp") if isinstance(item, dict) else None
+        is_fresh = (
+            not is_account_map
+            or (
+                not isinstance(stored_at, bool)
+                and isinstance(stored_at, int)
+                and stored_at > now_s - 2592000
+            )
+        )
         view_cat_base = {}
         for model in listed:
             if not isinstance(model, dict):
@@ -236,10 +256,11 @@ if os.path.isfile(catalog) and not os.path.islink(catalog):
             aliases = model.get("aliases") if isinstance(model.get("aliases"), list) else []
             if isinstance(mid, str):
                 catalog_models.append((mid, aliases))
-                cbase = catalog_entry_base(model)
-                if cbase is not None:
-                    view_cat_base[mid] = cbase
-                    flat_cat_base[mid] = cbase
+                if is_fresh:
+                    cbase = catalog_entry_base(model)
+                    if cbase is not None:
+                        view_cat_base[mid] = cbase
+                        flat_cat_base[mid] = cbase
         if is_account_map:
             catalog_cat_bases.append(view_cat_base)
     if not is_account_map:
@@ -266,11 +287,15 @@ if configured is not None and not isinstance(configured, list):
 def row_key(row):
     if not isinstance(row, dict) or not ({"name", "provider"} <= row.keys()):
         die_unverified(want, config)
-    field = "alias" if "alias" in row else "name"
-    val = row.get(field)
-    if not isinstance(val, str) or not val.strip():
+    row_name = row.get("name")
+    if not isinstance(row_name, str) or not row_name.strip():
         die_unverified(want, config)
-    return val
+    if "alias" in row:
+        alias = row.get("alias")
+        if not isinstance(alias, str) or not alias.strip():
+            die_unverified(want, config)
+        return alias
+    return row_name
 
 rows = configured or []
 keys = [row_key(row) for row in rows]

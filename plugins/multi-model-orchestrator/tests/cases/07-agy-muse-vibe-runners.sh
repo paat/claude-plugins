@@ -1454,7 +1454,8 @@ for uc_req in mistral-large-4-0 mistral-large-4; do
   vibe_same_calls "$before"
 done
 
-# Cross-account alias settings that disagree on inherited thinking must fail closed before launch.
+# Cross-account reasoning defaults that disagree (high vs medium) must fail closed before launch.
+xacct_now="$(date +%s)"
 xacct_merge="$VB/xacct-merge"; mkdir -p "$xacct_merge"
 cat > "$xacct_merge/config.toml" <<'EOF'
 active_model = "mistral-5-0-flash"
@@ -1466,26 +1467,18 @@ provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0
-
-[[models]]
-alias = "alias-a"
-thinking = "low"
-
-[[models]]
-alias = "alias-b"
-thinking = "medium"
 EOF
-cat > "$xacct_merge/model_catalog_cache.json" <<'EOF'
+cat > "$xacct_merge/model_catalog_cache.json" <<EOF
 {
-  "acct-1":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["alias-a"]}]}},
-  "acct-2":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["alias-b"]}]}}
+  "acct-1":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}},
+  "acct-2":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","medium"]}}]}}
 }
 EOF
 before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$xacct_merge" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 
-# User-configured catalog_model_aliases must fail closed before launch.
+# User-configured catalog_model_aliases must fail closed before launch without any partial rows.
 cat_map_override="$VB/cat-map-override"; mkdir -p "$cat_map_override"
 cat > "$cat_map_override/config.toml" <<'EOF'
 active_model = "mistral-5-0-flash"
@@ -1498,10 +1491,6 @@ provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0
-
-[[models]]
-alias = "local"
-thinking = "medium"
 EOF
 for cm_req in default mistral-5-0-flash; do
   before="$(vibe_calls)"
@@ -1532,6 +1521,7 @@ for frag_req in default mistral-5-0-flash; do
 done
 
 # Catalog parameters.reasoning default (["low","medium"] -> medium) must be caught when CLI thinking is omitted.
+cat_now="$(date +%s)"
 cat_reason_bad="$VB/cat-reason-bad"; mkdir -p "$cat_reason_bad"
 cat > "$cat_reason_bad/config.toml" <<'EOF'
 [[models]]
@@ -1542,8 +1532,8 @@ input_price = 0
 output_price = 0
 cached_input_price = 0
 EOF
-cat > "$cat_reason_bad/model_catalog_cache.json" <<'EOF'
-{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","parameters":{"reasoning":["low","medium"]}}]}}}
+cat > "$cat_reason_bad/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","medium"]}}]}}}
 EOF
 before="$(vibe_calls)"
 vibe_rc 2 env VIBE_HOME="$cat_reason_bad" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
@@ -1564,12 +1554,79 @@ input_price = 0
 output_price = 0
 cached_input_price = 0
 EOF
-cat > "$cat_reason_keep/model_catalog_cache.json" <<'EOF'
-{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","parameters":{"reasoning":["low","high","max"]}}]}}}
+cat > "$cat_reason_keep/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}}}
 EOF
 before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$cat_reason_keep" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
 [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'run-vibe keeps catalog high default over local thinking_levels=["low","medium"]'
+
+# enable_model_catalog = false skips catalog high and catches local thinking_levels=["low","medium"].
+cat_disabled_home="$VB/cat-disabled-home"; mkdir -p "$cat_disabled_home"
+cat > "$cat_disabled_home/config.toml" <<'EOF'
+enable_model_catalog = false
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+thinking_levels = ["low", "medium"]
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cp "$cat_reason_keep/model_catalog_cache.json" "$cat_disabled_home/model_catalog_cache.json"
+before="$(vibe_calls)"
+vibe_rc 2 env VIBE_HOME="$cat_disabled_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+contains "$VB/err" 'is rejected by Mistral 5' 'run-vibe ignores catalog high when enable_model_catalog=false'
+vibe_same_calls "$before"
+
+# Expired catalog cache falls back cleanly and catches local thinking_levels=["low","medium"].
+cat_expired_home="$VB/cat-expired-home"; mkdir -p "$cat_expired_home"
+cp "$cat_reason_keep/config.toml" "$cat_expired_home/config.toml"
+cat > "$cat_expired_home/model_catalog_cache.json" <<'EOF'
+{"acct":{"stored_at_timestamp":1,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 2 env VIBE_HOME="$cat_expired_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+contains "$VB/err" 'is rejected by Mistral 5' 'run-vibe ignores expired catalog cache and catches local medium'
+vibe_same_calls "$before"
+
+# Catalog entry with null/absent parameters.reasoning exports thinking="off", rejected on Mistral 5 unless overridden.
+cat_null_reason="$VB/cat-null-reason"; mkdir -p "$cat_null_reason"
+cp "$cat_reason_bad/config.toml" "$cat_null_reason/config.toml"
+cat > "$cat_null_reason/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 2 env VIBE_HOME="$cat_null_reason" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+contains "$VB/err" 'is rejected by Mistral 5' 'run-vibe rejects catalog default thinking=off when reasoning is omitted'
+vibe_same_calls "$before"
+vibe_rc 0 env VIBE_HOME="$cat_null_reason" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'run-vibe allows --effort high when catalog reasoning is omitted'
+
+# Unselected row with valid alias and whitespace-only backend name must still fail closed.
+unselected_blank_home="$VB/unselected-blank-home"; mkdir -p "$unselected_blank_home"
+cat > "$unselected_blank_home/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "   "
+alias = "other-alias"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$unselected_blank_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
 
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 
