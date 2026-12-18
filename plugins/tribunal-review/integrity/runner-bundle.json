@@ -42,7 +42,7 @@
     },
     {
       "path": "scripts/lib-panel.sh",
-      "sha256": "1b9f96ef9e1a8611d0472866307edcea84d1159d1336a21ff3a09a3c2f1a299f"
+      "sha256": "5f14caf8a44525ba2526d782b75760c6c54cbcbadd568b144a523e4c8c3c831b"
     },
     {
       "path": "scripts/lib-policy-gates.sh",
@@ -98,7 +98,7 @@
     },
     {
       "path": "scripts/run-vibe-review.sh",
-      "sha256": "87ee70f9d5256e4a8623a3cd41b5156b171d1a8b07702614541bbcca46fb1a6a"
+      "sha256": "42746261ea9e0f380fb8c36d551a87681fa43a9f8eb5a5d768ca6e86ff4d78af"
     }
   ],
   "plugin": "tribunal-review",

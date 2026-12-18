@@ -165,7 +165,7 @@ tribunal_vibe_is_mistral_5() {
   return 1
 }
 
-# Print 3 lines: want_alias, want_backend, want_catalog (matching lib-vibe-price.sh row_key semantics).
+# Print 4 lines: want_alias, want_key, want_backend, want_catalog (matching lib-vibe-price.sh row_key semantics).
 tribunal_vibe_resolve_expected() {
   local requested="$1" home="${2:-${VIBE_HOME:-${HOME}/.vibe}}"
   [ -f "$home/config.toml" ] && [ -r "$home/config.toml" ] && [ ! -L "$home/config.toml" ] || return 1
@@ -235,11 +235,12 @@ if chosen is None:
     catalog_id = resolve_catalog_id(want)
     if catalog_id:
         chosen = last_match(catalog_id)
+key = (row_key(chosen) or "") if isinstance(chosen, dict) else ""
 backend = ""
 if isinstance(chosen, dict) and isinstance(chosen.get("name"), str):
     backend = chosen["name"]
 want_catalog = resolve_catalog_id(backend) or ""
-sys.stdout.write(want + "\n" + backend + "\n" + want_catalog + "\n")
+sys.stdout.write(want + "\n" + key + "\n" + backend + "\n" + want_catalog + "\n")
 ' "$requested" "$home" 2>/dev/null
 }
 
@@ -247,7 +248,7 @@ sys.stdout.write(want + "\n" + backend + "\n" + want_catalog + "\n")
 # or when tribunal_select_panel already exported per-row efforts. Only Codex goes
 # to xhigh, and only at T4: maximum-effort reviewers over-report speculative findings.
 tribunal_risk_effort() {
-  local tier model route="" v_alias="" v_backend="" v_catalog=""
+  local tier model route="" v_alias="" v_key="" v_backend="" v_catalog=""
   tier="$(tribunal_risk_tier)" || return 1
   [ "${TRIBUNAL_PANEL_SELECTED:-0}" = 1 ] && return 0
   case "$tier" in
@@ -256,13 +257,13 @@ tribunal_risk_effort() {
     T2)
       if [ "${1:-}" = vibe ]; then
         model="${2:-$(tribunal_vibe_model)}"
-        if [ "$#" -ge 5 ]; then
-          v_alias="${3:-}"; v_backend="${4:-}"; v_catalog="${5:-}"
+        if [ "$#" -ge 6 ]; then
+          v_alias="${3:-}"; v_key="${4:-}"; v_backend="${5:-}"; v_catalog="${6:-}"
         else
           route="$(tribunal_vibe_resolve_expected "$model" "${VIBE_HOME:-${HOME}/.vibe}" || true)"
-          { IFS= read -r v_alias || true; IFS= read -r v_backend || true; IFS= read -r v_catalog || true; } <<< "$route"
+          { IFS= read -r v_alias || true; IFS= read -r v_key || true; IFS= read -r v_backend || true; IFS= read -r v_catalog || true; } <<< "$route"
         fi
-        if tribunal_vibe_is_mistral_5 "$model" "$v_alias" "$v_backend" "$v_catalog"; then
+        if tribunal_vibe_is_mistral_5 "$model" "$v_alias" "$v_key" "$v_backend" "$v_catalog"; then
           printf 'high\n'
         else
           printf 'medium\n'
@@ -552,10 +553,10 @@ tribunal_select_panel() {
           fi
         elif [ -n "$row_effort" ] && [ "$row_effort" != "-" ]; then
           if [ "$p" = vibe ] && [ "$effective_tier" = T2 ] && [ -n "${!model_var:-}" ] && [ "${!model_var}" != "$row_model" ]; then
-            local vibe_route="" v_alias="" v_backend="" v_catalog=""
+            local vibe_route="" v_alias="" v_key="" v_backend="" v_catalog=""
             vibe_route="$(tribunal_vibe_resolve_expected "${!model_var}" "${VIBE_HOME:-${HOME}/.vibe}" || true)"
-            { IFS= read -r v_alias || true; IFS= read -r v_backend || true; IFS= read -r v_catalog || true; } <<< "$vibe_route"
-            if tribunal_vibe_is_mistral_5 "${!model_var}" "$v_alias" "$v_backend" "$v_catalog"; then
+            { IFS= read -r v_alias || true; IFS= read -r v_key || true; IFS= read -r v_backend || true; IFS= read -r v_catalog || true; } <<< "$vibe_route"
+            if tribunal_vibe_is_mistral_5 "${!model_var}" "$v_alias" "$v_key" "$v_backend" "$v_catalog"; then
               if [ "$row_effort" = medium ]; then
                 export "$effort_var=high"
               else

@@ -283,6 +283,12 @@ EOF
   tr_check "row_key shadowing prevents accepting a mismatched backend from another row's name" jq -e \
     '.provider=="vibe" and (.error|contains("not the requested")) and (.error|contains("phase=model_family"))' \
     "$work/shadow-mismatch.json"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/shadowhome" TRIBUNAL_BASE_REF=HEAD~1 \
+    FIXTURE_VIBE_SERVED=mistral-5-0-nano FIXTURE_VIBE_MODEL_NAME=mistral-5-0-nano \
+    > "$work/shadow-active-mismatch.json" 2>/dev/null || true
+  tr_check "backend catalog id does not authorize a different active_model key" jq -e \
+    '.provider=="vibe" and (.error|contains("not the requested")) and (.error|contains("phase=model_family"))' \
+    "$work/shadow-active-mismatch.json"
 
   mkdir -p "$work/catcustomhome"
   cat > "$work/catcustomhome/config.toml" <<'EOF'
@@ -303,6 +309,12 @@ EOF
   tr_check "catalog lookup id does not mask a different configured backend" jq -e \
     '.provider=="vibe" and (.error|contains("not the requested")) and (.error|contains("phase=model_family"))' \
     "$work/cat-custom-mismatch.json"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catcustomhome" TRIBUNAL_BASE_REF=HEAD~1 \
+    FIXTURE_VIBE_SERVED=mistral-5-0-flash FIXTURE_VIBE_MODEL_NAME=custom-backend \
+    > "$work/cat-custom-ok.json" 2>/dev/null || true
+  tr_check "catalog-resolved key accepts matching active_model and configured custom backend" jq -e \
+    '.provider=="vibe" and .model=="custom-backend" and .summary.verdict=="APPROVE"' \
+    "$work/cat-custom-ok.json"
 
   mkdir -p "$work/defaulthome"
   cat > "$work/defaulthome/config.toml" <<'EOF'
