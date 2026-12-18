@@ -77,7 +77,11 @@ provider_leg_env_run() {
 provider_claude_authenticated() {  # provider_claude_authenticated [TIMEOUT_SECONDS]
   local timeout_s="${1:-20}" status
   [[ "$timeout_s" =~ ^[1-9][0-9]*$ ]] || timeout_s=20
-  status="$(timeout -k 1 "$timeout_s" claude auth status --json 2>/dev/null)" || return 1
+  if command -v setsid >/dev/null 2>&1 && (exec <>/dev/tty) 2>/dev/null; then
+    status="$(setsid -w timeout -k 1 "$timeout_s" claude auth status --json </dev/null 2>/dev/null)" || return 1
+  else
+    status="$(timeout -k 1 "$timeout_s" claude auth status --json </dev/null 2>/dev/null)" || return 1
+  fi
   printf '%s\n' "$status" | jq -e '.loggedIn == true' >/dev/null 2>&1
 }
 
