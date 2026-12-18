@@ -363,6 +363,25 @@ EOF
   cat > "$work/defaulthome/model_catalog_cache.json" <<'EOF'
 {"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
 EOF
+  info_ok="$(
+    env VIBE_HOME="$work/catcustomhome" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route_info mistral-5-flash ""' _ "$PLUGIN_ROOT"
+  )"
+  tr_check "mmo_vibe_require_free_route_info atomically emits verified route for custom backend" bash -c '
+    [ "$1" = $'"'"'mistral-5-flash\nmistral-5-0-flash\ncustom-backend'"'"' ]' _ "$info_ok"
+  info_cat="$(
+    env VIBE_HOME="$work/defaulthome" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route_info default ""' _ "$PLUGIN_ROOT"
+  )"
+  tr_check "mmo_vibe_require_free_route_info atomically emits 4-line route with catalog id" bash -c '
+    [ "$1" = $'"'"'mistral-5-flash\nmistral-5-flash\nmistral-5-flash\nmistral-5-0-flash'"'"' ]' _ "$info_cat"
+  info_paid=""
+  info_paid_rc=0
+  info_paid="$(
+    env VIBE_HOME="$work/paid/.vibe" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route_info mistral-5-flash ""' _ "$PLUGIN_ROOT" 2>/dev/null
+  )" || info_paid_rc=$?
+  tr_check "mmo_vibe_require_free_route_info refuses paid routes with empty stdout" bash -c '
+    [ "$1" -ne 0 ] && [ -z "$2" ]' _ "$info_paid_rc" "$info_paid"
+  tr_check "run-vibe-review resolves route exclusively through mmo_vibe_require_free_route_info" bash -c '
+    grep -qF "mmo_vibe_require_free_route_info" "$1" && ! grep -qF "tribunal_vibe_resolve_expected" "$1"' _ "$PLUGIN_ROOT/scripts/run-vibe-review.sh"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/defaulthome" TRIBUNAL_VIBE_MODEL=default \
     TRIBUNAL_RISK=T2 TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash > "$work/default-model.json" 2>/dev/null || true
   tr_check "TRIBUNAL_VIBE_MODEL=default omits --model, follows active_model, and selects high at T2 for Mistral 5" bash -c '

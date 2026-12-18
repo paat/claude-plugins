@@ -46,25 +46,12 @@ VIBE_MODEL="$(tribunal_vibe_model)"
 case "$VIBE_MODEL" in
   ''|*[!A-Za-z0-9._/-]*) tribunal_error vibe "invalid TRIBUNAL_VIBE_MODEL: $VIBE_MODEL"; exit 0 ;;
 esac
-route="$(tribunal_vibe_resolve_expected "$VIBE_MODEL" "${VIBE_HOME:-${HOME}/.vibe}" || true)"
-want_alias=""
-want_key=""
-want_backend=""
-want_catalog=""
-{
-  IFS= read -r want_alias || true
-  IFS= read -r want_key || true
-  IFS= read -r want_backend || true
-  IFS= read -r want_catalog || true
-} <<< "$route"
-RISK_EFFORT="$(tribunal_risk_effort vibe "$VIBE_MODEL" "$want_alias" "$want_key" "$want_backend" "$want_catalog" 2>&1)" || { tribunal_error vibe "$RISK_EFFORT"; exit 0; }
-VIBE_EFFORT="${TRIBUNAL_VIBE_EFFORT:-$RISK_EFFORT}"
-case "$VIBE_EFFORT" in
-  ''|low|medium|high) ;;
-  *) tribunal_error vibe "invalid TRIBUNAL_VIBE_EFFORT: $VIBE_EFFORT (want low, medium, or high)"; exit 0 ;;
-esac
-if [ "$VIBE_EFFORT" = medium ] && tribunal_vibe_is_mistral_5 "$VIBE_MODEL" "$want_alias" "$want_key" "$want_backend" "$want_catalog"; then
-  tribunal_error vibe "invalid TRIBUNAL_VIBE_EFFORT: medium is rejected by Mistral 5 (model $VIBE_MODEL); want low or high"; exit 0
+RISK_MSG="$(tribunal_risk_tier 2>&1)" || { tribunal_error vibe "$RISK_MSG"; exit 0; }
+if [ -n "${TRIBUNAL_VIBE_EFFORT:-}" ]; then
+  case "$TRIBUNAL_VIBE_EFFORT" in
+    low|medium|high) ;;
+    *) tribunal_error vibe "invalid TRIBUNAL_VIBE_EFFORT: $TRIBUNAL_VIBE_EFFORT (want low, medium, or high)"; exit 0 ;;
+  esac
 fi
 TIMEOUT="${TRIBUNAL_VIBE_TIMEOUT_SECONDS:-600}"
 MAX_TURNS="${TRIBUNAL_VIBE_MAX_TURNS:-50}"
@@ -111,16 +98,44 @@ else
   CONTEXT_FILE="$TRIBUNAL_REVIEW_INPUT_DIR/context.md"
   WALK_ROOT="$(tribunal_walk_root "$TMPDIR/walk")" \
     || { tribunal_error vibe "cannot prepare a checkout without the repository's untracked .env files"; exit 0; }
-  if ! price_note="$(mmo_vibe_require_free_route "$VIBE_MODEL" "$WALK_ROOT" 2>&1)"; then
-    tribunal_disabled vibe "$price_note"
+  if [ "$WALK_ROOT" != "$REPO_ROOT" ] && project_cfg="$(mmo_vibe_project_config "$REPO_ROOT")"; then
+    tribunal_disabled vibe "run-vibe: refusing project vibe config $project_cfg (zero-spend guard: a .vibe/config.toml in the repository or an ancestor can set the model or its price)"
     exit 0
   fi
-  if [ "$WALK_ROOT" != "$REPO_ROOT" ]; then
-    if ! price_note="$(mmo_vibe_require_free_route "$VIBE_MODEL" "$REPO_ROOT" 2>&1)"; then
-      tribunal_disabled vibe "$price_note"
-      exit 0
-    fi
+  if ! route="$(mmo_vibe_require_free_route_info "$VIBE_MODEL" "$WALK_ROOT" 2>"$TMPDIR/price.err")"; then
+    tribunal_disabled vibe "$(cat "$TMPDIR/price.err")"
+    exit 0
   fi
+fi
+
+if [ "$MODE" = smoke ]; then
+  if ! route="$(mmo_vibe_require_free_route_info "$VIBE_MODEL" "" 2>"$TMPDIR/price.err")"; then
+    tribunal_disabled vibe "$(cat "$TMPDIR/price.err")"
+    exit 0
+  fi
+fi
+
+want_alias=""
+want_key=""
+want_backend=""
+want_catalog=""
+{
+  IFS= read -r want_alias || true
+  IFS= read -r want_key || true
+  IFS= read -r want_backend || true
+  IFS= read -r want_catalog || true
+} <<< "$route"
+RISK_EFFORT="$(tribunal_risk_effort vibe "$VIBE_MODEL" "$want_alias" "$want_key" "$want_backend" "$want_catalog" 2>&1)" || { tribunal_error vibe "$RISK_EFFORT"; exit 0; }
+VIBE_EFFORT="${TRIBUNAL_VIBE_EFFORT:-$RISK_EFFORT}"
+case "$VIBE_EFFORT" in
+  ''|low|medium|high) ;;
+  *) tribunal_error vibe "invalid TRIBUNAL_VIBE_EFFORT: $VIBE_EFFORT (want low, medium, or high)"; exit 0 ;;
+esac
+if [ "$VIBE_EFFORT" = medium ] && tribunal_vibe_is_mistral_5 "$VIBE_MODEL" "$want_alias" "$want_key" "$want_backend" "$want_catalog"; then
+  tribunal_error vibe "invalid TRIBUNAL_VIBE_EFFORT: medium is rejected by Mistral 5 (model $VIBE_MODEL); want low or high"; exit 0
+fi
+
+if [ "$MODE" != smoke ]; then
   tribunal_prepare_diff "$DIFF_FILE" || { tribunal_error vibe "cannot diff against $BASE_REF"; exit 0; }
   DIFF_STAT="$(tribunal_take_diff_stat "$DIFF_FILE")"
   [ -s "$DIFF_FILE" ] || { tribunal_empty vibe "$VIBE_MODEL" "$BASE_REF" "$DIFF_STAT"; exit 0; }
@@ -131,13 +146,6 @@ else
     cat "$DIFF_FILE"
     printf '\n===== END UNIFIED DIFF =====\n'
   } >> "$PROMPT_FILE"
-fi
-
-if [ "$MODE" = smoke ]; then
-  if ! price_note="$(mmo_vibe_require_free_route "$VIBE_MODEL" "" 2>&1)"; then
-    tribunal_disabled vibe "$price_note"
-    exit 0
-  fi
 fi
 
 # default lets the installed CLI use active_model; any other alias is explicit.

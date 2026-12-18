@@ -118,6 +118,7 @@ def load_doc(path, model):
 
 name_ok = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*").fullmatch
 requested, home = sys.argv[1], sys.argv[2]
+emit_route = len(sys.argv) > 3 and sys.argv[3] == "--print-route"
 env_file = os.path.join(home, ".env")
 if dotenv_blocks(env_file):
     die_unverified(requested, env_file)
@@ -154,7 +155,7 @@ if not trusted(catalog, True):
 # account-keyed object (vibe 3.2.1: {"<account>": {"payload": {"models": [...]}}}).
 # Any other JSON root is unverified. Every match is collected; two ids for one alias
 # fail closed. The catalog supplies an id only when no [[models]] row is keyed by want.
-catalog_id = None
+catalog_models = []
 if os.path.isfile(catalog) and not os.path.islink(catalog):
     try:
         with open(catalog, encoding="utf-8") as fh:
@@ -167,7 +168,6 @@ if os.path.isfile(catalog) and not os.path.islink(catalog):
         entries = data.values()
     else:
         die_unverified(want, config)
-    matched_ids = set()
     for item in entries:
         payload = item.get("payload") if isinstance(item, dict) else None
         listed = payload.get("models") if isinstance(payload, dict) else None
@@ -178,11 +178,20 @@ if os.path.isfile(catalog) and not os.path.islink(catalog):
                 continue
             mid = model.get("id")
             aliases = model.get("aliases") if isinstance(model.get("aliases"), list) else []
-            if isinstance(mid, str) and (mid == want or want in aliases):
-                matched_ids.add(mid)
-    if len(matched_ids) > 1:
-        die_unverified(want, config)
-    catalog_id = next(iter(matched_ids), None)
+            if isinstance(mid, str):
+                catalog_models.append((mid, aliases))
+
+def lookup_catalog(ident, fail_on_multi=False):
+    if not ident:
+        return None
+    matched = {mid for mid, aliases in catalog_models if mid == ident or ident in aliases}
+    if len(matched) > 1:
+        if fail_on_multi:
+            die_unverified(ident, config)
+        return None
+    return next(iter(matched), None)
+
+catalog_id = lookup_catalog(want, fail_on_multi=True)
 
 # vibe keeps [[models]] rows in one map: alias, or name when alias is absent.
 # The last row for a key wins. A [models.X] table is discarded, so it is unverified.
@@ -247,14 +256,13 @@ if prices[0] != 0 or prices[1] != 0 or prices[2] != 0:
         show(chosen["output_price"]),
         None if prices[2] == 0 else show(chosen["cached_input_price"]),
     )
+if emit_route:
+    want_catalog = lookup_catalog(chosen["name"]) or ""
+    sys.stdout.write(want + "\n" + target + "\n" + chosen["name"] + "\n" + want_catalog + "\n")
 PY
 
-# Resolve the effective model and refuse unless the last matching [[models]] row is explicitly free.
-# repo_dir is the repository root: a project .vibe/config.toml there or in any ancestor
-# (other than the user config) can override the model, so it refuses before launch.
-# Prints the reason and returns 1 when the route must not launch.
-mmo_vibe_require_free_route() {
-  local requested="$1" repo_dir="${2:-}" home config project
+_mmo_vibe_check_free_route() {
+  local requested="$1" repo_dir="$2" emit_flag="${3:-}" home config project
   home="${VIBE_HOME:-${HOME}/.vibe}"
   config="$home/config.toml"
   if [ -n "$repo_dir" ] && project="$(mmo_vibe_project_config "$repo_dir")"; then
@@ -267,5 +275,18 @@ mmo_vibe_require_free_route() {
       "$requested" "$config" >&2
     return 1
   fi
-  python3 -I -c "$MMO_VIBE_PRICE_PY" "$requested" "$home" || return 1
+  python3 -I -c "$MMO_VIBE_PRICE_PY" "$requested" "$home" "$emit_flag" || return 1
+}
+
+# Resolve the effective model and refuse unless the last matching [[models]] row is explicitly free.
+# repo_dir is the repository root: a project .vibe/config.toml there or in any ancestor
+# (other than the user config) can override the model, so it refuses before launch.
+# Prints the reason and returns 1 when the route must not launch.
+mmo_vibe_require_free_route() {
+  _mmo_vibe_check_free_route "$1" "${2:-}" ""
+}
+
+# Same zero-spend gate, plus prints 4 verified lines (want_alias, want_key, want_backend, want_catalog).
+mmo_vibe_require_free_route_info() {
+  _mmo_vibe_check_free_route "$1" "${2:-}" "--print-route"
 }
