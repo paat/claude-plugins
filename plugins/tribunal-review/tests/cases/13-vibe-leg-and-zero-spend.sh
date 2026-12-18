@@ -4,7 +4,15 @@
 free_vibe_config() {
   cat > "$1" <<'EOF'
 [[models]]
-name = "mistral-large-4"
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-large-4-0"
 alias = "mistral-large-4"
 provider = "mistral"
 input_price = 0
@@ -16,11 +24,11 @@ EOF
 paid_vibe_config() {
   cat > "$1" <<'EOF'
 [[models]]
-name = "mistral-large-4"
-alias = "mistral-large-4"
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
 provider = "mistral"
-input_price = 0.7
-output_price = 2.1
+input_price = 0.21
+output_price = 0.6
 cached_input_price = 0
 EOF
 }
@@ -47,7 +55,7 @@ if [ "${FIXTURE_VIBE_FAIL:-off}" != off ]; then
 fi
 review='{"provider":"vibe","model":"placeholder","files_examined":["file.txt"],"findings":[],"summary":{"total_findings":0,"critical":0,"high":0,"medium":0,"low":0,"quality_score":10,"verdict":"APPROVE"}}'
 jq -cn --arg t "$review" '{type:"message",role:"assistant",outcome:{type:"committed"},content:[{type:"text",text:$t}]}'
-served="${FIXTURE_VIBE_SERVED:-mistral-large-4}"
+served="${FIXTURE_VIBE_SERVED:-mistral-5-flash}"
 jq -nc --arg m "$served" --arg mn "${FIXTURE_VIBE_MODEL_NAME:-}" \
   '{outcome:"finished",config:{active_model:$m,model_name:(if $mn == "" then null else $mn end)}}' > "$outdir/export.json"
 EOF
@@ -129,8 +137,8 @@ test_vibe_leg_and_zero_spend() {
   mkdir -p "$work/nocache"
   cat > "$work/nocache/config.toml" <<'EOF'
 [[models]]
-name = "mistral-large-4"
-alias = "mistral-large-4"
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
 provider = "mistral"
 input_price = 0
 output_price = 0
@@ -168,7 +176,7 @@ EOF
   tr_check "ancestor .vibe/config.toml emits disabled" jq -e '.provider=="vibe" and .status=="disabled"' "$work/ancestor.json"
   tr_check "ancestor .vibe/config.toml does not launch vibe" bash -c '[ "$1" = "$2" ]' _ "$before" "$(calls_n)"
 
-  printf 'VIBE_MODELS=mistral-large-4\n' > "$work/free/.vibe/.env"
+  printf 'VIBE_MODELS=mistral-5-flash\n' > "$work/free/.vibe/.env"
   refuse "VIBE_* in .env" "$work/dotenv-vibe.json" VIBE_HOME="$work/free/.vibe" VIBE_MODELS=bypass
   rm -f "$work/free/.vibe/.env"
   mkdir -p "$repo/relhome"
@@ -186,16 +194,31 @@ EOF
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_RISK=T2 \
     VIBE_MODELS=should-not-leak TRIBUNAL_BASE_REF=HEAD~1 > "$work/review.json" 2>/dev/null || true
   tr_check "zero-price review passes and stamps the served model" jq -e \
-    '.provider=="vibe" and .model=="mistral-large-4" and .summary.verdict=="APPROVE" and (.diff_stat|type)=="object"' "$work/review.json"
+    '.provider=="vibe" and .model=="mistral-5-flash" and .summary.verdict=="APPROVE" and (.diff_stat|type)=="object"' "$work/review.json"
   tr_check "review argv is read-only and priced at zero" bash -c '
     grep -qxF -- --enabled-tools "$1" && grep -qxF -- read_file "$1" &&
     grep -qxF -- --max-price "$1" && grep -qxF -- 0 "$1" &&
-    grep -qxF -- --model "$1" && grep -qxF -- mistral-large-4 "$1" &&
-    grep -qxF -- --thinking "$1" && grep -qxF -- medium "$1" &&
+    grep -qxF -- --model "$1" && grep -qxF -- mistral-5-flash "$1" &&
+    grep -qxF -- --thinking "$1" && grep -qxF -- high "$1" &&
     ! grep -qxF -- --trust "$1" && ! grep -qxF -- --auto-approve "$1"' _ "$work/args"
   tr_check "stub env does not receive VIBE_MODELS" bash -c '[ "$(cat "$1")" = unset ]' _ "$work/models-seen"
   tr_check "runner does not forward a VIBE_* glob" bash -c \
     'grep -q "tribunal_leg_env VIBE_HOME MISTRAL_API_KEY" "$1" && ! grep -q "tribunal_leg_env .VIBE_\\*" "$1"' _ "$PLUGIN_ROOT/scripts/run-vibe-review.sh"
+
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_VIBE_EFFORT=medium \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/m5-medium.json" 2>/dev/null || true
+  tr_check "mistral-5-flash rejects medium effort without launching vibe" bash -c '
+    jq -e ".provider==\"vibe\" and (.error|contains(\"medium is rejected by Mistral 5\"))" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/m5-medium.json" "$before" "$(calls_n)"
+
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_RISK=T2 \
+    TRIBUNAL_VIBE_MODEL=mistral-large-4 FIXTURE_VIBE_SERVED=mistral-large-4 \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/l4-t2.json" 2>/dev/null || true
+  tr_check "explicit mistral-large-4 at T2 keeps medium effort" bash -c '
+    jq -e ".provider==\"vibe\" and .model==\"mistral-large-4\" and .summary.verdict==\"APPROVE\"" "$1" >/dev/null &&
+    grep -qxF -- --model "$2" && grep -qxF -- mistral-large-4 "$2" &&
+    grep -qxF -- --thinking "$2" && grep -qxF -- medium "$2"' _ "$work/l4-t2.json" "$work/args"
 
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_BASE_REF=HEAD~1 \
     --smoke > "$work/smoke.json" 2>/dev/null || true
@@ -203,9 +226,9 @@ EOF
     '.provider=="vibe" and .summary.verdict=="APPROVE" and (has("diff_stat")|not)' "$work/smoke.json"
 
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_BASE_REF=HEAD~1 \
-    FIXTURE_VIBE_SERVED=mistral-large-4-0 > "$work/versioned.json" 2>/dev/null || true
-  tr_check "versioned served model mistral-large-4-0 is accepted" jq -e \
-    '.provider=="vibe" and .model=="mistral-large-4-0" and .summary.verdict=="APPROVE"' "$work/versioned.json"
+    FIXTURE_VIBE_SERVED=mistral-5-flash-0 > "$work/versioned.json" 2>/dev/null || true
+  tr_check "versioned served model mistral-5-flash-0 is accepted" jq -e \
+    '.provider=="vibe" and .model=="mistral-5-flash-0" and .summary.verdict=="APPROVE"' "$work/versioned.json"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_BASE_REF=HEAD~1 \
     FIXTURE_VIBE_SERVED=other-model > "$work/wrong-model.json" 2>/dev/null || true
   tr_check "wrong served model is model_family" jq -e \
@@ -235,20 +258,28 @@ EOF
 
   mkdir -p "$work/defaulthome"
   cat > "$work/defaulthome/config.toml" <<'EOF'
-active_model = "mistral-large-4"
+active_model = "mistral-5-flash"
 [[models]]
-name = "mistral-large-4"
-alias = "mistral-large-4"
+name = "mistral-5-flash"
+alias = "mistral-5-flash"
 provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0
 EOF
+  cat > "$work/defaulthome/model_catalog_cache.json" <<'EOF'
+{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
+EOF
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/defaulthome" TRIBUNAL_VIBE_MODEL=default \
-    TRIBUNAL_BASE_REF=HEAD~1 > "$work/default-model.json" 2>/dev/null || true
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash > "$work/default-model.json" 2>/dev/null || true
   tr_check "TRIBUNAL_VIBE_MODEL=default omits --model and follows active_model" bash -c '
-    jq -e ".provider==\"vibe\" and .model==\"mistral-large-4\" and .summary.verdict==\"APPROVE\"" "$1" >/dev/null &&
+    jq -e ".provider==\"vibe\" and .model==\"mistral-5-flash\" and .summary.verdict==\"APPROVE\"" "$1" >/dev/null &&
     ! grep -qxF -- --model "$2"' _ "$work/default-model.json" "$work/args"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/defaulthome" TRIBUNAL_VIBE_MODEL=default \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash \
+    > "$work/catalog-canonical.json" 2>/dev/null || true
+  tr_check "catalog-resolved canonical model mistral-5-0-flash is accepted for mistral-5-flash" jq -e \
+    '.provider=="vibe" and .model=="mistral-5-0-flash" and .summary.verdict=="APPROVE"' "$work/catalog-canonical.json"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/defaulthome" TRIBUNAL_VIBE_MODEL=default \
     TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=default > "$work/default-mismatch.json" 2>/dev/null || true
   tr_check "default route rejects a served model other than active_model" jq -e \
@@ -259,7 +290,7 @@ EOF
   cat > "$work/aliashome/config.toml" <<'EOF'
 active_model = "local-review"
 [[models]]
-name = "mistral-large-4"
+name = "mistral-5-flash"
 alias = "local-review"
 provider = "mistral"
 input_price = 0
@@ -267,10 +298,10 @@ output_price = 0
 cached_input_price = 0
 EOF
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/aliashome" TRIBUNAL_VIBE_MODEL=local-review \
-    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=local-review FIXTURE_VIBE_MODEL_NAME=mistral-large-4-0 \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=local-review FIXTURE_VIBE_MODEL_NAME=mistral-5-flash-0 \
     > "$work/alias.json" 2>/dev/null || true
   tr_check "custom alias stamps the served backend model" jq -e \
-    '.provider=="vibe" and .model=="mistral-large-4-0" and .summary.verdict=="APPROVE"' "$work/alias.json"
+    '.provider=="vibe" and .model=="mistral-5-flash-0" and .summary.verdict=="APPROVE"' "$work/alias.json"
   tr_check "custom alias is passed as --model" bash -c \
     'grep -qxF -- --model "$1" && grep -qxF -- local-review "$1"' _ "$work/args"
 
@@ -308,7 +339,7 @@ EOF
   )"
   tr_check "zero-priced vibe is a backup when the panel is full" bash -c 'printf "%s\n" "$1" | grep -qx vibe' _ "$select_out"
 
-  sed 's/^T2	vibe	mistral-large-4	/T2	vibe	panel-free	/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-free.tsv"
+  sed 's/^T2	vibe	mistral-5-flash	/T2	vibe	panel-free	/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-free.tsv"
   mkdir -p "$work/panelfree"
   cat > "$work/panelfree/config.toml" <<'EOF'
 [[models]]
@@ -331,12 +362,12 @@ EOF
     printf "%s\n" "$1" | grep -qx "BACKUP vibe" && in_backup=1
     printf "%s\n" "$1" | grep -qx "MODEL panel-free" && { [ "$in_panel" = 1 ] || [ "$in_backup" = 1 ]; }' _ "$select_out"
 
-  sed 's/^T2	vibe	mistral-large-4	/T2	vibe	panel-paid	/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-paid.tsv"
+  sed 's/^T2	vibe	mistral-5-flash	/T2	vibe	panel-paid	/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-paid.tsv"
   mkdir -p "$work/panelpaid"
   cat > "$work/panelpaid/config.toml" <<'EOF'
 [[models]]
-name = "mistral-large-4"
-alias = "mistral-large-4"
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
 provider = "mistral"
 input_price = 0
 output_price = 0

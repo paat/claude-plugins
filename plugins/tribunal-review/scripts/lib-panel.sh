@@ -7,7 +7,7 @@ tribunal_deepseek_model() {
 }
 
 tribunal_vibe_model() {
-  printf '%s\n' "${TRIBUNAL_VIBE_MODEL:-mistral-large-4}"
+  printf '%s\n' "${TRIBUNAL_VIBE_MODEL:-mistral-5-flash}"
 }
 
 # Drop vibe_* from this process (any case) except VIBE_HOME. ${name^^} follows
@@ -158,13 +158,24 @@ tribunal_risk_tier() {
 # or when tribunal_select_panel already exported per-row efforts. Only Codex goes
 # to xhigh, and only at T4: maximum-effort reviewers over-report speculative findings.
 tribunal_risk_effort() {
-  local tier
+  local tier model
   tier="$(tribunal_risk_tier)" || return 1
   [ "${TRIBUNAL_PANEL_SELECTED:-0}" = 1 ] && return 0
   case "$tier" in
     '') ;;
     T1) printf 'low\n' ;;
-    T2) printf 'medium\n' ;;
+    T2)
+      if [ "${1:-}" = vibe ]; then
+        model="${2:-$(tribunal_vibe_model)}"
+        case "$model" in
+          mistral-5-flash|mistral-5-0-flash|mistral-flash-5-0|mistral-5-nano|mistral-5-0-nano|mistral-nano-5-0)
+            printf 'high\n' ;;
+          *) printf 'medium\n' ;;
+        esac
+      else
+        printf 'medium\n'
+      fi
+      ;;
     T3) if [ "${1:-}" = grok ]; then printf 'medium\n'; else printf 'high\n'; fi ;;
     T4) if [ "${1:-}" = codex ]; then printf 'xhigh\n'; else printf 'high\n'; fi ;;
   esac

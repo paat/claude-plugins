@@ -6,7 +6,7 @@ mmo_ensure_agy_stub
 
 out="$(printf 'make f say two\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 2>"$AG/err")" || fail "run-agy implement succeeds: $(cat "$AG/err")"
 contains "$AG/calls/call.0.args" '--dangerously-skip-permissions' 'agy implement runs YOLO'
-exact_line "$AG/calls/call.0.args" 'gemini-4-hydrogen-medium' 'agy encodes the effort in the model id'
+exact_line "$AG/calls/call.0.args" 'gemini-helium-medium' 'agy encodes the effort in the model id'
 # The default must be a catalog model: retired Flash as a default fails every direct call.
 rc=0; printf 'x\n' | "${agy_env[@]}" MMO_AGY_MODEL=gemini-3.8-flash bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 >/dev/null 2>"$AG/flash-err" || rc=$?
 [ "$rc" -eq 2 ] && grep -qF 'unsupported model gemini-3.8-flash' "$AG/flash-err" || fail "retired Flash default is rejected (rc=$rc): $(cat "$AG/flash-err")"
@@ -33,7 +33,7 @@ rc=0; printf 'review it\n' | "${agy_env[@]}" STUB_AGY_TOUCH="$AR/f.txt" bash "$A
 printf 'two\n' > "$AR/f.txt"
 rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_RESPONSE='looks fine' bash "$AGY_RUN" --mode review --repo "$AR" --base HEAD --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
 [ "$rc" -eq 6 ] || fail "an agy review without a verdict exits 6 (got $rc)"
-rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-4-hydrogen-medium bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
+rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-helium-medium bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
 [ "$rc" -eq 75 ] || fail "an agy quota error exits 75 (got $rc)"
 contains "$AG/err" 'failure=limit' 'agy quota error is reported as a plan limit'
 for bad in '--mode review' '--mode implement --base HEAD' '--mode implement --effort xhigh' '--mode implement --model gemini-3.1-pro' '--mode review --base --output=x'; do
@@ -57,6 +57,13 @@ done
 rc=0; printf 'x\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --model gemini-4-carbon --effort xhigh --repo "$AR" >/dev/null 2>&1 || rc=$?
 [ "$rc" -eq 2 ] || fail "Carbon rejects unsupported xhigh effort (got $rc)"
 pass 'run-agy: Argon forwards each supported effort and rejects unsupported effort'
+for level in low medium high; do
+  levels_n="$(find "$AG/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
+  printf 'bounded task\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --model gemini-helium --effort "$level" --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" \
+    || fail "run-agy accepts Helium at $level: $(cat "$AG/err")"
+  exact_line "$AG/calls/call.${levels_n}.args" "gemini-helium-$level" 'Helium model and selected effort reach the CLI'
+done
+pass 'run-agy: Helium forwards each supported effort'
 hydrogen_n="$(find "$AG/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
 printf 'bounded task\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --model gemini-4-hydrogen --effort high --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" \
   || fail "run-agy accepts Hydrogen: $(cat "$AG/err")"
@@ -101,7 +108,7 @@ for failure in 'Individual quota reached. Please upgrade your subscription to in
   expected_rc=1; expected_failure=''
   case "$failure" in Individual*) expected_rc=75; expected_failure=limit ;; 401*) expected_rc=77; expected_failure=auth ;; esac
   rc=0
-  printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-4-hydrogen-medium STUB_AGY_EXIT=3 STUB_AGY_FAIL_MESSAGE="$failure" \
+  printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-helium-medium STUB_AGY_EXIT=3 STUB_AGY_FAIL_MESSAGE="$failure" \
     bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
   [ "$rc" -eq "$expected_rc" ] || fail "agy exit 3 with '$failure': got $rc, expected $expected_rc"
   contains "$AG/err" "run-agy: exit=$expected_rc" 'agy reports the classified exit'
@@ -306,6 +313,16 @@ for vibe_bad in "--model mistral-large-4-0 --effort max" "--model mistral-large-
   # shellcheck disable=SC2086
   vibe_rc 2 bash "$VIBE_RUN" --mode implement $vibe_bad --repo "$VR" --timeout 30
   contains "$VB/err" 'is rejected by Mistral Large 4' "vibe names the Large 4 effort rejection: $vibe_bad"
+done
+# Mistral 5 models accept default, low, high, max and reject off, medium, xhigh.
+for m5 in mistral-5-flash mistral-5-0-flash mistral-5-nano mistral-5-0-nano; do
+  for m5_ok in default low high max; do
+    vibe_rc 0 bash "$VIBE_RUN" --mode implement --model "$m5" --effort "$m5_ok" --repo "$VR" --timeout 30
+  done
+  for m5_bad in off medium xhigh; do
+    vibe_rc 2 bash "$VIBE_RUN" --mode implement --model "$m5" --effort "$m5_bad" --repo "$VR" --timeout 30
+    contains "$VB/err" 'is rejected by Mistral 5' "vibe names the Mistral 5 effort rejection: $m5 $m5_bad"
+  done
 done
 vibe_rc 0 bash "$VIBE_RUN" --mode implement --model mistral-medium-3.5 --effort max --repo "$VR" --timeout 30
 # default passes no --model: the configured model decides, so the level passes through.

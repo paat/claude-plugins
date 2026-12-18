@@ -10,8 +10,10 @@
 #
 # Unset passes neither --model nor --thinking, so the installed CLI selects both.
 # Mistral Large 4 (mistral-large-4-0 in the vibe 3.1.3 catalog, or mistral-large-4) takes only
-# effort default, low, medium or high (mistralai/mistral-vibe#1439, 2026-11-05); default (no
-# --model, so the configured model decides) and other aliases pass any level through.
+# effort default, low, medium or high (mistralai/mistral-vibe#1439, 2026-11-05); Mistral 5
+# (mistral-5-flash/mistral-5-0-flash/mistral-flash-5-0 and mistral-5-nano/mistral-5-0-nano/mistral-nano-5-0)
+# takes only default, low, high or max (live vibe catalog 2026-12-18). Default (no --model,
+# so the configured model decides) and other aliases pass any level through.
 # Every mode passes --max-price 0 as a backstop only. On vibe 3.1.4 that cap admits
 # the first priced call on a fresh budget and stops the next one. Prices may be set
 # to 0 only when the account behind the key cannot be billed at all (free, or a plan
@@ -109,6 +111,17 @@ case "$model:$effort" in
   mistral-large-4:default|mistral-large-4:low|mistral-large-4:medium|mistral-large-4:high) ;;
   mistral-large-4-0:default|mistral-large-4-0:low|mistral-large-4-0:medium|mistral-large-4-0:high) ;;
   mistral-large-4:*|mistral-large-4-0:*) printf 'run-vibe: effort %s is rejected by Mistral Large 4 (model %s); use default, low, medium or high\n' "$effort" "$model" >&2; exit 2 ;;
+esac
+# Mistral 5 models list reasoning levels low/high/max only (live vibe catalog 2026-12-18).
+case "$model:$effort" in
+  mistral-5-flash:default|mistral-5-flash:low|mistral-5-flash:high|mistral-5-flash:max) ;;
+  mistral-5-0-flash:default|mistral-5-0-flash:low|mistral-5-0-flash:high|mistral-5-0-flash:max) ;;
+  mistral-flash-5-0:default|mistral-flash-5-0:low|mistral-flash-5-0:high|mistral-flash-5-0:max) ;;
+  mistral-5-nano:default|mistral-5-nano:low|mistral-5-nano:high|mistral-5-nano:max) ;;
+  mistral-5-0-nano:default|mistral-5-0-nano:low|mistral-5-0-nano:high|mistral-5-0-nano:max) ;;
+  mistral-nano-5-0:default|mistral-nano-5-0:low|mistral-nano-5-0:high|mistral-nano-5-0:max) ;;
+  mistral-5-flash:*|mistral-5-0-flash:*|mistral-flash-5-0:*|mistral-5-nano:*|mistral-5-0-nano:*|mistral-nano-5-0:*)
+    printf 'run-vibe: effort %s is rejected by Mistral 5 (model %s); use default, low, high or max\n' "$effort" "$model" >&2; exit 2 ;;
 esac
 [[ "$run_timeout" =~ ^[1-9][0-9]*$ ]] || { printf 'run-vibe: timeout must be a positive integer\n' >&2; exit 2; }
 [[ "$max_turns" =~ ^[1-9][0-9]*$ ]] && [ "$max_turns" -le 200 ] || { printf 'run-vibe: max turns must be an integer from 1 to 200\n' >&2; exit 2; }

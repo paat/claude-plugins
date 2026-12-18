@@ -1,7 +1,7 @@
 # Worker pool: complexity tier -> workers in preference order (tab-separated).
 # route-model-task chooses the tier; pool.sh drops workers that cannot take the task now.
 # Override the whole table with MMO_POOL_TIERS=<file> in the same format.
-# Mistral Large 4 is worker-only and last in its tier. Review skips vibe.
+# Vibe rows (Mistral 5 Flash/Nano and Large 4 fallback) are worker-only and last in their tiers. Review skips vibe.
 # Vibe rows run only with a zero-priced model in ~/.vibe/config.toml (input_price, output_price, and cached_input_price all required to be 0); run-vibe.sh exits 77 otherwise. --max-price 0 is a backstop (vibe 3.1.4 admits the first priced call). Prices may be set to 0 only when the account behind the key cannot be billed at all (free, or a plan with pay-as-you-go overage turned off), never for a pay-as-you-go key or a plan with pay-as-you-go overage enabled (because vibe meters spend from local prices, zeroing them prevents `--max-price 0` from stopping overage).
 # Older-generation rows stay behind the current ones as fallbacks; public evidence, overridden by contradicting local records, sets the order.
 # tier	provider	model	effort
@@ -9,14 +9,17 @@ T1	qwen	default	n/a
 T1	muse	muse-ember-1.1	low
 T1	codex	gpt-6-luna	low
 T1	codex	gpt-5.6-luna	low
+T1	vibe	mistral-5-nano	low
 T2	claude	claude-sonnet-5-5	medium
 T2	claude-api	claude-sonnet-5-5	medium
 T2	agy	claude-sonnet-5-5	medium
 T2	codex	gpt-6.2-sol	medium
 T2	grok	grok-4.7	medium
-T2	agy	gemini-4-hydrogen	medium
+T2	agy	gemini-helium	medium
 T2	muse	muse-ember-1.1	medium
 T2	codex	gpt-6.1-sol	medium
+T2	agy	gemini-4-hydrogen	medium
+T2	vibe	mistral-5-flash	high
 T2	vibe	mistral-large-4	medium
 T3	codex	gpt-6.3-astra	high
 T3	claude	claude-opus-5-5	high
@@ -25,10 +28,12 @@ T3	agy	claude-opus-5-5	high
 T3	muse	muse-wonder-full-1.0	high
 T3	codex	gpt-6.2-sol	high
 T3	agy	gemini-4-neon	high
+T3	agy	gemini-helium	high
 T3	agy	gemini-4-hydrogen	high
 T3	agy	gemini-4-carbon	high
 T3	codex	gpt-6.2-astra	high
 T3	codex	gpt-6.1-sol	high
+T3	vibe	mistral-5-flash	high
 T3	vibe	mistral-large-4	high
 T4	codex	gpt-6.3-astra	xhigh
 T4	claude	claude-opus-5-5	xhigh

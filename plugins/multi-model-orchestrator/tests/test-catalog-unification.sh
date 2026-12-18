@@ -29,10 +29,10 @@ grok_list="$(mmo_catalog_list grok ' ')"
   && pass 'grok catalog combines pool-tiers.tsv + model-catalog.tsv' \
   || fail "unexpected grok catalog: $grok_list"
 
-for m in gemini-4-neon gemini-4-hydrogen gemini-4-carbon claude-opus-5-5 claude-sonnet-5-5; do
+for m in gemini-4-neon gemini-helium gemini-4-hydrogen gemini-4-carbon claude-opus-5-5 claude-sonnet-5-5; do
   mmo_catalog_has_model agy "$m" || fail "agy catalog missing $m"
 done
-pass 'agy catalog derives all 5 pool models from pool-tiers.tsv'
+pass 'agy catalog derives all 6 pool models from pool-tiers.tsv'
 
 for m in gpt-6.3-astra gpt-6.2-astra gpt-6.2-sol gpt-6-astra gpt-6.1-sol gpt-6-sol gpt-6-luna gpt-6.1-terra gpt-5.6-terra gpt-5.6-luna; do
   mmo_catalog_has_model codex "$m" || fail "codex catalog missing $m"

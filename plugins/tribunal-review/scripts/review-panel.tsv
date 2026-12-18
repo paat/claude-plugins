@@ -3,25 +3,26 @@
 # repo-walking legs first, three distinct vendors per tier; only Codex reaches xhigh at T4.
 # Gemini (diff plus web/CVE lens) holds the vacated third-leg slot; T3/T4 run Neon
 # (released 2026-11-18, above Hydrogen in Google's lineup; `agy models` 2026-11-22),
-# T1/T2 run Hydrogen. Muse runs Wonder Full at T3/T4, Ember 1.1 at T1/T2.
+# T1/T2 run Helium (released 2026-12-18, successor to Hydrogen; `agy models` 2026-12-18).
+# Muse runs Wonder Full at T3/T4, Ember 1.1 at T1/T2. Vibe runs Mistral 5 Flash (low at T1, high at T2-T4; Mistral 5 has no medium).
 # Override the table with TRIBUNAL_REVIEW_PANEL=<file>; unset TRIBUNAL_RISK uses T2; effort - passes none.
 # tier	provider	model	effort
 T1	codex	gpt-6.2-sol	low
-T1	gemini	gemini-4-hydrogen-low	-
+T1	gemini	gemini-helium-low	-
 T1	grok	grok-4.7	low
 T1	claude	claude-sonnet-5-5	low
 T1	muse	muse-ember-1.1	low
 T1	deepseek	deepseek-v4-pro	low
 T1	qwen	qwen3.8-max	-
-T1	vibe	mistral-large-4	low
+T1	vibe	mistral-5-flash	low
 T2	codex	gpt-6.2-sol	medium
 T2	claude	claude-sonnet-5-5	medium
-T2	gemini	gemini-4-hydrogen-medium	-
+T2	gemini	gemini-helium-medium	-
 T2	grok	grok-4.7	medium
 T2	muse	muse-ember-1.1	medium
 T2	deepseek	deepseek-v4-pro	high
 T2	qwen	qwen3.8-max	-
-T2	vibe	mistral-large-4	medium
+T2	vibe	mistral-5-flash	high
 T3	codex	gpt-6.3-astra	high
 T3	claude	claude-opus-5-5	high
 T3	gemini	gemini-4-neon-high	-
@@ -29,7 +30,7 @@ T3	grok	grok-4.7	medium
 T3	muse	muse-wonder-full-1.0	high
 T3	deepseek	deepseek-v4-pro	high
 T3	qwen	qwen3.8-max	-
-T3	vibe	mistral-large-4	high
+T3	vibe	mistral-5-flash	high
 T4	codex	gpt-6.3-astra	xhigh
 T4	claude	claude-opus-5-5	high
 T4	gemini	gemini-4-neon-high	-
@@ -37,4 +38,4 @@ T4	grok	grok-4.7	high
 T4	muse	muse-wonder-full-1.0	high
 T4	deepseek	deepseek-v4-pro	high
 T4	qwen	qwen3.8-max	-
-T4	vibe	mistral-large-4	high
+T4	vibe	mistral-5-flash	high

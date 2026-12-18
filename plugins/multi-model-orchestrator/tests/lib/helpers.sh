@@ -716,6 +716,38 @@ output_price = 0
 cached_input_price = 0
 
 [[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-0-nano"
+alias = "mistral-5-nano"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-0-nano"
+alias = "mistral-5-0-nano"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
 name = "mistral-medium-3.5"
 alias = "mistral-medium-3.5"
 provider = "mistral"

@@ -46,11 +46,15 @@ VIBE_MODEL="$(tribunal_vibe_model)"
 case "$VIBE_MODEL" in
   ''|*[!A-Za-z0-9._/-]*) tribunal_error vibe "invalid TRIBUNAL_VIBE_MODEL: $VIBE_MODEL"; exit 0 ;;
 esac
-RISK_EFFORT="$(tribunal_risk_effort vibe 2>&1)" || { tribunal_error vibe "$RISK_EFFORT"; exit 0; }
+RISK_EFFORT="$(tribunal_risk_effort vibe "$VIBE_MODEL" 2>&1)" || { tribunal_error vibe "$RISK_EFFORT"; exit 0; }
 VIBE_EFFORT="${TRIBUNAL_VIBE_EFFORT:-$RISK_EFFORT}"
 case "$VIBE_EFFORT" in
   ''|low|medium|high) ;;
   *) tribunal_error vibe "invalid TRIBUNAL_VIBE_EFFORT: $VIBE_EFFORT (want low, medium, or high)"; exit 0 ;;
+esac
+case "$VIBE_MODEL:$VIBE_EFFORT" in
+  mistral-5-flash:medium|mistral-5-0-flash:medium|mistral-flash-5-0:medium|mistral-5-nano:medium|mistral-5-0-nano:medium|mistral-nano-5-0:medium)
+    tribunal_error vibe "invalid TRIBUNAL_VIBE_EFFORT: medium is rejected by Mistral 5 (model $VIBE_MODEL); want low or high"; exit 0 ;;
 esac
 TIMEOUT="${TRIBUNAL_VIBE_TIMEOUT_SECONDS:-600}"
 MAX_TURNS="${TRIBUNAL_VIBE_MAX_TURNS:-50}"
@@ -135,7 +139,8 @@ vibe_args=(--prompt-file "$PROMPT_FILE" --output streaming --max-turns "$MAX_TUR
 
 # want_alias is active_model when the route is default, else the requested alias.
 # want_backend is the name on the last [[models]] row matched by alias, name, or
-# a single catalog id. The zero-spend gate already proved this home is readable.
+# a single catalog id; want_catalog is the canonical catalog id matching want or
+# backend (if unique). The zero-spend gate already proved this home is readable.
 tribunal_vibe_resolve_expected() {
   python3 -I -c '
 import json, os, sys, tomllib
@@ -160,43 +165,50 @@ def last_match(ident):
             chosen = row
     return chosen
 
-chosen = last_match(want)
-if chosen is None and want:
-    catalog_id = None
+def resolve_catalog_id(*idents):
+    targets = {i for i in idents if isinstance(i, str) and i}
+    if not targets:
+        return None
     cat = os.path.join(home, "model_catalog_cache.json")
+    if not (os.path.isfile(cat) and not os.path.islink(cat)):
+        return None
+    try:
+        with open(cat, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        return None
+    if isinstance(data, list):
+        entries = data
+    elif isinstance(data, dict):
+        entries = list(data.values())
+    else:
+        return None
     matched = set()
-    if os.path.isfile(cat) and not os.path.islink(cat):
-        try:
-            with open(cat, encoding="utf-8") as fh:
-                data = json.load(fh)
-        except Exception:
-            data = None
-        if isinstance(data, list):
-            entries = data
-        elif isinstance(data, dict):
-            entries = list(data.values())
-        else:
-            entries = []
-        for item in entries:
-            payload = item.get("payload") if isinstance(item, dict) else None
-            listed = payload.get("models") if isinstance(payload, dict) else None
-            if not isinstance(listed, list):
+    for item in entries:
+        payload = item.get("payload") if isinstance(item, dict) else None
+        listed = payload.get("models") if isinstance(payload, dict) else None
+        if not isinstance(listed, list):
+            continue
+        for model in listed:
+            if not isinstance(model, dict):
                 continue
-            for model in listed:
-                if not isinstance(model, dict):
-                    continue
-                mid = model.get("id")
-                aliases = model.get("aliases") if isinstance(model.get("aliases"), list) else []
-                if isinstance(mid, str) and (mid == want or want in aliases):
-                    matched.add(mid)
-        if len(matched) == 1:
-            catalog_id = next(iter(matched))
+            mid = model.get("id")
+            aliases = model.get("aliases") if isinstance(model.get("aliases"), list) else []
+            if isinstance(mid, str) and any(t == mid or t in aliases for t in targets):
+                matched.add(mid)
+    return next(iter(matched)) if len(matched) == 1 else None
+
+chosen = last_match(want)
+catalog_id = None
+if chosen is None:
+    catalog_id = resolve_catalog_id(want)
     if catalog_id:
         chosen = last_match(catalog_id)
 backend = ""
 if isinstance(chosen, dict) and isinstance(chosen.get("name"), str):
     backend = chosen["name"]
-sys.stdout.write(want + "\n" + backend + "\n")
+want_catalog = resolve_catalog_id(backend) or catalog_id or ""
+sys.stdout.write(want + "\n" + backend + "\n" + want_catalog + "\n")
 ' "$1" "$2"
 }
 
@@ -255,19 +267,22 @@ if [ "$rc" -ne 0 ] || [ -z "$terminal" ] || [ "$outcome" != finished ]; then
   exit 0
 fi
 route="$(tribunal_vibe_resolve_expected "$VIBE_MODEL" "${VIBE_HOME:-${HOME}/.vibe}" 2>/dev/null || true)"
-want_alias="${route%%$'\n'*}"
-if [ "$route" = "$want_alias" ]; then
-  want_backend=""
-else
-  want_backend="${route#*$'\n'}"
-  want_backend="${want_backend%%$'\n'*}"
-fi
+want_alias=""
+want_backend=""
+want_catalog=""
+{
+  IFS= read -r want_alias || true
+  IFS= read -r want_backend || true
+  IFS= read -r want_catalog || true
+} <<< "$route"
 model_ok=1
-if [ -n "$export_active" ] && ! vibe_model_matches "$want_alias" "$export_active"; then
+if [ -n "$export_active" ] && ! vibe_model_matches "$want_alias" "$export_active" \
+  && ! vibe_model_matches "$want_catalog" "$export_active"; then
   model_ok=0
 fi
 if [ -n "$export_model" ] && ! vibe_model_matches "$want_alias" "$export_model" \
-  && ! vibe_model_matches "$want_backend" "$export_model"; then
+  && ! vibe_model_matches "$want_backend" "$export_model" \
+  && ! vibe_model_matches "$want_catalog" "$export_model"; then
   model_ok=0
 fi
 if [ "$model_ok" -ne 1 ]; then

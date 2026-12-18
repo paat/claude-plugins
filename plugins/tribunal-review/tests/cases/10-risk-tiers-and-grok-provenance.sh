@@ -34,7 +34,7 @@ EOF
   tr_check "default selection runs the T2 Codex Claude Gemini panel and disables every other provider" jqe '
     .panel == [{provider:"codex",model:"gpt-6.2-sol",effort:"medium"},
       {provider:"claude",model:"claude-sonnet-5-5",effort:"medium"},
-      {provider:"gemini",model:"gemini-4-hydrogen-medium",effort:null}]
+      {provider:"gemini",model:"gemini-helium-medium",effort:null}]
     and .toggles == {codex:"on",claude:"on",gemini:"on",grok:"off",muse:"off",deepseek:"off",qwen:"off",vibe:"off"}' <<< "$out"
   tr_check "default backup order uses the remaining available T2 rows" jqe \
     '.backups == ["grok","muse","deepseek","qwen"]' <<< "$out"

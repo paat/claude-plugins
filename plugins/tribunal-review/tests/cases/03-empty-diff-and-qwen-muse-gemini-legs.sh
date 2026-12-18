@@ -258,7 +258,7 @@ EOF
   tr_check "signed-in default selection runs the T2 Codex Claude Gemini panel" jqe '
     .panel == [{provider:"codex",model:"gpt-6.2-sol",effort:"medium"},
       {provider:"claude",model:"claude-sonnet-5-5",effort:"medium"},
-      {provider:"gemini",model:"gemini-4-hydrogen-medium",effort:null}]
+      {provider:"gemini",model:"gemini-helium-medium",effort:null}]
     and .toggles == {codex:"on",claude:"on",gemini:"on",grok:"off",muse:"off",deepseek:"off",qwen:"off",vibe:"off"}' <<< "$out"
   tr_check "default backup order uses the remaining available T2 rows" jqe \
     '.backups == ["grok","muse","deepseek","qwen"]' <<< "$out"
@@ -324,13 +324,13 @@ EOF
   )
   printf 'token\n' > "$home/.gemini/antigravity-cli/antigravity-oauth-token"
   (cd "$work" && env -u TRIBUNAL_GEMINI -u GEMINI_API_KEY PATH="$fake:/usr/bin:/bin" HOME="$home" \
-    TRIBUNAL_GEMINI_MODEL=gemini-4-hydrogen-medium TRIBUNAL_BASE_REF=HEAD~1 \
+    TRIBUNAL_GEMINI_MODEL=gemini-helium-medium TRIBUNAL_BASE_REF=HEAD~1 \
     bash "$PLUGIN_ROOT/scripts/run-gemini-review.sh") > "$work/auto-on.json" 2>/dev/null
   tr_check "unset TRIBUNAL_GEMINI runs the signed-in leg by default" jq -e \
     '.provider=="gemini" and .summary.verdict=="APPROVE" and (has("error")|not)' \
     "$work/auto-on.json"
   tr_check "the selected tier model reaches the agy CLI" bash -c '
-    grep -qxF -- --model "$1" && grep -qxF -- gemini-4-hydrogen-medium "$1"' _ "$work/agy.args"
+    grep -qxF -- --model "$1" && grep -qxF -- gemini-helium-medium "$1"' _ "$work/agy.args"
   rm -f "$home/.gemini/antigravity-cli/antigravity-oauth-token"
   (cd "$work" && env -u TRIBUNAL_GEMINI -u GEMINI_API_KEY PATH="$fake:/usr/bin:/bin" HOME="$home" \
     TRIBUNAL_BASE_REF=HEAD~1 \
@@ -473,7 +473,7 @@ test_panel_contract_eight_legs() {
     tr_check "$tier leads with three distinct legs ahead of the fallbacks" bash -c '[ "$1" -eq 3 ]' _ "$first3"
   done
   gemini_models="$(awk -F$'\t' '$2=="gemini" {print $1 "=" $3}' "$tsv" | sort | tr '\n' ' ')"
-  tr_check "gemini rows use Hydrogen at T1/T2 and Neon at T3/T4" bash -c '[ "$1" = "T1=gemini-4-hydrogen-low T2=gemini-4-hydrogen-medium T3=gemini-4-neon-high T4=gemini-4-neon-high " ]' _ "$gemini_models"
+  tr_check "gemini rows use Helium at T1/T2 and Neon at T3/T4" bash -c '[ "$1" = "T1=gemini-helium-low T2=gemini-helium-medium T3=gemini-4-neon-high T4=gemini-4-neon-high " ]' _ "$gemini_models"
   muse_models="$(awk -F$'\t' '$2=="muse" && ($1=="T3" || $1=="T4") {print $1 "=" $3}' "$tsv" | sort | tr '\n' ' ')"
   tr_check "muse rows use Wonder Full at T3/T4" bash -c '[ "$1" = "T3=muse-wonder-full-1.0 T4=muse-wonder-full-1.0 " ]' _ "$muse_models"
 }

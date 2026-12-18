@@ -38,7 +38,7 @@ effort); only Codex reaches `xhigh` at `T4` because maximum-effort reviewers ove
 - Vibe (`vibe` CLI, Mistral): repo-walking with `read_file` only and `--max-price 0` as a backstop.
   `TRIBUNAL_VIBE` defaults to `auto` (active when `vibe` is installed, `MISTRAL_API_KEY` is set or
   present in `${VIBE_HOME:-~/.vibe}/.env`, and `~/.vibe/config.toml` proves a zero-price route for
-  `TRIBUNAL_VIBE_MODEL`, default `mistral-large-4`). A paid, missing, or project `.vibe/config.toml`
+  `TRIBUNAL_VIBE_MODEL`, default `mistral-5-flash`). A paid, missing, or project `.vibe/config.toml`
   route is not selectable. `off` opts out; `on` fails preflight when the CLI, auth, or zero-price
   route is missing. The runner still refuses a non-zero route as `disabled` and does not launch.
 

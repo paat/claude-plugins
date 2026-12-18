@@ -160,7 +160,9 @@ done
 if grep -qiE 'terra|claude-sonnet-5([^-]|$)|gpt-6-sol([^-]|$)' "$PLUGIN_ROOT/scripts/pool-tiers.tsv"; then fail 'shipped table has a terra, claude-sonnet-5 or gpt-6-sol row'; fi
 [ "$(awk -F'\t' '$1=="T2" {print $2}' "$PLUGIN_ROOT/scripts/pool-tiers.tsv" | tail -n1)" = vibe ] || fail 'shipped T2 table ends with Vibe'
 [ "$(awk -F'\t' '$1=="T1" {print $2 ":" $3 ":" $4}' "$PLUGIN_ROOT/scripts/pool-tiers.tsv" | head -n3 | tr '\n' '|')" = "qwen:default:n/a|muse:muse-ember-1.1:low|codex:gpt-6-luna:low|" ] || fail 'shipped T1 table puts muse-ember-1.1 behind qwen and ahead of gpt-6-luna'
+[ "$(awk -F'\t' '$1=="T1" {print $2 ":" $3 ":" $4}' "$PLUGIN_ROOT/scripts/pool-tiers.tsv" | tail -n1)" = "vibe:mistral-5-nano:low" ] || fail 'shipped T1 table ends with vibe:mistral-5-nano:low'
 [ "$(awk -F'\t' '$1=="T2" && $2=="muse" && $3=="muse-ember-1.1" {m=NR} $1=="T2" && $3=="gpt-6.1-sol" {s=NR} $1=="T2" && $2=="vibe" {v=NR} END {exit !(m && s && v && m<s && s<v)}' "$PLUGIN_ROOT/scripts/pool-tiers.tsv"; echo $?)" = 0 ] || fail 'shipped T2 table puts muse-ember-1.1 ahead of gpt-6.1-sol and vibe'
+[ "$(awk -F'\t' '$1=="T2" && $3=="gemini-helium" {he=NR} $1=="T2" && $3=="gemini-4-hydrogen" {hy=NR} $1=="T2" && $3=="mistral-5-flash" {m5=NR} $1=="T2" && $3=="mistral-large-4" {m4=NR} END {exit !(he && hy && m5 && m4 && he<hy && hy<m5 && m5<m4)}' "$PLUGIN_ROOT/scripts/pool-tiers.tsv"; echo $?)" = 0 ] || fail 'shipped T2 table orders gemini-helium before gemini-4-hydrogen and mistral-5-flash before mistral-large-4'
 cp "$MU/bin/muse" "$PL/bin/muse"
 muse_tight_reset=$(( $(date +%s) + 3 * 86400 ))
 jq -cn --argjson reset_ms "$((muse_tight_reset * 1000))" --argjson as_of_ms "$(( $(date +%s) * 1000 ))" \
@@ -180,13 +182,13 @@ out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bas
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T2 --allow muse --mode review --usage /dev/null 2>/dev/null)" || true
 [ "$(printf '%s\n' "$out" | head -n1 | cut -f2-4 | tr '\t' ' ')" = "muse muse-ember-1.1 medium" ] || fail "shipped T2 table routes Muse Ember, including review: $out"
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T3 --usage /dev/null 2>/dev/null)" || true
-[ "$(printf '%s\n' "$out" | cut -f2-4 | tr '\t' ' ' | tr '\n' '|')" = "codex gpt-6.3-astra high|claude claude-opus-5-5 high|agy claude-opus-5-5 high|muse muse-wonder-full-1.0 high|codex gpt-6.2-sol high|agy gemini-4-neon high|agy gemini-4-hydrogen high|agy gemini-4-carbon high|codex gpt-6.2-astra high|codex gpt-6.1-sol high|" ] \
+[ "$(printf '%s\n' "$out" | cut -f2-4 | tr '\t' ' ' | tr '\n' '|')" = "codex gpt-6.3-astra high|claude claude-opus-5-5 high|agy claude-opus-5-5 high|muse muse-wonder-full-1.0 high|codex gpt-6.2-sol high|agy gemini-4-neon high|agy gemini-helium high|agy gemini-4-hydrogen high|agy gemini-4-carbon high|codex gpt-6.2-astra high|codex gpt-6.1-sol high|" ] \
   || fail "shipped T3 table keeps Astra and Opus ahead of muse-wonder-full-1.0: $out"
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T3 --allow muse-wonder-full-1.0 --usage /dev/null 2>/dev/null)" || true
 [ "$(printf '%s\n' "$out" | cut -f2-4 | tr '\t' ' ')" = "muse muse-wonder-full-1.0 high" ] || fail "allow muse-wonder-full-1.0 keeps only that T3 worker: $out"
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T3 --deny muse-wonder-full-1.0 --usage /dev/null 2>/dev/null)" || true
 case "$out" in *muse-wonder-full-1.0*) fail "deny muse-wonder-full-1.0 still listed it: $out" ;; esac
-[ "$(printf '%s\n' "$out" | cut -f3 | tr '\n' ' ')" = "gpt-6.3-astra claude-opus-5-5 claude-opus-5-5 gpt-6.2-sol gemini-4-neon gemini-4-hydrogen gemini-4-carbon gpt-6.2-astra gpt-6.1-sol " ] || fail "deny muse-wonder-full-1.0 keeps the other T3 workers: $out"
+[ "$(printf '%s\n' "$out" | cut -f3 | tr '\n' ' ')" = "gpt-6.3-astra claude-opus-5-5 claude-opus-5-5 gpt-6.2-sol gemini-4-neon gemini-helium gemini-4-hydrogen gemini-4-carbon gpt-6.2-astra gpt-6.1-sol " ] || fail "deny muse-wonder-full-1.0 keeps the other T3 workers: $out"
 # The agy review fixture leaves f.txt dirty; implement preflight would stop these runs.
 git -C "$AR" checkout -q -- f.txt
 rm -rf "$PL/muse-calls"; mkdir -p "$PL/muse-calls"
@@ -248,15 +250,16 @@ printf '%s\n' "$out" | cut -f2,3 | grep -Fx $'agy\tclaude-opus-5-5' >/dev/null \
 [ "$(printf '%s\n' "$out" | awk -F '\t' '$2=="agy" && $3 ~ /^gemini-/ { c++ } END { print c+0 }')" = 0 ] \
   || fail "a spent agy Gemini pool skips Neon, Hydrogen and Carbon and keeps agy Opus: $out"
 contains "$PL/err" 'skip T3 agy/gemini-4-neon: plan window >= 85%' 'pick skips Neon on the Gemini pool'
+contains "$PL/err" 'skip T3 agy/gemini-helium: plan window >= 85%' 'pick skips Helium on the Gemini pool'
 contains "$PL/err" 'skip T3 agy/gemini-4-hydrogen: plan window >= 85%' 'pick skips Hydrogen on the Gemini pool'
 contains "$PL/err" 'skip T3 agy/gemini-4-carbon: plan window >= 85%' 'pick skips Carbon on the Gemini pool'
-case "$out" in *gemini-4-*) fail "a spent agy Gemini pool still listed a Gemini row: $out" ;; esac
+case "$out" in *gemini-*) fail "a spent agy Gemini pool still listed a Gemini row: $out" ;; esac
 printf 'agy 5h_claude 95%% resets %s\n' "$(utc_min "$far")" > "$PL/agy-usage.txt"
 out="$(agy_pools --tier T1 --allow agy --usage "$PL/agy-usage.txt" 2>/dev/null)"
 [ "$(printf '%s\n' "$out" | cut -f3 | tr '\n' ' ')" = "gemini-3.8-flash gemini-4-hydrogen gemini-4-neon gemini-4-argon gemini-4-hydrogen gemini-4-carbon " ] || fail "a spent agy Claude 5h pool skips only agy Claude: $out"
 printf 'claude 7d 95%% resets %s\n' "$(utc_min "$far")" > "$PL/agy-usage.txt"
 out="$(ship --tier T3 --usage "$PL/agy-usage.txt" 2>/dev/null)"
-[ "$(printf '%s\n' "$out" | cut -f2,3 | tr '\t\n' ':|')" = "codex:gpt-6.3-astra|agy:claude-opus-5-5|muse:muse-wonder-full-1.0|codex:gpt-6.2-sol|agy:gemini-4-neon|agy:gemini-4-hydrogen|agy:gemini-4-carbon|codex:gpt-6.2-astra|codex:gpt-6.1-sol|" ] \
+[ "$(printf '%s\n' "$out" | cut -f2,3 | tr '\t\n' ':|')" = "codex:gpt-6.3-astra|agy:claude-opus-5-5|muse:muse-wonder-full-1.0|codex:gpt-6.2-sol|agy:gemini-4-neon|agy:gemini-helium|agy:gemini-4-hydrogen|agy:gemini-4-carbon|codex:gpt-6.2-astra|codex:gpt-6.1-sol|" ] \
   || fail "a spent Claude plan moves Opus to agy in its table position: $out"
 out="$(ship --tier T2 --usage "$PL/agy-usage.txt" 2>/dev/null)"
 [ "$(printf '%s\n' "$out" | head -n1 | cut -f2,3 | tr '\t' ':')" = "agy:claude-sonnet-5-5" ] || fail "a spent Claude plan moves Sonnet to agy first: $out"
@@ -267,7 +270,7 @@ out="$(agy_pools --tier T3 --usage "$PL/agy-usage.txt" 2>"$PL/err")"
 contains "$PL/err" 'use it or lose it: agy 7d_gemini 10% used' 'pick names the spare Gemini window'
 out="$(ship --tier T1 --deny claude --usage /dev/null 2>/dev/null)"
 case "$out" in *claude*) fail "deny claude removes Claude through every transport: $out" ;; esac
-case "$out" in *gemini-4-hydrogen*gemini-4-neon*) ;; *) fail "deny claude keeps agy Gemini rows: $out" ;; esac
+case "$out" in *gemini-helium*gemini-4-neon*) ;; *) fail "deny claude keeps agy Gemini rows: $out" ;; esac
 out="$(ship --tier T1 --allow claude --usage /dev/null 2>/dev/null)"
 [ "$(printf '%s\n' "$out" | cut -f2 | sort -u)" = claude ] || fail "allow claude admits no agy transport: $out"
 out="$(ship --tier T3 --mode review --allow agy --usage /dev/null 2>"$PL/err")" \
@@ -372,7 +375,7 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$PL/bin/vibe"
 chmod +x "$PL/bin/vibe"
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T2 --allow vibe --usage /dev/null 2>"$PL/err")" \
   || fail "pool pick T2 --allow vibe failed: $(cat "$PL/err")"
-[ "$(printf '%s\n' "$out" | head -n1)" = $'T2\tvibe\tmistral-large-4\tmedium' ] || fail "T2 pick returns the vibe row when others are excluded: $out"
+[ "$(printf '%s\n' "$out" | head -n1)" = $'T2\tvibe\tmistral-5-flash\thigh' ] || fail "T2 pick returns the vibe row when others are excluded: $out"
 [ "$(printf '%s\n' "$out" | cut -f2 | sort -u)" = vibe ] || fail "allow vibe keeps only vibe rows: $out"
 rc=0
 "${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T2 --allow vibe --mode review --usage /dev/null >/dev/null 2>"$PL/err" || rc=$?
@@ -382,16 +385,16 @@ contains "$PL/err" 'advisory reviewer' 'vibe stays an advisory reviewer'
 # Opus) and Mistral; a review can land on Muse and agy Opus, never on agy Gemini or Mistral.
 spare_rows() { "${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --usage /dev/null "$@" 2>/dev/null | cut -f1-3 | tr '\t' ' '; }
 out="$(spare_rows --tier T2)"
-for want in 'T2 muse muse-ember-1.1' 'T2 agy gemini-4-hydrogen' 'T2 vibe mistral-large-4' \
-  'T3 muse muse-wonder-full-1.0' 'T3 agy claude-opus-5-5' 'T3 agy gemini-4-neon' 'T3 vibe mistral-large-4'; do
+for want in 'T2 muse muse-ember-1.1' 'T2 agy gemini-helium' 'T2 agy gemini-4-hydrogen' 'T2 vibe mistral-5-flash' 'T2 vibe mistral-large-4' \
+  'T3 muse muse-wonder-full-1.0' 'T3 agy claude-opus-5-5' 'T3 agy gemini-4-neon' 'T3 agy gemini-helium' 'T3 vibe mistral-5-flash' 'T3 vibe mistral-large-4'; do
   printf '%s\n' "$out" | grep -qxF "$want" || fail "T2 implement pick reaches $want: $out"
 done
 out="$(spare_rows --tier T3)"
-for want in 'T3 muse muse-wonder-full-1.0' 'T3 agy claude-opus-5-5' 'T3 agy gemini-4-neon' 'T3 agy gemini-4-hydrogen' \
-  'T3 agy gemini-4-carbon' 'T3 vibe mistral-large-4'; do
+for want in 'T3 muse muse-wonder-full-1.0' 'T3 agy claude-opus-5-5' 'T3 agy gemini-4-neon' 'T3 agy gemini-helium' 'T3 agy gemini-4-hydrogen' \
+  'T3 agy gemini-4-carbon' 'T3 vibe mistral-5-flash' 'T3 vibe mistral-large-4'; do
   printf '%s\n' "$out" | grep -qxF "$want" || fail "T3 implement pick reaches $want: $out"
 done
-[ "$(printf '%s\n' "$out" | tail -n1)" = 'T3 vibe mistral-large-4' ] || fail "Mistral stays last in T3: $out"
+[ "$(printf '%s\n' "$out" | tail -n1)" = 'T3 vibe mistral-large-4' ] || fail "Mistral Large 4 fallback stays last in T3: $out"
 out="$(spare_rows --tier T2 --mode review)"
 for want in 'T2 muse muse-ember-1.1' 'T3 muse muse-wonder-full-1.0' 'T3 agy claude-opus-5-5'; do
   printf '%s\n' "$out" | grep -qxF "$want" || fail "T2 review pick can land on $want: $out"
@@ -411,9 +414,9 @@ printf 'task\n' | env -u MMO_VIBE_MODEL -u MMO_VIBE_EFFORT -u MMO_VIBE_MAX_TURNS
   bash "$POOL" run --tier T2 --allow vibe --usage /dev/null --repo "$AR" --timeout 30 >/dev/null 2>"$PL/err" \
   || fail "pool run dispatches vibe: $(cat "$PL/err")"
 exact_line "$PL/vibe-calls/call.0.args" '--model' 'pool run passes --model to vibe'
-exact_line "$PL/vibe-calls/call.0.args" 'mistral-large-4' 'pool run sends mistral-large-4'
+exact_line "$PL/vibe-calls/call.0.args" 'mistral-5-flash' 'pool run sends mistral-5-flash'
 exact_line "$PL/vibe-calls/call.0.args" '--thinking' 'pool run passes effort as --thinking'
-exact_line "$PL/vibe-calls/call.0.args" 'medium' 'pool run sends the T2 medium effort'
+exact_line "$PL/vibe-calls/call.0.args" 'high' 'pool run sends the T2 high effort'
 exact_line "$PL/vibe-calls/call.0.args" '--max-price' 'pool run keeps the hard price cap'
 exact_line "$PL/vibe-calls/call.0.args" '0' 'pool run caps price at 0'
 # run: a provider/model that exited 75 is skipped on later rows of the same run.
