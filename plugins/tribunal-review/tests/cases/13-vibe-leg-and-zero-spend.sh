@@ -480,31 +480,6 @@ EOF
   tr_check "U+2028 in backend catalog id is refused by both preflight and launch" bash -c '
     [ "$1" -ne 0 ] && [ "$2" -ne 0 ]' _ "$bad_cat_pre_rc" "$bad_cat_info_rc"
 
-  mkdir -p "$work/mixedrowhome"
-  cat > "$work/mixedrowhome/config.toml" <<'EOF'
-[[models]]
-name = "mistral-5-0-flash"
-alias = "local-review"
-provider = "mistral"
-input_price = 0
-output_price = 0
-cached_input_price = 0
-
-[[models]]
-name = "local-review"
-alias = ""
-provider = "mistral"
-input_price = 0
-output_price = 0
-cached_input_price = 0
-EOF
-  select_mixed="$(
-    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/mixedrowhome" MISTRAL_API_KEY=fixture \
-      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
-      TRIBUNAL_VIBE=on TRIBUNAL_VIBE_MODEL=local-review \
-      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "%s\n" "${TRIBUNAL_VIBE_EFFORT:-}"' _ "$PLUGIN_ROOT"
-  )"
-  tr_check "select_panel ignores trailing empty-alias row and selects high for Mistral 5 alias" bash -c '[ "$1" = high ]' _ "$select_mixed"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/defaulthome" TRIBUNAL_VIBE_MODEL=default \
     TRIBUNAL_RISK=T2 TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash > "$work/default-model.json" 2>/dev/null || true
   tr_check "TRIBUNAL_VIBE_MODEL=default omits --model, follows active_model, and selects high at T2 for Mistral 5" bash -c '
@@ -624,6 +599,60 @@ EOF
       bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "%s\n" "${TRIBUNAL_VIBE_EFFORT:-}"' _ "$PLUGIN_ROOT"
   )"
   tr_check "select_panel preserves compatible custom T2 high effort when overridden to mistral-large-4" bash -c '[ "$1" = high ]' _ "$select_custom_high"
+
+  mkdir -p "$work/mixedrowhome"
+  cat > "$work/mixedrowhome/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "local-review"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "local-review"
+alias = ""
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  select_mixed="$(
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/mixedrowhome" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_VIBE_MODEL=local-review \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do if [ -n "$leg" ]; then printf "BACKUP %s\n" "$leg"; fi; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+  )"
+  tr_check "select_panel excludes vibe when any config row has an explicit empty alias" bash -c '
+    printf "%s\n" "$1" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+    ! printf "%s\n" "$1" | grep -qx "BACKUP vibe"' _ "$select_mixed"
+
+  mkdir -p "$work/distinctaliashome"
+  cat > "$work/distinctaliashome/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "local-review"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "local-review"
+alias = "other-alias"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  select_distinct="$(
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/distinctaliashome" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_VIBE=on TRIBUNAL_VIBE_MODEL=local-review \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "%s\n" "${TRIBUNAL_VIBE_EFFORT:-}"' _ "$PLUGIN_ROOT"
+  )"
+  tr_check "select_panel resolves distinct alias row and selects high for Mistral 5" bash -c '[ "$1" = high ]' _ "$select_distinct"
 
   sed 's/^T2	vibe	mistral-5-flash	/T2	vibe	panel-free	/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-free.tsv"
   mkdir -p "$work/panelfree"

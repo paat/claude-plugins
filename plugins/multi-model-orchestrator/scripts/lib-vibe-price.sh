@@ -202,7 +202,9 @@ if configured is not None and not isinstance(configured, list):
 def row_key(row):
     if "alias" in row:
         alias = row.get("alias")
-        return alias if isinstance(alias, str) and alias else None
+        if not isinstance(alias, str) or not alias.strip():
+            die_unverified(want, config)
+        return alias
     name = row.get("name")
     return name if isinstance(name, str) and name else None
 
