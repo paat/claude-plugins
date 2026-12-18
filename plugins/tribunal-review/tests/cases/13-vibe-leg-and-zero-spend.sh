@@ -48,6 +48,9 @@ for arg in "$@"; do
   prev="$arg"
 done
 mkdir -p "$outdir"
+if [ -n "${FIXTURE_VIBE_REWRITE_CATALOG:-}" ] && [ -n "${FIXTURE_VIBE_REWRITE_TARGET:-}" ]; then
+  printf '%s\n' "$FIXTURE_VIBE_REWRITE_CATALOG" > "$FIXTURE_VIBE_REWRITE_TARGET"
+fi
 if [ "${FIXTURE_VIBE_FAIL:-off}" != off ]; then
   printf '%s\n' "${FIXTURE_VIBE_STDERR:-vibe fixture failure}" >&2
   jq -nc --arg o "${FIXTURE_VIBE_OUTCOME-error}" '{outcome:$o,config:{},usage:{}}' > "$outdir/export.json"
@@ -315,6 +318,36 @@ EOF
   tr_check "catalog-resolved key accepts matching active_model and configured custom backend" jq -e \
     '.provider=="vibe" and .model=="custom-backend" and .summary.verdict=="APPROVE"' \
     "$work/cat-custom-ok.json"
+
+  mkdir -p "$work/mutcat"
+  cat > "$work/mutcat/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-1-flash"
+alias = "mistral-5-1-flash"
+provider = "mistral"
+input_price = 1
+output_price = 2
+cached_input_price = 0
+EOF
+  cat > "$work/mutcat/model_catalog_cache.json" <<'EOF'
+{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
+EOF
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/mutcat" TRIBUNAL_BASE_REF=HEAD~1 \
+    FIXTURE_VIBE_SERVED=mistral-5-1-flash FIXTURE_VIBE_MODEL_NAME=mistral-5-1-flash \
+    FIXTURE_VIBE_REWRITE_TARGET="$work/mutcat/model_catalog_cache.json" \
+    FIXTURE_VIBE_REWRITE_CATALOG='{"acct":{"payload":{"models":[{"id":"mistral-5-1-flash","aliases":["mistral-5-flash"]}]}}}' \
+    > "$work/mutcat-mismatch.json" 2>/dev/null || true
+  tr_check "mid-run catalog refresh cannot swap the post-launch verification target" jq -e \
+    '.provider=="vibe" and (.error|contains("not the requested")) and (.error|contains("phase=model_family"))' \
+    "$work/mutcat-mismatch.json"
 
   mkdir -p "$work/defaulthome"
   cat > "$work/defaulthome/config.toml" <<'EOF'

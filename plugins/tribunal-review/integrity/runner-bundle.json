@@ -98,7 +98,7 @@
     },
     {
       "path": "scripts/run-vibe-review.sh",
-      "sha256": "42746261ea9e0f380fb8c36d551a87681fa43a9f8eb5a5d768ca6e86ff4d78af"
+      "sha256": "811e1fbf1e11eaba78d45894f57b6e0b70e0238c2ac4f446e64f552b8ae9a4b3"
     }
   ],
   "plugin": "tribunal-review",

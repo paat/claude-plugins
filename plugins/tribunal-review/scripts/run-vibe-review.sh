@@ -201,17 +201,6 @@ if [ "$rc" -ne 0 ] || [ -z "$terminal" ] || [ "$outcome" != finished ]; then
   fi
   exit 0
 fi
-route="$(tribunal_vibe_resolve_expected "$VIBE_MODEL" "${VIBE_HOME:-${HOME}/.vibe}" || true)"
-want_alias=""
-want_key=""
-want_backend=""
-want_catalog=""
-{
-  IFS= read -r want_alias || true
-  IFS= read -r want_key || true
-  IFS= read -r want_backend || true
-  IFS= read -r want_catalog || true
-} <<< "$route"
 model_ok=1
 if [ -n "$export_active" ] && ! vibe_model_matches "$want_alias" "$export_active" \
   && ! vibe_model_matches "$want_key" "$export_active"; then
