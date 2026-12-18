@@ -181,17 +181,15 @@ if os.path.isfile(catalog) and not os.path.islink(catalog):
             if isinstance(mid, str):
                 catalog_models.append((mid, aliases))
 
-def lookup_catalog(ident, fail_on_multi=False):
+def lookup_catalog(ident):
     if not ident:
         return None
     matched = {mid for mid, aliases in catalog_models if mid == ident or ident in aliases}
     if len(matched) > 1:
-        if fail_on_multi:
-            die_unverified(ident, config)
-        return None
+        die_unverified(want, config)
     return next(iter(matched), None)
 
-catalog_id = lookup_catalog(want, fail_on_multi=True)
+catalog_id = lookup_catalog(want)
 
 # vibe keeps [[models]] rows in one map: alias, or name when alias is absent.
 # The last row for a key wins. A [models.X] table is discarded, so it is unverified.
@@ -200,13 +198,15 @@ if configured is not None and not isinstance(configured, list):
     die_unverified(want, config)
 
 def row_key(row):
+    if not isinstance(row, dict):
+        die_unverified(want, config)
     field = "alias" if "alias" in row else "name"
     val = row.get(field)
     if not isinstance(val, str) or not val.strip():
         die_unverified(want, config)
     return val
 
-rows = [row for row in (configured or []) if isinstance(row, dict)]
+rows = configured or []
 keys = [row_key(row) for row in rows]
 if want in keys:
     target = want
@@ -269,8 +269,19 @@ if prices[0] != 0 or prices[1] != 0 or prices[2] != 0:
 want_catalog = lookup_catalog(chosen["name"]) or ""
 if has_bad_char(want_catalog):
     die_unverified(want, config)
+raw_thinking = chosen.get("thinking")
+if raw_thinking is None:
+    want_thinking = ""
+elif isinstance(raw_thinking, str):
+    want_thinking = raw_thinking.strip()
+    if has_bad_char(want_thinking):
+        die_unverified(want, config)
+else:
+    die_unverified(want, config)
 if emit_route:
-    sys.stdout.write(want + "\n" + target + "\n" + chosen["name"] + "\n" + want_catalog + "\n")
+    sys.stdout.write(
+        want + "\n" + target + "\n" + chosen["name"] + "\n" + want_catalog + "\n" + want_thinking + "\n"
+    )
 PY
 
 _mmo_vibe_check_free_route() {
@@ -298,7 +309,7 @@ mmo_vibe_require_free_route() {
   _mmo_vibe_check_free_route "$1" "${2:-}" ""
 }
 
-# Same zero-spend gate, plus prints 4 verified lines (want_alias, want_key, want_backend, want_catalog).
+# Same zero-spend gate, plus prints up to 5 verified lines (want_alias, want_key, want_backend, want_catalog, want_thinking).
 mmo_vibe_require_free_route_info() {
   _mmo_vibe_check_free_route "$1" "${2:-}" "--print-route"
 }

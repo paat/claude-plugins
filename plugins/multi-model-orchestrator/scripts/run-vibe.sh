@@ -113,13 +113,13 @@ case "$model:$effort" in
   mistral-large-4:*|mistral-large-4-0:*) printf 'run-vibe: effort %s is rejected by Mistral Large 4 (model %s); use default, low, medium or high\n' "$effort" "$model" >&2; exit 2 ;;
 esac
 vibe_check_mistral5_effort() {
-  local eff="$1" label="$2" cand
+  local eff_orig="$1" eff="${1,,}" label="$2" cand
   shift 2
   case "$eff" in default|low|high|max) return 0 ;; esac
   for cand in "$@"; do
     case "$cand" in
       mistral-5-flash|mistral-5-0-flash|mistral-flash-5-0|mistral-5-nano|mistral-5-0-nano|mistral-nano-5-0)
-        printf 'run-vibe: effort %s is rejected by Mistral 5 (model %s); use default, low, high or max\n' "$eff" "$label" >&2
+        printf 'run-vibe: effort %s is rejected by Mistral 5 (model %s); use default, low, high or max\n' "$eff_orig" "$label" >&2
         exit 2 ;;
     esac
   done
@@ -155,13 +155,19 @@ want_alias=""
 want_key=""
 want_backend=""
 want_catalog=""
+want_thinking=""
 {
   IFS= read -r want_alias || true
   IFS= read -r want_key || true
   IFS= read -r want_backend || true
   IFS= read -r want_catalog || true
+  IFS= read -r want_thinking || true
 } <<< "$vibe_route"
-vibe_check_mistral5_effort "$effort" "$model" "$want_alias" "$want_key" "$want_backend" "$want_catalog"
+effective_effort="$effort"
+if [ "$effort" = default ] && [ -n "$want_thinking" ]; then
+  effective_effort="$want_thinking"
+fi
+vibe_check_mistral5_effort "$effective_effort" "$model" "$want_alias" "$want_key" "$want_backend" "$want_catalog"
 
 runtime_dir="$(mktemp -d)"
 trap 'mmo_outcome_exit "$?"; rm -rf "$runtime_dir"' EXIT

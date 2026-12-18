@@ -1320,5 +1320,58 @@ EOF
   vibe_same_calls "$before"
 done
 
+# Inherited thinking in [[models]] on Mistral 5 must fail when default effort is kept, and pass when overridden.
+for inh_bad in medium xhigh off; do
+  inh_home="$(mktemp -d "$VB/inhbad.XXXXXX")"
+  cat > "$inh_home/config.toml" <<EOF
+active_model = "local-m5"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "local-m5"
+provider = "mistral"
+thinking = "$inh_bad"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 2 env VIBE_HOME="$inh_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+  contains "$VB/err" 'is rejected by Mistral 5' "run-vibe rejects inherited thinking=$inh_bad on Mistral 5"
+  vibe_same_calls "$before"
+  vibe_rc 0 env VIBE_HOME="$inh_home" bash "$VIBE_RUN" --mode implement --effort high --repo "$VR" --timeout 30
+  [ "$(vibe_calls)" = "$((before + 1))" ] || fail "run-vibe explicit --effort high overrides inherited thinking=$inh_bad"
+done
+
+# Ambiguous catalog match for configured backend name must fail closed before launch.
+ambig_backend_home="$VB/ambig-backend-home"; mkdir -p "$ambig_backend_home"
+cat > "$ambig_backend_home/config.toml" <<'EOF'
+[[models]]
+name = "shared-backend"
+alias = "local-review"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$ambig_backend_home/model_catalog_cache.json" <<'EOF'
+{
+  "acct-1":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["shared-backend"]}]}},
+  "acct-2":{"payload":{"models":[{"id":"mistral-5-0-nano","aliases":["shared-backend"]}]}}
+}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$ambig_backend_home" bash "$VIBE_RUN" --mode implement --model local-review --effort medium --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Non-table entries in models = [...] must fail the zero-spend gate across the config.
+nontable_home="$VB/nontable-home"; mkdir -p "$nontable_home"
+cat > "$nontable_home/config.toml" <<'EOF'
+models = [123, { name = "mistral-5-0-flash", alias = "mistral-5-flash", provider = "mistral", input_price = 0, output_price = 0, cached_input_price = 0 }]
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$nontable_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 

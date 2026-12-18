@@ -696,6 +696,90 @@ EOF
       ! printf "%s\n" "$3" | grep -qx "BACKUP vibe"' _ "$bad_pre_rc" "$bad_info_rc" "$select_bad_name"
   done
 
+  for inh_bad in medium xhigh; do
+    inh_dir="$work/inh_trib_${inh_bad}"
+    mkdir -p "$inh_dir"
+    cat > "$inh_dir/config.toml" <<EOF
+active_model = "local-m5"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "local-m5"
+provider = "mistral"
+thinking = "$inh_bad"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$inh_dir" TRIBUNAL_VIBE_MODEL=default \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/inh-${inh_bad}.json" 2>/dev/null || true
+    tr_check "standalone review rejects inherited thinking=$inh_bad on Mistral 5 without launch" bash -c '
+      jq -e ".provider==\"vibe\" and (.error|contains(\"is rejected by Mistral 5\"))" "$1" >/dev/null &&
+      [ "$2" = "$3" ]' _ "$work/inh-${inh_bad}.json" "$before" "$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$inh_dir" TRIBUNAL_VIBE_MODEL=default \
+      TRIBUNAL_VIBE_EFFORT=high TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=local-m5 \
+      FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash > "$work/inh-${inh_bad}-override.json" 2>/dev/null || true
+    tr_check "explicit TRIBUNAL_VIBE_EFFORT=high overrides inherited thinking=$inh_bad" jq -e \
+      '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/inh-${inh_bad}-override.json"
+  done
+
+  mkdir -p "$work/ambigbackend"
+  cat > "$work/ambigbackend/config.toml" <<'EOF'
+[[models]]
+name = "shared-backend"
+alias = "local-review"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cat > "$work/ambigbackend/model_catalog_cache.json" <<'EOF'
+{
+  "acct-1":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["shared-backend"]}]}},
+  "acct-2":{"payload":{"models":[{"id":"mistral-5-0-nano","aliases":["shared-backend"]}]}}
+}
+EOF
+  amb_pre=0; env VIBE_HOME="$work/ambigbackend" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route local-review ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || amb_pre=$?
+  amb_info=0; env VIBE_HOME="$work/ambigbackend" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route_info local-review ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || amb_info=$?
+  select_amb="$(
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/ambigbackend" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_VIBE_MODEL=local-review \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do if [ -n "$leg" ]; then printf "BACKUP %s\n" "$leg"; fi; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+  )"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/ambigbackend" TRIBUNAL_VIBE_MODEL=local-review \
+    TRIBUNAL_RISK=T2 TRIBUNAL_BASE_REF=HEAD~1 > "$work/ambigbackend.json" 2>/dev/null || true
+  tr_check "ambiguous backend catalog alias excludes vibe and refuses launch" bash -c '
+    [ "$1" -ne 0 ] && [ "$2" -ne 0 ] &&
+    printf "%s\n" "$3" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+    ! printf "%s\n" "$3" | grep -qx "BACKUP vibe" &&
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$4" >/dev/null &&
+    [ "$5" = "$6" ]' _ "$amb_pre" "$amb_info" "$select_amb" "$work/ambigbackend.json" "$before" "$(calls_n)"
+
+  mkdir -p "$work/nontablehome"
+  cat > "$work/nontablehome/config.toml" <<'EOF'
+models = [123, { name = "mistral-5-0-flash", alias = "local-review", provider = "mistral", input_price = 0, output_price = 0, cached_input_price = 0 }]
+EOF
+  nt_pre=0; env VIBE_HOME="$work/nontablehome" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route local-review ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || nt_pre=$?
+  nt_info=0; env VIBE_HOME="$work/nontablehome" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route_info local-review ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || nt_info=$?
+  select_nt="$(
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/nontablehome" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_VIBE_MODEL=local-review \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do if [ -n "$leg" ]; then printf "BACKUP %s\n" "$leg"; fi; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+  )"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/nontablehome" TRIBUNAL_VIBE_MODEL=local-review \
+    TRIBUNAL_RISK=T2 TRIBUNAL_BASE_REF=HEAD~1 > "$work/nontable.json" 2>/dev/null || true
+  tr_check "non-table models entry excludes vibe and refuses launch" bash -c '
+    [ "$1" -ne 0 ] && [ "$2" -ne 0 ] &&
+    printf "%s\n" "$3" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+    ! printf "%s\n" "$3" | grep -qx "BACKUP vibe" &&
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$4" >/dev/null &&
+    [ "$5" = "$6" ]' _ "$nt_pre" "$nt_info" "$select_nt" "$work/nontable.json" "$before" "$(calls_n)"
+
   sed 's/^T2	vibe	mistral-5-flash	/T2	vibe	panel-free	/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-free.tsv"
   mkdir -p "$work/panelfree"
   cat > "$work/panelfree/config.toml" <<'EOF'
