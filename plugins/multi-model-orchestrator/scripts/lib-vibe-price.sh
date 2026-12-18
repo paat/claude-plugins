@@ -200,13 +200,11 @@ if configured is not None and not isinstance(configured, list):
     die_unverified(want, config)
 
 def row_key(row):
-    if "alias" in row:
-        alias = row.get("alias")
-        if not isinstance(alias, str) or not alias.strip():
-            die_unverified(want, config)
-        return alias
-    name = row.get("name")
-    return name if isinstance(name, str) and name else None
+    field = "alias" if "alias" in row else "name"
+    val = row.get(field)
+    if not isinstance(val, str) or not val.strip():
+        die_unverified(want, config)
+    return val
 
 rows = [row for row in (configured or []) if isinstance(row, dict)]
 keys = [row_key(row) for row in rows]

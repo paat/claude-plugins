@@ -1265,5 +1265,60 @@ if locale -a 2>/dev/null | grep -qiE '^tr_TR\.utf-?8$'; then
   [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'tr_TR vibe_active_model did not launch the free route'
   vibe_assert_scrubbed_name 'tr_TR vibe_active_model' '^vibe_active_model='
 fi
+
+# Alias / active_model resolution to Mistral 5 must still reject off/medium/xhigh.
+m5_alias_home="$VB/m5-alias-home"; mkdir -p "$m5_alias_home"
+cat > "$m5_alias_home/config.toml" <<'EOF'
+active_model = "custom-m5"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "custom-m5"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+for m5_via in default custom-m5; do
+  for m5_bad in off medium xhigh; do
+    before="$(vibe_calls)"
+    vibe_rc 2 env VIBE_HOME="$m5_alias_home" bash "$VIBE_RUN" --mode implement --model "$m5_via" --effort "$m5_bad" --repo "$VR" --timeout 30
+    contains "$VB/err" 'is rejected by Mistral 5' "run-vibe rejects $m5_bad via $m5_via resolved to Mistral 5"
+    vibe_same_calls "$before"
+  done
+  before="$(vibe_calls)"
+  vibe_rc 0 env VIBE_HOME="$m5_alias_home" bash "$VIBE_RUN" --mode implement --model "$m5_via" --effort high --repo "$VR" --timeout 30
+  [ "$(vibe_calls)" = "$((before + 1))" ] || fail "run-vibe allows high via $m5_via resolved to Mistral 5"
+done
+
+# Mixed config rows with invalid alias-less fallback keys must be refused across the entire config.
+for bad_name_case in \
+  '# missing name' \
+  'name = ""' \
+  'name = "   "' \
+  'name = 123'
+do
+  bad_name_home="$(mktemp -d "$VB/badname.XXXXXX")"
+  cat > "$bad_name_home/config.toml" <<EOF
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+$bad_name_case
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$bad_name_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 

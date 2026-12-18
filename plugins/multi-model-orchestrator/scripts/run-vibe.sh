@@ -112,17 +112,20 @@ case "$model:$effort" in
   mistral-large-4-0:default|mistral-large-4-0:low|mistral-large-4-0:medium|mistral-large-4-0:high) ;;
   mistral-large-4:*|mistral-large-4-0:*) printf 'run-vibe: effort %s is rejected by Mistral Large 4 (model %s); use default, low, medium or high\n' "$effort" "$model" >&2; exit 2 ;;
 esac
+vibe_check_mistral5_effort() {
+  local eff="$1" label="$2" cand
+  shift 2
+  case "$eff" in default|low|high|max) return 0 ;; esac
+  for cand in "$@"; do
+    case "$cand" in
+      mistral-5-flash|mistral-5-0-flash|mistral-flash-5-0|mistral-5-nano|mistral-5-0-nano|mistral-nano-5-0)
+        printf 'run-vibe: effort %s is rejected by Mistral 5 (model %s); use default, low, high or max\n' "$eff" "$label" >&2
+        exit 2 ;;
+    esac
+  done
+}
 # Mistral 5 models list reasoning levels low/high/max only (live vibe catalog 2026-12-18).
-case "$model:$effort" in
-  mistral-5-flash:default|mistral-5-flash:low|mistral-5-flash:high|mistral-5-flash:max) ;;
-  mistral-5-0-flash:default|mistral-5-0-flash:low|mistral-5-0-flash:high|mistral-5-0-flash:max) ;;
-  mistral-flash-5-0:default|mistral-flash-5-0:low|mistral-flash-5-0:high|mistral-flash-5-0:max) ;;
-  mistral-5-nano:default|mistral-5-nano:low|mistral-5-nano:high|mistral-5-nano:max) ;;
-  mistral-5-0-nano:default|mistral-5-0-nano:low|mistral-5-0-nano:high|mistral-5-0-nano:max) ;;
-  mistral-nano-5-0:default|mistral-nano-5-0:low|mistral-nano-5-0:high|mistral-nano-5-0:max) ;;
-  mistral-5-flash:*|mistral-5-0-flash:*|mistral-flash-5-0:*|mistral-5-nano:*|mistral-5-0-nano:*|mistral-nano-5-0:*)
-    printf 'run-vibe: effort %s is rejected by Mistral 5 (model %s); use default, low, high or max\n' "$effort" "$model" >&2; exit 2 ;;
-esac
+vibe_check_mistral5_effort "$effort" "$model" "$model"
 [[ "$run_timeout" =~ ^[1-9][0-9]*$ ]] || { printf 'run-vibe: timeout must be a positive integer\n' >&2; exit 2; }
 [[ "$max_turns" =~ ^[1-9][0-9]*$ ]] && [ "$max_turns" -le 200 ] || { printf 'run-vibe: max turns must be an integer from 1 to 200\n' >&2; exit 2; }
 case "$base_ref" in -*) printf 'run-vibe: --base must be a revision, not an option: %s\n' "$base_ref" >&2; exit 2 ;; esac
@@ -150,10 +153,15 @@ fi
 vibe_route="$(mmo_vibe_require_free_route_info "$model" "$repo_dir")" || exit 77
 want_alias=""
 want_key=""
+want_backend=""
+want_catalog=""
 {
   IFS= read -r want_alias || true
   IFS= read -r want_key || true
+  IFS= read -r want_backend || true
+  IFS= read -r want_catalog || true
 } <<< "$vibe_route"
+vibe_check_mistral5_effort "$effort" "$model" "$want_alias" "$want_key" "$want_backend" "$want_catalog"
 
 runtime_dir="$(mktemp -d)"
 trap 'mmo_outcome_exit "$?"; rm -rf "$runtime_dir"' EXIT

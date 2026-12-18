@@ -654,6 +654,48 @@ EOF
   )"
   tr_check "select_panel resolves distinct alias row and selects high for Mistral 5" bash -c '[ "$1" = high ]' _ "$select_distinct"
 
+  for bad_name_spec in \
+    'missing_name:# missing name' \
+    'empty_name:name = ""' \
+    'blank_name:name = "   "' \
+    'nonstring_name:name = 123'
+  do
+    bad_label="${bad_name_spec%%:*}"
+    bad_line="${bad_name_spec#*:}"
+    bad_home="$work/badaliasless_${bad_label}"
+    mkdir -p "$bad_home"
+    cat > "$bad_home/config.toml" <<EOF
+[[models]]
+name = "mistral-5-0-flash"
+alias = "local-review"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+$bad_line
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+    bad_pre_rc=0
+    env VIBE_HOME="$bad_home" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route local-review ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || bad_pre_rc=$?
+    bad_info_rc=0
+    env VIBE_HOME="$bad_home" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route_info local-review ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || bad_info_rc=$?
+    select_bad_name="$(
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$bad_home" MISTRAL_API_KEY=fixture \
+        DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+        TRIBUNAL_VIBE_MODEL=local-review \
+        bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do if [ -n "$leg" ]; then printf "BACKUP %s\n" "$leg"; fi; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+    )"
+    tr_check "malformed alias-less row ($bad_label) excludes vibe and fails preflight/info" bash -c '
+      [ "$1" -ne 0 ] && [ "$2" -ne 0 ] &&
+      printf "%s\n" "$3" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+      ! printf "%s\n" "$3" | grep -qx "BACKUP vibe"' _ "$bad_pre_rc" "$bad_info_rc" "$select_bad_name"
+  done
+
   sed 's/^T2	vibe	mistral-5-flash	/T2	vibe	panel-free	/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-free.tsv"
   mkdir -p "$work/panelfree"
   cat > "$work/panelfree/config.toml" <<'EOF'
