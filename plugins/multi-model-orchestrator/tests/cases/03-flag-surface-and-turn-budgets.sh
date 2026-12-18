@@ -639,7 +639,8 @@ contains "$WORK/722/rev-auth.out.stderr" 'Not signed in' '#722: combined stderr 
 # The prompt names the inspection watchdog (timeout minus 240), not the full --timeout.
 # STUB_GROK_WATCH reads the parent timeout(1) cmdline; it does not shim timeout on PATH.
 rm -f "$WORK/722/watchdog.txt"
-printf 'review budget line\n' | STUB_GROK_WATCH="$WORK/722/watchdog.txt" \
+printf '%s\n' $'grok\tgrok-4.7\treview\tYour wall-clock limit is {timeout} seconds.\tev\t2026-11-01' > "$WORK/722/adj.tsv"
+printf 'review budget line\n' | STUB_GROK_WATCH="$WORK/722/watchdog.txt" MMO_HARNESS_ADJUSTMENTS="$WORK/722/adj.tsv" \
   "$PLUGIN_ROOT/scripts/run-grok.sh" --mode review --repo "$WORK/repo" --base HEAD \
   --timeout 600 >/dev/null 2>"$WORK/722/budget.err" || fail "#722: review --timeout 600 failed ($(cat "$WORK/722/budget.err"))"
 contains "$WORK/grok.prompt" '360 seconds' '#722: a 600 s review prompt shows the 360 s inspection budget'
