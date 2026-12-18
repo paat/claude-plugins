@@ -147,7 +147,13 @@ if ! [[ "$ver" =~ ^[^0-9]*([0-9]+)\. ]] || [ "${BASH_REMATCH[1]}" -lt 3 ]; then
   printf 'run-vibe: needs Mistral Vibe 3 or newer; found %s\n' "${ver:-none}" >&2
   exit 127
 fi
-mmo_vibe_require_free_route "$model" "$repo_dir" || exit 77
+vibe_route="$(mmo_vibe_require_free_route_info "$model" "$repo_dir")" || exit 77
+want_alias=""
+want_key=""
+{
+  IFS= read -r want_alias || true
+  IFS= read -r want_key || true
+} <<< "$vibe_route"
 
 runtime_dir="$(mktemp -d)"
 trap 'mmo_outcome_exit "$?"; rm -rf "$runtime_dir"' EXIT
@@ -211,7 +217,9 @@ else
   vibe_args+=(--enabled-tools read_file)
   tree_before="$(mmo_tree_state "$repo_dir" "$output_file")"
 fi
-[ "$model" = default ] || vibe_args+=(--model "$model")
+if [ "$model" != default ] || [ "$want_key" != "$want_alias" ]; then
+  vibe_args+=(--model "$want_key")
+fi
 [ "$effort" = default ] || vibe_args+=(--thinking "$effort")
 
 run_cli() {

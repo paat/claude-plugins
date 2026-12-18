@@ -321,6 +321,28 @@ EOF
   tr_check "catalog-resolved route launches vibe with the verified row key" bash -c '
     grep -qxF -- --model "$1" && grep -qxF -- mistral-5-0-flash "$1"' _ "$work/args"
 
+  mkdir -p "$work/catdefaulthome"
+  cat > "$work/catdefaulthome/config.toml" <<'EOF'
+active_model = "mistral-5-flash"
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cat > "$work/catdefaulthome/model_catalog_cache.json" <<'EOF'
+{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
+EOF
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catdefaulthome" TRIBUNAL_VIBE_MODEL=default \
+    TRIBUNAL_RISK=T2 TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-0-flash FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash \
+    > "$work/cat-default-ok.json" 2>/dev/null || true
+  tr_check "catalog-resolved default active_model pins the verified row key at launch" bash -c '
+    jq -e ".provider==\"vibe\" and .model==\"mistral-5-0-flash\" and .summary.verdict==\"APPROVE\"" "$1" >/dev/null &&
+    grep -qxF -- --model "$2" && grep -qxF -- mistral-5-0-flash "$2" &&
+    grep -qxF -- --thinking "$2" && grep -qxF -- high "$2"' _ "$work/cat-default-ok.json" "$work/args"
+
   mkdir -p "$work/mutcat"
   cat > "$work/mutcat/config.toml" <<'EOF'
 [[models]]
@@ -402,6 +424,24 @@ EOF
   )" || info_nl_rc=$?
   tr_check "mmo_vibe_require_free_route_info refuses newline-containing backend names" bash -c '
     [ "$1" -ne 0 ] && [ -z "$2" ]' _ "$info_nl_rc" "$info_nl"
+
+  mkdir -p "$work/ctrlhome"
+  cat > "$work/ctrlhome/config.toml" <<'EOF'
+[[models]]
+name = "bad\t\u001bbackend"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  info_ctrl=""
+  info_ctrl_rc=0
+  info_ctrl="$(
+    env VIBE_HOME="$work/ctrlhome" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route_info mistral-5-flash ""' _ "$PLUGIN_ROOT" 2>/dev/null
+  )" || info_ctrl_rc=$?
+  tr_check "mmo_vibe_require_free_route_info refuses tab and ESC control characters" bash -c '
+    [ "$1" -ne 0 ] && [ -z "$2" ]' _ "$info_ctrl_rc" "$info_ctrl"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/defaulthome" TRIBUNAL_VIBE_MODEL=default \
     TRIBUNAL_RISK=T2 TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash > "$work/default-model.json" 2>/dev/null || true
   tr_check "TRIBUNAL_VIBE_MODEL=default omits --model, follows active_model, and selects high at T2 for Mistral 5" bash -c '

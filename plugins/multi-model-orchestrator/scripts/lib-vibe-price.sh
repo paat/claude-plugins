@@ -235,11 +235,18 @@ if raw_providers is not None:
             and p["api_base"]
         ):
             configured_providers.add(p["name"])
+def has_bad_char(s):
+    return any(
+        ord(ch) < 32 or ord(ch) == 127 or 0x80 <= ord(ch) <= 0x9F or ch in "\u2028\u2029"
+        for ch in s
+    )
+
 if (
     not isinstance(chosen.get("name"), str)
     or not chosen["name"]
-    or any(ch in chosen["name"] for ch in "\r\n\x00")
-    or any(ch in target for ch in "\r\n\x00")
+    or has_bad_char(chosen["name"])
+    or has_bad_char(target)
+    or has_bad_char(want)
     or not isinstance(chosen.get("provider"), str)
     or chosen["provider"] not in configured_providers
 ):
@@ -261,7 +268,7 @@ if prices[0] != 0 or prices[1] != 0 or prices[2] != 0:
     )
 if emit_route:
     want_catalog = lookup_catalog(chosen["name"]) or ""
-    if any(ch in want_catalog for ch in "\r\n\x00"):
+    if has_bad_char(want_catalog):
         die_unverified(want, config)
     sys.stdout.write(want + "\n" + target + "\n" + chosen["name"] + "\n" + want_catalog + "\n")
 PY

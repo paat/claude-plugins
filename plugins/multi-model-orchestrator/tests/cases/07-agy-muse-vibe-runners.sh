@@ -324,6 +324,30 @@ for m5 in mistral-5-flash mistral-5-0-flash mistral-5-nano mistral-5-0-nano; do
     contains "$VB/err" 'is rejected by Mistral 5' "vibe names the Mistral 5 effort rejection: $m5 $m5_bad"
   done
 done
+mkdir -p "$VB/cathome"
+cat > "$VB/cathome/config.toml" <<'EOF'
+active_model = "mistral-5-flash"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$VB/cathome/model_catalog_cache.json" <<'EOF'
+{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
+EOF
+for cat_req in default mistral-5-flash; do
+  cat_n="$(find "$VB/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
+  printf 'x\n' | env -u MMO_VIBE_MODEL -u MMO_VIBE_EFFORT -u MMO_VIBE_MAX_TURNS PATH="$VB/bin:$PATH" \
+    VIBE_HOME="$VB/cathome" STUB_VIBE_CALLS="$VB/calls" STUB_VIBE_ACTIVE=mistral-5-0-flash \
+    bash "$VIBE_RUN" --mode implement --model "$cat_req" --repo "$VR" --timeout 30 >/dev/null 2>"$VB/err" \
+    || fail "run-vibe pins verified key for $cat_req: $(cat "$VB/err")"
+  exact_line "$VB/calls/call.${cat_n}.args" '--model' "run-vibe passes --model for catalog-resolved $cat_req"
+  exact_line "$VB/calls/call.${cat_n}.args" 'mistral-5-0-flash' "run-vibe pins verified row key for $cat_req"
+done
 vibe_rc 0 bash "$VIBE_RUN" --mode implement --model mistral-medium-3.5 --effort max --repo "$VR" --timeout 30
 # default passes no --model: the configured model decides, so the level passes through.
 vibe_rc 0 bash "$VIBE_RUN" --mode implement --effort off --repo "$VR" --timeout 30
@@ -597,7 +621,7 @@ cat > "$cat_home/model_catalog_cache.json" <<'EOF'
 EOF
 before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$cat_home" bash "$VIBE_RUN" --mode implement --model catalog-alias --repo "$VR" --timeout 30
-exact_line "$VB/calls/call.${before}.args" 'catalog-alias' 'catalog-cache alias links to the zero-priced entry'
+exact_line "$VB/calls/call.${before}.args" 'catalog-id' 'catalog-cache alias pins the zero-priced entry key'
 
 half="$VB/half-home"; mkdir -p "$half"
 cat > "$half/config.toml" <<'EOF'
@@ -1077,7 +1101,7 @@ EOF
 before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$acct_free" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
 [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'account-keyed catalog alias did not launch the zero-priced row'
-exact_line "$VB/calls/call.${before}.args" 'acct-alias' 'account-keyed catalog alias reaches vibe'
+exact_line "$VB/calls/call.${before}.args" 'catalog-id' 'account-keyed catalog alias pins the zero-priced entry key'
 
 acct_paid="$VB/acct-paid-home"; mkdir -p "$acct_paid"
 cat > "$acct_paid/config.toml" <<'EOF'
