@@ -115,7 +115,7 @@ esac
 vibe_check_mistral5_effort() {
   local eff_orig="$1" eff="${1,,}" label="$2" cand
   shift 2
-  case "$eff" in default|low|high|max) return 0 ;; esac
+  case "$eff" in low|high|max) return 0 ;; esac
   for cand in "$@"; do
     case "$cand" in
       mistral-5-flash|mistral-5-0-flash|mistral-flash-5-0|mistral-5-nano|mistral-5-0-nano|mistral-nano-5-0)
@@ -125,7 +125,7 @@ vibe_check_mistral5_effort() {
   done
 }
 # Mistral 5 models list reasoning levels low/high/max only (live vibe catalog 2026-12-18).
-vibe_check_mistral5_effort "$effort" "$model" "$model"
+[ "$effort" = default ] || vibe_check_mistral5_effort "$effort" "$model" "$model"
 [[ "$run_timeout" =~ ^[1-9][0-9]*$ ]] || { printf 'run-vibe: timeout must be a positive integer\n' >&2; exit 2; }
 [[ "$max_turns" =~ ^[1-9][0-9]*$ ]] && [ "$max_turns" -le 200 ] || { printf 'run-vibe: max turns must be an integer from 1 to 200\n' >&2; exit 2; }
 case "$base_ref" in -*) printf 'run-vibe: --base must be a revision, not an option: %s\n' "$base_ref" >&2; exit 2 ;; esac
@@ -163,11 +163,11 @@ want_thinking=""
   IFS= read -r want_catalog || true
   IFS= read -r want_thinking || true
 } <<< "$vibe_route"
-effective_effort="$effort"
-if [ "$effort" = default ] && [ -n "$want_thinking" ]; then
-  effective_effort="$want_thinking"
+if [ "$effort" != default ]; then
+  vibe_check_mistral5_effort "$effort" "$model" "$want_alias" "$want_key" "$want_backend" "$want_catalog"
+elif [ -n "$want_thinking" ]; then
+  vibe_check_mistral5_effort "$want_thinking" "$model" "$want_alias" "$want_key" "$want_backend" "$want_catalog"
 fi
-vibe_check_mistral5_effort "$effective_effort" "$model" "$want_alias" "$want_key" "$want_backend" "$want_catalog"
 
 runtime_dir="$(mktemp -d)"
 trap 'mmo_outcome_exit "$?"; rm -rf "$runtime_dir"' EXIT

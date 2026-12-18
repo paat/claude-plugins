@@ -55,11 +55,12 @@ run-codex.sh --mode implement --repo . --model gpt-6.2-sol --effort xhigh < task
   `xhigh` on 4.6/4.7 only when its extra latency is justified.
 - agy: `low` for simple edits, `medium` for ordinary engineering, `high` for subtle bugs and
   multi-file changes. Every agy model exposes only those three levels here.
-- Vibe: `default` passes no `--thinking`, so the model's configured level applies. Mistral 5
-  (`mistral-5-flash`, `mistral-5-0-flash`, `mistral-flash-5-0`, `mistral-5-nano`, `mistral-5-0-nano`, `mistral-nano-5-0`)
-  takes only `default`, `low`, `high`, `max` (`off`, `medium`, `xhigh` exit 2; live vibe catalog 2026-12-18).
+- Vibe: `default` passes no `--thinking`, so the resolved entry's configured level applies. Any route resolving to Mistral 5
+  (`mistral-5-flash`, `mistral-5-0-flash`, `mistral-flash-5-0`, `mistral-5-nano`, `mistral-5-0-nano`, `mistral-nano-5-0`,
+  directly or via `default`/custom/catalog alias, including inherited `thinking` or curated `thinking_levels` when CLI effort is omitted)
+  allows only `low`, `high`, `max` (`off`, `medium`, `xhigh`, or an incompatible inherited level exit 2; live vibe catalog 2026-12-18).
   Mistral Large 4 by name (`mistral-large-4-0`, `mistral-large-4`) takes only `low`–`high`; `off`, `xhigh`, `max` exit
-  2 (API 400, mistral-vibe#1439, 2026-11-05). `default` and other aliases pass the level unchecked.
+  2 (API 400, mistral-vibe#1439, 2026-11-05). Non-Mistral-5 `default` and other aliases pass the level unchecked.
 - Muse: use the plugin's `minimal`–`max` range. The CLI's higher/default settings and vendor
   `max` benchmark scores do not establish the cheapest successful setting for this task.
 - The strict catalog describes **this plugin's** supported surface: Haiku omits effort,

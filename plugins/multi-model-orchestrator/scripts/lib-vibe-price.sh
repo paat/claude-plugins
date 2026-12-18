@@ -208,16 +208,45 @@ def row_key(row):
 
 rows = configured or []
 keys = [row_key(row) for row in rows]
-if want in keys:
+by_key = dict(zip(keys, rows))
+
+def defines_model(row):
+    return {"name", "provider"} <= row.keys()
+
+model_keys = {k for k, r in by_key.items() if defines_model(r)}
+claims = {}
+for mid, aliases in catalog_models:
+    if mid not in model_keys:
+        continue
+    for alias in aliases:
+        if isinstance(alias, str) and alias.strip() and alias != mid and alias not in model_keys:
+            claims.setdefault(alias, set()).add(mid)
+alias_targets = {a: next(iter(mids)) for a, mids in claims.items() if len(mids) == 1}
+moved = {
+    k: alias_targets[k]
+    for k, r in by_key.items()
+    if k in alias_targets and not defines_model(r)
+}
+if moved:
+    by_target = {}
+    for k, t in moved.items():
+        by_target.setdefault(t, []).append(k)
+    for t, src_aliases in by_target.items():
+        merged = {}
+        for src in reversed([t, *sorted(src_aliases)]):
+            merged.update(by_key[src])
+        merged["alias"] = t
+        by_key[t] = merged
+    for k in moved:
+        del by_key[k]
+
+if want in by_key:
     target = want
-elif isinstance(catalog_id, str) and catalog_id in keys:
+elif isinstance(catalog_id, str) and catalog_id in by_key:
     target = catalog_id
 else:
     die_unverified(want, config)
-chosen = None
-for key, row in zip(keys, rows):
-    if key == target:
-        chosen = row
+chosen = by_key[target]
 # vibe 3.2.1 DEFAULT_PROVIDERS are mistral and llamacpp. A [[providers]] entry counts
 # only with a non-empty string name and api_base. Anything else is dropped by vibe
 # and falls back to the priced built-in, so it is unverified.
@@ -243,7 +272,7 @@ def has_bad_char(s):
 
 if (
     not isinstance(chosen.get("name"), str)
-    or not chosen["name"]
+    or not chosen["name"].strip()
     or has_bad_char(chosen["name"])
     or has_bad_char(target)
     or has_bad_char(want)
@@ -269,15 +298,40 @@ if prices[0] != 0 or prices[1] != 0 or prices[2] != 0:
 want_catalog = lookup_catalog(chosen["name"]) or ""
 if has_bad_char(want_catalog):
     die_unverified(want, config)
-raw_thinking = chosen.get("thinking")
-if raw_thinking is None:
-    want_thinking = ""
-elif isinstance(raw_thinking, str):
-    want_thinking = raw_thinking.strip()
-    if has_bad_char(want_thinking):
+THINKING_LEVELS = {"off", "low", "medium", "high", "xhigh", "max"}
+DEFAULT_THINKING_LEVELS = {"off", "low", "medium", "high", "max"}
+
+def std_level(s):
+    w = s.strip()
+    low = w.lower()
+    return low if low in THINKING_LEVELS else w
+
+if "thinking" in chosen:
+    raw_thinking = chosen["thinking"]
+    if not isinstance(raw_thinking, str) or not raw_thinking.strip() or has_bad_char(raw_thinking):
         die_unverified(want, config)
+    want_thinking = std_level(raw_thinking)
+elif "thinking_levels" in chosen:
+    raw_levels = chosen["thinking_levels"]
+    if not isinstance(raw_levels, list):
+        die_unverified(want, config)
+    levels = []
+    seen_lvls = set()
+    for lvl in raw_levels:
+        if not isinstance(lvl, str) or not lvl.strip() or has_bad_char(lvl):
+            die_unverified(want, config)
+        norm = std_level(lvl)
+        if norm not in seen_lvls:
+            seen_lvls.add(norm)
+            levels.append(norm)
+    if not levels:
+        levels = ["off"]
+    if seen_lvls != DEFAULT_THINKING_LEVELS:
+        want_thinking = "high" if "high" in levels else levels[-1]
+    else:
+        want_thinking = ""
 else:
-    die_unverified(want, config)
+    want_thinking = ""
 if emit_route:
     sys.stdout.write(
         want + "\n" + target + "\n" + chosen["name"] + "\n" + want_catalog + "\n" + want_thinking + "\n"

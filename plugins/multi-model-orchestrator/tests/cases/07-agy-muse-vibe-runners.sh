@@ -1321,7 +1321,7 @@ EOF
 done
 
 # Inherited thinking in [[models]] on Mistral 5 must fail when default effort is kept, and pass when overridden.
-for inh_bad in medium xhigh off; do
+for inh_bad in medium xhigh off default; do
   inh_home="$(mktemp -d "$VB/inhbad.XXXXXX")"
   cat > "$inh_home/config.toml" <<EOF
 active_model = "local-m5"
@@ -1371,6 +1371,67 @@ models = [123, { name = "mistral-5-0-flash", alias = "mistral-5-flash", provider
 EOF
 before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$nontable_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Catalog-aliased partial settings row merges thinking into target model and is checked when effort is omitted.
+cat_merge_home="$VB/cat-merge-home"; mkdir -p "$cat_merge_home"
+cat > "$cat_merge_home/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+alias = "mistral-5-flash"
+thinking = "medium"
+EOF
+cat > "$cat_merge_home/model_catalog_cache.json" <<'EOF'
+{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
+EOF
+for cat_merge_req in mistral-5-0-flash mistral-5-flash; do
+  before="$(vibe_calls)"
+  vibe_rc 2 env VIBE_HOME="$cat_merge_home" bash "$VIBE_RUN" --mode implement --model "$cat_merge_req" --repo "$VR" --timeout 30
+  contains "$VB/err" 'is rejected by Mistral 5' "run-vibe rejects catalog-aliased merged thinking=medium via $cat_merge_req"
+  vibe_same_calls "$before"
+  vibe_rc 0 env VIBE_HOME="$cat_merge_home" bash "$VIBE_RUN" --mode implement --model "$cat_merge_req" --effort high --repo "$VR" --timeout 30
+  [ "$(vibe_calls)" = "$((before + 1))" ] || fail "run-vibe allows --effort high overriding catalog-aliased thinking via $cat_merge_req"
+done
+
+# Curated thinking_levels default (["low", "medium"] -> medium) must be caught when CLI thinking is omitted.
+tlevels_home="$VB/tlevels-home"; mkdir -p "$tlevels_home"
+cat > "$tlevels_home/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+thinking_levels = ["low", "medium"]
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 2 env VIBE_HOME="$tlevels_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+contains "$VB/err" 'is rejected by Mistral 5' 'run-vibe rejects curated thinking_levels defaulting to medium on Mistral 5'
+vibe_same_calls "$before"
+vibe_rc 0 env VIBE_HOME="$tlevels_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'run-vibe allows --effort high overriding curated thinking_levels default'
+
+# Whitespace-only backend name must fail the zero-spend gate even with a valid alias.
+ws_name_home="$VB/ws-name-home"; mkdir -p "$ws_name_home"
+cat > "$ws_name_home/config.toml" <<'EOF'
+[[models]]
+name = "   "
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$ws_name_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
