@@ -42,7 +42,7 @@
     },
     {
       "path": "scripts/lib-panel.sh",
-      "sha256": "e19e419f4c7419b803a9c8ccbac5ae5f2152a550f8cd99d08b2552aeae428bc8"
+      "sha256": "b4c9439d2f3c00695b074a3c3ad41067d6d79f8a1fa54cb082c998335f1f1ee0"
     },
     {
       "path": "scripts/lib-policy-gates.sh",

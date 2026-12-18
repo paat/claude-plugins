@@ -238,7 +238,7 @@ if chosen is None:
 backend = ""
 if isinstance(chosen, dict) and isinstance(chosen.get("name"), str):
     backend = chosen["name"]
-want_catalog = resolve_catalog_id(backend) or catalog_id or ""
+want_catalog = resolve_catalog_id(backend) or ""
 sys.stdout.write(want + "\n" + backend + "\n" + want_catalog + "\n")
 ' "$requested" "$home" 2>/dev/null
 }
@@ -556,9 +556,15 @@ tribunal_select_panel() {
             vibe_route="$(tribunal_vibe_resolve_expected "${!model_var}" "${VIBE_HOME:-${HOME}/.vibe}" || true)"
             { IFS= read -r v_alias || true; IFS= read -r v_backend || true; IFS= read -r v_catalog || true; } <<< "$vibe_route"
             if tribunal_vibe_is_mistral_5 "${!model_var}" "$v_alias" "$v_backend" "$v_catalog"; then
-              export "$effort_var=high"
-            else
+              if [ "$row_effort" = medium ]; then
+                export "$effort_var=high"
+              else
+                export "$effort_var=$row_effort"
+              fi
+            elif tribunal_vibe_is_mistral_5 "$row_model" && [ "$row_effort" = high ]; then
               export "$effort_var=medium"
+            else
+              export "$effort_var=$row_effort"
             fi
           else
             export "$effort_var=$row_effort"

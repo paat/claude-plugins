@@ -284,6 +284,26 @@ EOF
     '.provider=="vibe" and (.error|contains("not the requested")) and (.error|contains("phase=model_family"))' \
     "$work/shadow-mismatch.json"
 
+  mkdir -p "$work/catcustomhome"
+  cat > "$work/catcustomhome/config.toml" <<'EOF'
+[[models]]
+name = "custom-backend"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cat > "$work/catcustomhome/model_catalog_cache.json" <<'EOF'
+{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
+EOF
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catcustomhome" TRIBUNAL_BASE_REF=HEAD~1 \
+    FIXTURE_VIBE_SERVED=mistral-5-flash FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash \
+    > "$work/cat-custom-mismatch.json" 2>/dev/null || true
+  tr_check "catalog lookup id does not mask a different configured backend" jq -e \
+    '.provider=="vibe" and (.error|contains("not the requested")) and (.error|contains("phase=model_family"))' \
+    "$work/cat-custom-mismatch.json"
+
   mkdir -p "$work/defaulthome"
   cat > "$work/defaulthome/config.toml" <<'EOF'
 active_model = "mistral-5-flash"
@@ -389,6 +409,25 @@ EOF
       bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "%s\n" "${TRIBUNAL_VIBE_EFFORT:-}"' _ "$PLUGIN_ROOT"
   )"
   tr_check "select_panel at T2 with TRIBUNAL_VIBE_MODEL=default pointing to Mistral 5 exports high effort" bash -c '[ "$1" = high ]' _ "$select_def_m5"
+
+  sed 's/^T2	vibe	mistral-5-flash	high/T2	vibe	mistral-5-flash	low/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-low.tsv"
+  mkdir -p "$work/nanohome"
+  cat > "$work/nanohome/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-nano"
+alias = "mistral-5-nano"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  select_custom_low="$(
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/nanohome" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_REVIEW_PANEL="$work/panel-low.tsv" TRIBUNAL_VIBE=on TRIBUNAL_VIBE_MODEL=mistral-5-nano \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "%s\n" "${TRIBUNAL_VIBE_EFFORT:-}"' _ "$PLUGIN_ROOT"
+  )"
+  tr_check "select_panel preserves compatible custom T2 low effort when overridden to mistral-5-nano" bash -c '[ "$1" = low ]' _ "$select_custom_low"
 
   sed 's/^T2	vibe	mistral-5-flash	/T2	vibe	panel-free	/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-free.tsv"
   mkdir -p "$work/panelfree"
