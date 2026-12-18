@@ -177,8 +177,8 @@ DeepSeek uses the direct DeepSeek API and walks the repository with a read-only 
 | `TRIBUNAL_MUSE_TIMEOUT_SECONDS` | `600` | Muse wall timeout (`30..1800`). |
 | `TRIBUNAL_MUSE_MAX_STEPS` | `40` | Muse `--max-model-steps` budget (`1..80`). |
 | `TRIBUNAL_VIBE` | `auto` (selected when a zero-price route is configured) | `auto` runs the Mistral Vibe leg when `vibe` is installed, `MISTRAL_API_KEY` is set (or present in `${VIBE_HOME:-~/.vibe}/.env`), and `~/.vibe/config.toml` proves input, output, and cached input prices of 0; `on` forces it (preflight fails when the CLI, auth, or zero-price route is missing); `off` excludes it. A project or ancestor `.vibe/config.toml` blocks review mode. |
-| `TRIBUNAL_VIBE_MODEL` | `mistral-large-4` | Model passed to `vibe --model`. |
-| `TRIBUNAL_VIBE_EFFORT` | tier row (`low`/`medium`/`high`) | `--thinking` value; empty passes no flag. |
+| `TRIBUNAL_VIBE_MODEL` | `mistral-5-flash` | Model passed to `vibe --model`. |
+| `TRIBUNAL_VIBE_EFFORT` | tier row (`low` at T1, `high` at T2–T4; Mistral 5 accepts `low`/`high`/`max` and rejects `medium`; Large 4 accepts `low`–`high`) | `--thinking` value; empty passes no flag. |
 | `TRIBUNAL_VIBE_TIMEOUT_SECONDS` | `600` | Vibe wall timeout (`30..1800`). |
 | `TRIBUNAL_VIBE_MAX_TURNS` | `50` | Vibe `--max-turns` (`1..200`). |
 | `MISTRAL_API_KEY` | _(unset)_ | Vibe credential; also read from `${VIBE_HOME:-~/.vibe}/.env` (symlinked `.env` is refused). |

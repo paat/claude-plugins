@@ -154,11 +154,100 @@ tribunal_risk_tier() {
   return 1
 }
 
+tribunal_vibe_is_mistral_5() {
+  local cand
+  for cand in "$@"; do
+    case "$cand" in
+      mistral-5-flash|mistral-5-0-flash|mistral-flash-5-0|mistral-5-nano|mistral-5-0-nano|mistral-nano-5-0)
+        return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# Print 3 lines: want_alias, want_backend, want_catalog (matching lib-vibe-price.sh row_key semantics).
+tribunal_vibe_resolve_expected() {
+  local requested="$1" home="${2:-${VIBE_HOME:-${HOME}/.vibe}}"
+  [ -f "$home/config.toml" ] && [ -r "$home/config.toml" ] && [ ! -L "$home/config.toml" ] || return 1
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 -I -c '
+import json, os, sys, tomllib
+requested, home = sys.argv[1], sys.argv[2]
+with open(os.path.join(home, "config.toml"), "rb") as fh:
+    doc = tomllib.load(fh)
+want = doc.get("active_model") if requested == "default" else requested
+if not isinstance(want, str):
+    want = ""
+rows = [row for row in (doc.get("models") or []) if isinstance(row, dict)]
+
+def row_key(row):
+    alias = row.get("alias")
+    if isinstance(alias, str) and alias:
+        return alias
+    name = row.get("name")
+    return name if isinstance(name, str) else None
+
+def last_match(ident):
+    if not ident:
+        return None
+    chosen = None
+    for row in rows:
+        if row_key(row) == ident:
+            chosen = row
+    return chosen
+
+def resolve_catalog_id(*idents):
+    targets = {i for i in idents if isinstance(i, str) and i}
+    if not targets:
+        return None
+    cat = os.path.join(home, "model_catalog_cache.json")
+    if not (os.path.isfile(cat) and not os.path.islink(cat)):
+        return None
+    try:
+        with open(cat, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        return None
+    if isinstance(data, list):
+        entries = data
+    elif isinstance(data, dict):
+        entries = list(data.values())
+    else:
+        return None
+    matched = set()
+    for item in entries:
+        payload = item.get("payload") if isinstance(item, dict) else None
+        listed = payload.get("models") if isinstance(payload, dict) else None
+        if not isinstance(listed, list):
+            continue
+        for model in listed:
+            if not isinstance(model, dict):
+                continue
+            mid = model.get("id")
+            aliases = model.get("aliases") if isinstance(model.get("aliases"), list) else []
+            if isinstance(mid, str) and any(t == mid or t in aliases for t in targets):
+                matched.add(mid)
+    return next(iter(matched)) if len(matched) == 1 else None
+
+chosen = last_match(want)
+catalog_id = None
+if chosen is None:
+    catalog_id = resolve_catalog_id(want)
+    if catalog_id:
+        chosen = last_match(catalog_id)
+backend = ""
+if isinstance(chosen, dict) and isinstance(chosen.get("name"), str):
+    backend = chosen["name"]
+want_catalog = resolve_catalog_id(backend) or catalog_id or ""
+sys.stdout.write(want + "\n" + backend + "\n" + want_catalog + "\n")
+' "$requested" "$home" 2>/dev/null
+}
+
 # Standalone reviewer effort for the risk tier; empty when TRIBUNAL_RISK is unset
 # or when tribunal_select_panel already exported per-row efforts. Only Codex goes
 # to xhigh, and only at T4: maximum-effort reviewers over-report speculative findings.
 tribunal_risk_effort() {
-  local tier model
+  local tier model route="" v_alias="" v_backend="" v_catalog=""
   tier="$(tribunal_risk_tier)" || return 1
   [ "${TRIBUNAL_PANEL_SELECTED:-0}" = 1 ] && return 0
   case "$tier" in
@@ -167,11 +256,17 @@ tribunal_risk_effort() {
     T2)
       if [ "${1:-}" = vibe ]; then
         model="${2:-$(tribunal_vibe_model)}"
-        case "$model" in
-          mistral-5-flash|mistral-5-0-flash|mistral-flash-5-0|mistral-5-nano|mistral-5-0-nano|mistral-nano-5-0)
-            printf 'high\n' ;;
-          *) printf 'medium\n' ;;
-        esac
+        if [ "$#" -ge 5 ]; then
+          v_alias="${3:-}"; v_backend="${4:-}"; v_catalog="${5:-}"
+        else
+          route="$(tribunal_vibe_resolve_expected "$model" "${VIBE_HOME:-${HOME}/.vibe}" || true)"
+          { IFS= read -r v_alias || true; IFS= read -r v_backend || true; IFS= read -r v_catalog || true; } <<< "$route"
+        fi
+        if tribunal_vibe_is_mistral_5 "$model" "$v_alias" "$v_backend" "$v_catalog"; then
+          printf 'high\n'
+        else
+          printf 'medium\n'
+        fi
       else
         printf 'medium\n'
       fi
@@ -372,7 +467,7 @@ tribunal_select_panel() {
   for p in ${row_providers[@]+"${row_providers[@]}"}; do
     case "$explicit_off" in *" $p "*) continue ;; esac
     if [ "$p" = vibe ]; then
-      # The panel row's model, not the hardcoded mistral-large-4 default.
+      # The panel row's model, not the standalone default.
       if tribunal_backup_installed "$p" "${TRIBUNAL_VIBE_MODEL:-${row_models[vibe]:-}}" "$(git rev-parse --show-toplevel 2>/dev/null || true)"; then
         avail_set="${avail_set}${p} "
       fi
@@ -456,7 +551,18 @@ tribunal_select_panel() {
             unset "$effort_var"
           fi
         elif [ -n "$row_effort" ] && [ "$row_effort" != "-" ]; then
-          export "$effort_var=$row_effort"
+          if [ "$p" = vibe ] && [ "$effective_tier" = T2 ] && [ -n "${!model_var:-}" ] && [ "${!model_var}" != "$row_model" ]; then
+            local vibe_route="" v_alias="" v_backend="" v_catalog=""
+            vibe_route="$(tribunal_vibe_resolve_expected "${!model_var}" "${VIBE_HOME:-${HOME}/.vibe}" || true)"
+            { IFS= read -r v_alias || true; IFS= read -r v_backend || true; IFS= read -r v_catalog || true; } <<< "$vibe_route"
+            if tribunal_vibe_is_mistral_5 "${!model_var}" "$v_alias" "$v_backend" "$v_catalog"; then
+              export "$effort_var=high"
+            else
+              export "$effort_var=medium"
+            fi
+          else
+            export "$effort_var=$row_effort"
+          fi
         fi
         ;;
     esac

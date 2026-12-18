@@ -256,6 +256,34 @@ EOF
   tr_check "Missing MISTRAL_API_KEY is not a plan limit" jq -e \
     '(.error|contains("Missing MISTRAL_API_KEY")) and (.error|contains("plan limit:")|not)' "$work/missing-key.json"
 
+  mkdir -p "$work/shadowhome"
+  cat > "$work/shadowhome/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-nano"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-flash"
+alias = "other-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cat > "$work/shadowhome/model_catalog_cache.json" <<'EOF'
+{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]},{"id":"mistral-5-0-nano","aliases":["mistral-5-nano"]}]}}}
+EOF
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/shadowhome" TRIBUNAL_BASE_REF=HEAD~1 \
+    FIXTURE_VIBE_SERVED=mistral-5-flash FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash \
+    > "$work/shadow-mismatch.json" 2>/dev/null || true
+  tr_check "row_key shadowing prevents accepting a mismatched backend from another row's name" jq -e \
+    '.provider=="vibe" and (.error|contains("not the requested")) and (.error|contains("phase=model_family"))' \
+    "$work/shadow-mismatch.json"
+
   mkdir -p "$work/defaulthome"
   cat > "$work/defaulthome/config.toml" <<'EOF'
 active_model = "mistral-5-flash"
@@ -271,10 +299,11 @@ EOF
 {"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
 EOF
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/defaulthome" TRIBUNAL_VIBE_MODEL=default \
-    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash > "$work/default-model.json" 2>/dev/null || true
-  tr_check "TRIBUNAL_VIBE_MODEL=default omits --model and follows active_model" bash -c '
+    TRIBUNAL_RISK=T2 TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash > "$work/default-model.json" 2>/dev/null || true
+  tr_check "TRIBUNAL_VIBE_MODEL=default omits --model, follows active_model, and selects high at T2 for Mistral 5" bash -c '
     jq -e ".provider==\"vibe\" and .model==\"mistral-5-flash\" and .summary.verdict==\"APPROVE\"" "$1" >/dev/null &&
-    ! grep -qxF -- --model "$2"' _ "$work/default-model.json" "$work/args"
+    ! grep -qxF -- --model "$2" &&
+    grep -qxF -- --thinking "$2" && grep -qxF -- high "$2"' _ "$work/default-model.json" "$work/args"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/defaulthome" TRIBUNAL_VIBE_MODEL=default \
     TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash \
     > "$work/catalog-canonical.json" 2>/dev/null || true
@@ -298,10 +327,17 @@ output_price = 0
 cached_input_price = 0
 EOF
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/aliashome" TRIBUNAL_VIBE_MODEL=local-review \
-    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=local-review FIXTURE_VIBE_MODEL_NAME=mistral-5-flash-0 \
+    TRIBUNAL_RISK=T2 TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=local-review FIXTURE_VIBE_MODEL_NAME=mistral-5-flash-0 \
     > "$work/alias.json" 2>/dev/null || true
-  tr_check "custom alias stamps the served backend model" jq -e \
-    '.provider=="vibe" and .model=="mistral-5-flash-0" and .summary.verdict=="APPROVE"' "$work/alias.json"
+  tr_check "custom alias stamps the served backend model and selects high at T2 for Mistral 5" bash -c '
+    jq -e ".provider==\"vibe\" and .model==\"mistral-5-flash-0\" and .summary.verdict==\"APPROVE\"" "$1" >/dev/null &&
+    grep -qxF -- --thinking "$2" && grep -qxF -- high "$2"' _ "$work/alias.json" "$work/args"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/aliashome" TRIBUNAL_VIBE_MODEL=local-review \
+    TRIBUNAL_VIBE_EFFORT=medium TRIBUNAL_BASE_REF=HEAD~1 > "$work/alias-medium.json" 2>/dev/null || true
+  tr_check "custom alias pointing to Mistral 5 rejects medium effort without launching vibe" bash -c '
+    jq -e ".provider==\"vibe\" and (.error|contains(\"medium is rejected by Mistral 5\"))" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/alias-medium.json" "$before" "$(calls_n)"
   tr_check "custom alias is passed as --model" bash -c \
     'grep -qxF -- --model "$1" && grep -qxF -- local-review "$1"' _ "$work/args"
 
@@ -338,6 +374,21 @@ EOF
       bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE; tribunal_select_panel; printf "%s\n" "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
   )"
   tr_check "zero-priced vibe is a backup when the panel is full" bash -c 'printf "%s\n" "$1" | grep -qx vibe' _ "$select_out"
+
+  select_l4="$(
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/free/.vibe" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_VIBE=on TRIBUNAL_VIBE_MODEL=mistral-large-4 \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "%s\n" "${TRIBUNAL_VIBE_EFFORT:-}"' _ "$PLUGIN_ROOT"
+  )"
+  tr_check "select_panel at T2 with TRIBUNAL_VIBE_MODEL=mistral-large-4 exports medium effort" bash -c '[ "$1" = medium ]' _ "$select_l4"
+  select_def_m5="$(
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/defaulthome" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_VIBE=on TRIBUNAL_VIBE_MODEL=default \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "%s\n" "${TRIBUNAL_VIBE_EFFORT:-}"' _ "$PLUGIN_ROOT"
+  )"
+  tr_check "select_panel at T2 with TRIBUNAL_VIBE_MODEL=default pointing to Mistral 5 exports high effort" bash -c '[ "$1" = high ]' _ "$select_def_m5"
 
   sed 's/^T2	vibe	mistral-5-flash	/T2	vibe	panel-free	/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-free.tsv"
   mkdir -p "$work/panelfree"
