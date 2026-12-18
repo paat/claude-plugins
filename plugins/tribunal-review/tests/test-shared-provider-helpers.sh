@@ -19,14 +19,25 @@ mkdir -p "$BIN"
 
 # 1. Claude auth timeout: default 20s and overridable via TRIBUNAL_AUTH_TIMEOUT_SECONDS.
 grep -Fq 'TRIBUNAL_AUTH_TIMEOUT_SECONDS:-20' "$PLUGIN_ROOT/scripts/lib.sh" \
-  && grep -Fq 'timeout -k 1 "$timeout_s" claude auth status --json' "$PLUGIN_ROOT/scripts/lib-provider.sh" \
+  && grep -Fq 'timeout -k 1 "$timeout_s" claude auth status --json </dev/null' "$PLUGIN_ROOT/scripts/lib-provider.sh" \
+  && grep -Fq 'setsid -w timeout -k 1' "$PLUGIN_ROOT/scripts/lib-provider.sh" \
   && pass 'tribunal_claude_authenticated defaults to 20s and honors TRIBUNAL_AUTH_TIMEOUT_SECONDS' \
   || fail 'tribunal_claude_authenticated timeout wiring missing'
 
 cat > "$BIN/claude" <<'EOF'
 #!/usr/bin/env bash
+if [ "${STUB_CLAUDE_BACKGROUND_SLEEP:-0}" -gt 0 ]; then
+  sleep "$STUB_CLAUDE_BACKGROUND_SLEEP" &
+  wait
+fi
 if [ "${STUB_CLAUDE_SLEEP:-0}" -gt 0 ]; then
   sleep "$STUB_CLAUDE_SLEEP"
+fi
+if [ "${STUB_CLAUDE_REQUIRE_NO_CTTY:-0}" = "1" ]; then
+  if (exec <>/dev/tty) 2>/dev/null; then
+    echo "controlling tty still attached" >&2
+    exit 1
+  fi
 fi
 printf '%s\n' "${STUB_CLAUDE_STATUS:-{\"loggedIn\":true}}"
 EOF
@@ -52,6 +63,61 @@ else
   [ "$elapsed" -lt 4 ] \
     && pass "tribunal_claude_authenticated honors TRIBUNAL_AUTH_TIMEOUT_SECONDS=1 (timed out in ${elapsed}s)" \
     || fail "tribunal_claude_authenticated did not time out promptly (${elapsed}s)"
+fi
+
+started=$SECONDS
+if PATH="$BIN:/usr/bin:/bin" STUB_CLAUDE_BACKGROUND_SLEEP=5 TRIBUNAL_AUTH_TIMEOUT_SECONDS=1 tribunal_claude_authenticated; then
+  fail 'tribunal_claude_authenticated unexpectedly passed when grandchild slept'
+else
+  elapsed=$((SECONDS - started))
+  [ "$elapsed" -le 3 ] \
+    && pass "tribunal_claude_authenticated kills grandchild processes on timeout (${elapsed}s)" \
+    || fail "tribunal_claude_authenticated left grandchild holding pipe (${elapsed}s)"
+fi
+
+if command -v setsid >/dev/null 2>&1 && command -v script >/dev/null 2>&1; then
+  if script -qec "PATH='$BIN:/usr/bin:/bin' STUB_CLAUDE_REQUIRE_NO_CTTY=1 TRIBUNAL_AUTH_TIMEOUT_SECONDS=5 bash -c '. \"$PLUGIN_ROOT/scripts/lib.sh\" && tribunal_claude_authenticated'" /dev/null >/dev/null 2>&1; then
+    pass 'tribunal_claude_authenticated detaches controlling TTY under a PTY'
+  else
+    fail 'tribunal_claude_authenticated left controlling TTY attached under a PTY'
+  fi
+  parent_sid="$(setsid -w bash -c '
+    cat > "'"$BIN"'/claude" <<'\''INNER'\''
+#!/usr/bin/env bash
+ps -o sid= -p $$ | tr -d " " > "'"$WORK"'/child.sid"
+printf "{\"loggedIn\":true}\n"
+INNER
+    chmod +x "'"$BIN"'/claude"
+    my_sid=$(ps -o sid= -p $$ | tr -d " ")
+    PATH="'"$BIN"':/usr/bin:/bin" TRIBUNAL_AUTH_TIMEOUT_SECONDS=5 \
+      bash -c ". \"'"$PLUGIN_ROOT"'/scripts/lib.sh\" && tribunal_claude_authenticated" >/dev/null 2>&1 || true
+    child_sid="$(cat "'"$WORK"'/child.sid" 2>/dev/null || true)"
+    printf "%s:%s\n" "$my_sid" "$child_sid"
+  ' </dev/null 2>/dev/null)"
+  # Restore normal stub claude for subsequent tests.
+  cat > "$BIN/claude" <<'EOF'
+#!/usr/bin/env bash
+if [ "${STUB_CLAUDE_BACKGROUND_SLEEP:-0}" -gt 0 ]; then
+  sleep "$STUB_CLAUDE_BACKGROUND_SLEEP" &
+  wait
+fi
+if [ "${STUB_CLAUDE_SLEEP:-0}" -gt 0 ]; then
+  sleep "$STUB_CLAUDE_SLEEP"
+fi
+if [ "${STUB_CLAUDE_REQUIRE_NO_CTTY:-0}" = "1" ]; then
+  if (exec <>/dev/tty) 2>/dev/null; then
+    echo "controlling tty still attached" >&2
+    exit 1
+  fi
+fi
+printf '%s\n' "${STUB_CLAUDE_STATUS:-{\"loggedIn\":true}}"
+EOF
+  chmod +x "$BIN/claude"
+  if [[ "$parent_sid" =~ ^[0-9]+:[0-9]+$ ]] && [ "${parent_sid%%:*}" = "${parent_sid#*:}" ]; then
+    pass "tribunal_claude_authenticated preserves session when no controlling TTY exists (${parent_sid})"
+  else
+    fail "tribunal_claude_authenticated unexpectedly created a new session when detached (${parent_sid})"
+  fi
 fi
 
 # 2. Shared plan-limit classification catches Claude/billing/limit patterns and ignores stack frames.
