@@ -860,6 +860,117 @@ EOF
     jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$4" >/dev/null &&
     [ "$5" = "$6" ]' _ "$ws_pre" "$ws_info" "$select_ws" "$work/wsbackend.json" "$before" "$(calls_n)"
 
+  mkdir -p "$work/unpricedcanon"
+  cat > "$work/unpricedcanon/config.toml" <<'EOF'
+[[models]]
+name = "mistral-large-4-0"
+alias = "mistral-large-4-0"
+provider = "mistral"
+
+[[models]]
+alias = "mistral-large-4"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cat > "$work/unpricedcanon/model_catalog_cache.json" <<'EOF'
+{"acct":{"payload":{"models":[{"id":"mistral-large-4-0","aliases":["mistral-large-4"]}]}}}
+EOF
+  uc_pre=0; env VIBE_HOME="$work/unpricedcanon" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route mistral-large-4-0 ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || uc_pre=$?
+  uc_info=0; env VIBE_HOME="$work/unpricedcanon" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route_info mistral-large-4-0 ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || uc_info=$?
+  select_uc="$(
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/unpricedcanon" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_VIBE_MODEL=mistral-large-4-0 \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do if [ -n "$leg" ]; then printf "BACKUP %s\n" "$leg"; fi; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+  )"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/unpricedcanon" TRIBUNAL_VIBE_MODEL=mistral-large-4-0 \
+    TRIBUNAL_RISK=T2 TRIBUNAL_BASE_REF=HEAD~1 > "$work/unpricedcanon.json" 2>/dev/null || true
+  tr_check "alias row zero prices cannot supply missing canonical prices" bash -c '
+    [ "$1" -ne 0 ] && [ "$2" -ne 0 ] &&
+    printf "%s\n" "$3" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+    ! printf "%s\n" "$3" | grep -qx "BACKUP vibe" &&
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$4" >/dev/null &&
+    [ "$5" = "$6" ]' _ "$uc_pre" "$uc_info" "$select_uc" "$work/unpricedcanon.json" "$before" "$(calls_n)"
+
+  mkdir -p "$work/xacctmerge"
+  cat > "$work/xacctmerge/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+alias = "alias-a"
+thinking = "low"
+
+[[models]]
+alias = "alias-b"
+thinking = "medium"
+EOF
+  cat > "$work/xacctmerge/model_catalog_cache.json" <<'EOF'
+{
+  "acct-1":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["alias-a"]}]}},
+  "acct-2":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["alias-b"]}]}}
+}
+EOF
+  xm_pre=0; env VIBE_HOME="$work/xacctmerge" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route mistral-5-0-flash ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || xm_pre=$?
+  xm_info=0; env VIBE_HOME="$work/xacctmerge" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route_info mistral-5-0-flash ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || xm_info=$?
+  select_xm="$(
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/xacctmerge" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do if [ -n "$leg" ]; then printf "BACKUP %s\n" "$leg"; fi; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+  )"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/xacctmerge" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/xacctmerge.json" 2>/dev/null || true
+  tr_check "inconsistent cross-account alias settings fail closed before launch" bash -c '
+    [ "$1" -ne 0 ] && [ "$2" -ne 0 ] &&
+    printf "%s\n" "$3" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+    ! printf "%s\n" "$3" | grep -qx "BACKUP vibe" &&
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$4" >/dev/null &&
+    [ "$5" = "$6" ]' _ "$xm_pre" "$xm_info" "$select_xm" "$work/xacctmerge.json" "$before" "$(calls_n)"
+
+  mkdir -p "$work/catmapoverride"
+  cat > "$work/catmapoverride/config.toml" <<'EOF'
+active_model = "mistral-5-0-flash"
+catalog_model_aliases = { "mistral-5-0-flash" = ["local"] }
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+alias = "local"
+thinking = "medium"
+EOF
+  cm_pre=0; env VIBE_HOME="$work/catmapoverride" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route default ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || cm_pre=$?
+  cm_info=0; env VIBE_HOME="$work/catmapoverride" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route_info default ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || cm_info=$?
+  select_cm="$(
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/catmapoverride" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_VIBE_MODEL=default \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_RISK; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do if [ -n "$leg" ]; then printf "BACKUP %s\n" "$leg"; fi; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+  )"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catmapoverride" TRIBUNAL_VIBE_MODEL=default \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/catmapoverride.json" 2>/dev/null || true
+  tr_check "configured catalog_model_aliases override excludes vibe and refuses launch" bash -c '
+    [ "$1" -ne 0 ] && [ "$2" -ne 0 ] &&
+    printf "%s\n" "$3" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+    ! printf "%s\n" "$3" | grep -qx "BACKUP vibe" &&
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$4" >/dev/null &&
+    [ "$5" = "$6" ]' _ "$cm_pre" "$cm_info" "$select_cm" "$work/catmapoverride.json" "$before" "$(calls_n)"
+
   sed 's/^T2	vibe	mistral-5-flash	/T2	vibe	panel-free	/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-free.tsv"
   mkdir -p "$work/panelfree"
   cat > "$work/panelfree/config.toml" <<'EOF'

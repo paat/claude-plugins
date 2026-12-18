@@ -129,11 +129,10 @@ if not trusted(config, False):
 if requested == "default":
     doc = load_doc(config, "default")
     # get_active_model falls back to the default allowed model when the pin is not listed.
-    if "allowed_models" in doc:
-        die_unverified("default", config)
-    # vibe 3.2.1 uses a configured compaction_model for compaction calls. Unset uses the active model.
-    if "compaction_model" in doc:
-        die_unverified("default", config)
+    # compaction_model can redirect compaction calls; user catalog_model_aliases alters alias merging.
+    for key in ("allowed_models", "compaction_model", "catalog_model_aliases"):
+        if key in doc:
+            die_unverified("default", config)
     want = doc.get("active_model")
     if not isinstance(want, str) or want == "":
         die_paid("mistral-large-4-0", "0.7", "2.1", None)
@@ -144,18 +143,16 @@ else:
     if name_ok(want) is None:
         die_unverified(requested, config)
     doc = load_doc(config, want)
-    if "allowed_models" in doc:
-        die_unverified(want, config)
-    # vibe 3.2.1 uses a configured compaction_model for compaction calls. Unset uses the active model.
-    if "compaction_model" in doc:
-        die_unverified(want, config)
+    for key in ("allowed_models", "compaction_model", "catalog_model_aliases"):
+        if key in doc:
+            die_unverified(want, config)
 if not trusted(catalog, True):
     die_unverified(want, config)
 # Missing catalog is fine. A readable file must be a JSON list (legacy fixtures) or an
 # account-keyed object (vibe 3.2.1: {"<account>": {"payload": {"models": [...]}}}).
-# Any other JSON root is unverified. Every match is collected; two ids for one alias
-# fail closed. The catalog supplies an id only when no [[models]] row is keyed by want.
-catalog_models = []
+# Any other JSON root is unverified. Per-account views are kept separate so conflicting
+# cross-account alias settings fail closed instead of masking an unsupported effort.
+catalog_views = []
 if os.path.isfile(catalog) and not os.path.islink(catalog):
     try:
         with open(catalog, encoding="utf-8") as fh:
@@ -164,22 +161,36 @@ if os.path.isfile(catalog) and not os.path.islink(catalog):
         die_unverified(want, config)
     if isinstance(data, list):
         entries = data
+        is_account_map = False
     elif isinstance(data, dict):
         entries = data.values()
+        is_account_map = True
     else:
         die_unverified(want, config)
+    flat_models = []
     for item in entries:
         payload = item.get("payload") if isinstance(item, dict) else None
         listed = payload.get("models") if isinstance(payload, dict) else None
         if not isinstance(listed, list):
+            if is_account_map:
+                catalog_views.append([])
             continue
+        view_models = []
         for model in listed:
             if not isinstance(model, dict):
                 continue
             mid = model.get("id")
             aliases = model.get("aliases") if isinstance(model.get("aliases"), list) else []
             if isinstance(mid, str):
-                catalog_models.append((mid, aliases))
+                view_models.append((mid, aliases))
+                flat_models.append((mid, aliases))
+        if is_account_map:
+            catalog_views.append(view_models)
+    if not is_account_map:
+        catalog_views = [flat_models]
+if not catalog_views:
+    catalog_views = [[]]
+catalog_models = [pair for view in catalog_views for pair in view]
 
 def lookup_catalog(ident):
     if not ident:
@@ -214,35 +225,9 @@ def defines_model(row):
     return {"name", "provider"} <= row.keys()
 
 model_keys = {k for k, r in by_key.items() if defines_model(r)}
-claims = {}
-for mid, aliases in catalog_models:
-    if mid not in model_keys:
-        continue
-    for alias in aliases:
-        if isinstance(alias, str) and alias.strip() and alias != mid and alias not in model_keys:
-            claims.setdefault(alias, set()).add(mid)
-alias_targets = {a: next(iter(mids)) for a, mids in claims.items() if len(mids) == 1}
-moved = {
-    k: alias_targets[k]
-    for k, r in by_key.items()
-    if k in alias_targets and not defines_model(r)
-}
-if moved:
-    by_target = {}
-    for k, t in moved.items():
-        by_target.setdefault(t, []).append(k)
-    for t, src_aliases in by_target.items():
-        merged = {}
-        for src in reversed([t, *sorted(src_aliases)]):
-            merged.update(by_key[src])
-        merged["alias"] = t
-        by_key[t] = merged
-    for k in moved:
-        del by_key[k]
-
-if want in by_key:
+if want in model_keys:
     target = want
-elif isinstance(catalog_id, str) and catalog_id in by_key:
+elif isinstance(catalog_id, str) and catalog_id in model_keys:
     target = catalog_id
 else:
     die_unverified(want, config)
@@ -306,32 +291,53 @@ def std_level(s):
     low = w.lower()
     return low if low in THINKING_LEVELS else w
 
-if "thinking" in chosen:
-    raw_thinking = chosen["thinking"]
-    if not isinstance(raw_thinking, str) or not raw_thinking.strip() or has_bad_char(raw_thinking):
-        die_unverified(want, config)
-    want_thinking = std_level(raw_thinking)
-elif "thinking_levels" in chosen:
-    raw_levels = chosen["thinking_levels"]
-    if not isinstance(raw_levels, list):
-        die_unverified(want, config)
-    levels = []
-    seen_lvls = set()
-    for lvl in raw_levels:
-        if not isinstance(lvl, str) or not lvl.strip() or has_bad_char(lvl):
+def resolve_thinking(merged):
+    if "thinking" in merged:
+        raw_thinking = merged["thinking"]
+        if not isinstance(raw_thinking, str) or not raw_thinking.strip() or has_bad_char(raw_thinking):
             die_unverified(want, config)
-        norm = std_level(lvl)
-        if norm not in seen_lvls:
-            seen_lvls.add(norm)
-            levels.append(norm)
-    if not levels:
-        levels = ["off"]
-    if seen_lvls != DEFAULT_THINKING_LEVELS:
-        want_thinking = "high" if "high" in levels else levels[-1]
-    else:
-        want_thinking = ""
-else:
-    want_thinking = ""
+        return std_level(raw_thinking)
+    if "thinking_levels" in merged:
+        raw_levels = merged["thinking_levels"]
+        if not isinstance(raw_levels, list):
+            die_unverified(want, config)
+        levels = []
+        seen_lvls = set()
+        for lvl in raw_levels:
+            if not isinstance(lvl, str) or not lvl.strip() or has_bad_char(lvl):
+                die_unverified(want, config)
+            norm = std_level(lvl)
+            if norm not in seen_lvls:
+                seen_lvls.add(norm)
+                levels.append(norm)
+        if not levels:
+            levels = ["off"]
+        if seen_lvls != DEFAULT_THINKING_LEVELS:
+            return "high" if "high" in levels else levels[-1]
+        return ""
+    return ""
+
+view_thinkings = set()
+for view in catalog_views:
+    claims = {}
+    for mid, aliases in view:
+        if mid not in model_keys:
+            continue
+        for alias in aliases:
+            if isinstance(alias, str) and alias.strip() and alias != mid and alias not in model_keys:
+                claims.setdefault(alias, set()).add(mid)
+    src_aliases = sorted(
+        k
+        for k, r in by_key.items()
+        if not defines_model(r) and claims.get(k) == {target}
+    )
+    merged = {}
+    for src in reversed([target, *src_aliases]):
+        merged.update(by_key[src])
+    view_thinkings.add(resolve_thinking(merged))
+if len(view_thinkings) > 1:
+    die_unverified(want, config)
+want_thinking = next(iter(view_thinkings))
 if emit_route:
     sys.stdout.write(
         want + "\n" + target + "\n" + chosen["name"] + "\n" + want_catalog + "\n" + want_thinking + "\n"

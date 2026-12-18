@@ -1434,5 +1434,83 @@ before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$ws_name_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 
+# A partial alias row declaring 0 prices must not complete a canonical row missing prices.
+unpriced_canon="$VB/unpriced-canon"; mkdir -p "$unpriced_canon"
+cat > "$unpriced_canon/config.toml" <<'EOF'
+[[models]]
+name = "mistral-large-4-0"
+alias = "mistral-large-4-0"
+provider = "mistral"
+
+[[models]]
+alias = "mistral-large-4"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$unpriced_canon/model_catalog_cache.json" <<'EOF'
+{"acct":{"payload":{"models":[{"id":"mistral-large-4-0","aliases":["mistral-large-4"]}]}}}
+EOF
+for uc_req in mistral-large-4-0 mistral-large-4; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$unpriced_canon" bash "$VIBE_RUN" --mode implement --model "$uc_req" --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Cross-account alias settings that disagree on inherited thinking must fail closed before launch.
+xacct_merge="$VB/xacct-merge"; mkdir -p "$xacct_merge"
+cat > "$xacct_merge/config.toml" <<'EOF'
+active_model = "mistral-5-0-flash"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+alias = "alias-a"
+thinking = "low"
+
+[[models]]
+alias = "alias-b"
+thinking = "medium"
+EOF
+cat > "$xacct_merge/model_catalog_cache.json" <<'EOF'
+{
+  "acct-1":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["alias-a"]}]}},
+  "acct-2":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["alias-b"]}]}}
+}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$xacct_merge" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# User-configured catalog_model_aliases must fail closed before launch.
+cat_map_override="$VB/cat-map-override"; mkdir -p "$cat_map_override"
+cat > "$cat_map_override/config.toml" <<'EOF'
+active_model = "mistral-5-0-flash"
+catalog_model_aliases = { "mistral-5-0-flash" = ["local"] }
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+alias = "local"
+thinking = "medium"
+EOF
+for cm_req in default mistral-5-0-flash; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$cat_map_override" bash "$VIBE_RUN" --mode implement --model "$cm_req" --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 
