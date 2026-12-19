@@ -1518,6 +1518,72 @@ for xloc_m in mistral-5-0-flash mistral-5-flash custom-flash; do
   vibe_same_calls "$before"
 done
 
+# Alternative Mistral 5 spellings fail closed on higher_plan and cross-account catalog conflicts even when catalog aliases are absent.
+xacct_alt="$VB/xacct-alt"; mkdir -p "$xacct_alt"
+cat > "$xacct_alt/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-flash"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-flash-5-0"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-nano"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-nano-5-0"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$xacct_alt/model_catalog_cache.json" <<EOF
+{
+  "acct-1":{"stored_at_timestamp":$xacct_now,"payload":{"models":[
+    {"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}},
+    {"id":"mistral-5-0-nano","label":"Mistral 5 Nano","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}
+  ]}},
+  "acct-2":{"stored_at_timestamp":$xacct_now,"payload":{"models":[
+    {"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","medium"]}},
+    {"id":"mistral-5-0-nano","label":"Mistral 5 Nano","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","medium"]}}
+  ]}}
+}
+EOF
+for alt_m in mistral-5-flash mistral-flash-5-0 mistral-5-nano mistral-nano-5-0; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$xacct_alt" bash "$VIBE_RUN" --mode implement --model "$alt_m" --effort low --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+lock_alt="$VB/lock-alt"; mkdir -p "$lock_alt"
+cp "$xacct_alt/config.toml" "$lock_alt/config.toml"
+cat > "$lock_alt/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[
+  {"id":"mistral-5-0-flash","label":"Flash","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"parameters":{"reasoning":["low","high","max"]}},
+  {"id":"mistral-5-0-nano","label":"Nano","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"parameters":{"reasoning":["low","high","max"]}}
+]}}}
+EOF
+for alt_m in mistral-5-flash mistral-flash-5-0 mistral-5-nano mistral-nano-5-0; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$lock_alt" bash "$VIBE_RUN" --mode implement --model "$alt_m" --effort low --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
 # User-configured catalog_model_aliases must fail closed before launch without any partial rows.
 cat_map_override="$VB/cat-map-override"; mkdir -p "$cat_map_override"
 cat > "$cat_map_override/config.toml" <<'EOF'

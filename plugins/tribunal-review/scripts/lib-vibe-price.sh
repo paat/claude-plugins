@@ -366,6 +366,10 @@ if not trusted(catalog, True):
     die_unverified(want, config)
 THINKING_LEVELS = {"off", "low", "medium", "high", "xhigh", "max"}
 DEFAULT_THINKING_LEVELS = {"off", "low", "medium", "high", "max"}
+M5_FAMILIES = (
+    ("mistral-5-flash", "mistral-5-0-flash", "mistral-flash-5-0"),
+    ("mistral-5-nano", "mistral-5-0-nano", "mistral-nano-5-0"),
+)
 
 def has_bad_char(s):
     return any(
@@ -626,13 +630,27 @@ if prices[0] != 0 or prices[1] != 0 or prices[2] != 0:
 want_catalog = lookup_catalog(chosen["name"]) or ""
 if has_bad_char(want_catalog):
     die_unverified(want, config)
+check_ids = []
+seen_chk = set()
+for raw_id in (target, chosen["name"], want_catalog):
+    if raw_id and raw_id not in seen_chk:
+        seen_chk.add(raw_id)
+        check_ids.append(raw_id)
+    if raw_id:
+        low_id = raw_id.lower()
+        for fam in M5_FAMILIES:
+            if low_id in fam:
+                for member in fam:
+                    if member not in seen_chk:
+                        seen_chk.add(member)
+                        check_ids.append(member)
 for cat_base in catalog_cat_bases:
-    for chk_id in (target, chosen["name"], want_catalog):
-        if chk_id and cat_base.get(chk_id, {}).get("locked"):
+    for chk_id in check_ids:
+        if cat_base.get(chk_id, {}).get("locked"):
             die_unverified(want, config)
 
-for cat_id in (target, chosen["name"], want_catalog):
-    if cat_id and len({resolve_thinking(cat_base.get(cat_id, {})) for cat_base in catalog_cat_bases}) > 1:
+for cat_id in check_ids:
+    if len({resolve_thinking(cat_base.get(cat_id, {})) for cat_base in catalog_cat_bases}) > 1:
         die_unverified(want, config)
 local_thinking = resolve_thinking(chosen)
 cat_thinkings = {resolve_thinking({**cat_base.get(target, {}), **chosen}) for cat_base in catalog_cat_bases}

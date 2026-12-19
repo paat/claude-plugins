@@ -2356,6 +2356,79 @@ EOF
       [ "$3" = "$4" ]' _ "$xloc_rc" "$work/xacctlocal-$xloc_m.json" "$before" "$(calls_n)"
   done
 
+  # Round-32: all four alternative Mistral 5 spellings fail closed on higher_plan and cross-account conflicts even when catalog aliases are absent.
+  mkdir -p "$work/altfam-lock" "$work/altfam-xacct"
+  cat > "$work/altfam-lock/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-flash"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-flash-5-0"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-nano"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-nano-5-0"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cp "$work/altfam-lock/config.toml" "$work/altfam-xacct/config.toml"
+  cat > "$work/altfam-lock/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[
+  {"id":"mistral-5-0-flash","label":"Flash","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"parameters":{"reasoning":["low","high","max"]}},
+  {"id":"mistral-5-0-nano","label":"Nano","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"parameters":{"reasoning":["low","high","max"]}}
+]}}}
+EOF
+  cat > "$work/altfam-xacct/model_catalog_cache.json" <<EOF
+{
+  "acct-1":{"stored_at_timestamp":$xacct_now,"payload":{"models":[
+    {"id":"mistral-5-0-flash","label":"Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}},
+    {"id":"mistral-5-0-nano","label":"Nano","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}
+  ]}},
+  "acct-2":{"stored_at_timestamp":$xacct_now,"payload":{"models":[
+    {"id":"mistral-5-0-flash","label":"Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","medium"]}},
+    {"id":"mistral-5-0-nano","label":"Nano","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","medium"]}}
+  ]}}
+}
+EOF
+  for alt_m in mistral-5-flash mistral-flash-5-0 mistral-5-nano mistral-nano-5-0; do
+    al_rc=0; env VIBE_HOME="$work/altfam-lock" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route "$2" "" low' _ "$PLUGIN_ROOT" "$alt_m" >/dev/null 2>&1 || al_rc=$?
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/altfam-lock" TRIBUNAL_VIBE_MODEL="$alt_m" \
+      TRIBUNAL_VIBE_EFFORT=low TRIBUNAL_BASE_REF=HEAD~1 > "$work/altlock-$alt_m.json" 2>/dev/null || true
+    tr_check "alias-less catalog higher_plan blocks alternative spelling ($alt_m)" bash -c '
+      [ "$1" -ne 0 ] &&
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$2" >/dev/null &&
+      [ "$3" = "$4" ]' _ "$al_rc" "$work/altlock-$alt_m.json" "$before" "$(calls_n)"
+    ax_rc=0; env VIBE_HOME="$work/altfam-xacct" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route "$2" "" low' _ "$PLUGIN_ROOT" "$alt_m" >/dev/null 2>&1 || ax_rc=$?
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/altfam-xacct" TRIBUNAL_VIBE_MODEL="$alt_m" \
+      TRIBUNAL_VIBE_EFFORT=low TRIBUNAL_BASE_REF=HEAD~1 > "$work/altxacct-$alt_m.json" 2>/dev/null || true
+    tr_check "alias-less cross-account conflict blocks alternative spelling ($alt_m)" bash -c '
+      [ "$1" -ne 0 ] &&
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$2" >/dev/null &&
+      [ "$3" = "$4" ]' _ "$ax_rc" "$work/altxacct-$alt_m.json" "$before" "$(calls_n)"
+  done
+
   plugin="$work/plugin"; collection="$work/collection"
   mkdir -p "$plugin/scripts" "$plugin/schemas" "$plugin/.claude-plugin" "$plugin/integrity" "$work/gh"
   cp "$PLUGIN_ROOT/scripts/collect-review-evidence.sh" "$PLUGIN_ROOT/scripts/"collector-*.sh "$plugin/scripts/"
