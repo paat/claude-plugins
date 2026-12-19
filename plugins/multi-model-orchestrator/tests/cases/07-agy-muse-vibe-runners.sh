@@ -6,7 +6,7 @@ mmo_ensure_agy_stub
 
 out="$(printf 'make f say two\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 2>"$AG/err")" || fail "run-agy implement succeeds: $(cat "$AG/err")"
 contains "$AG/calls/call.0.args" '--dangerously-skip-permissions' 'agy implement runs YOLO'
-exact_line "$AG/calls/call.0.args" 'gemini-4-hydrogen-medium' 'agy encodes the effort in the model id'
+exact_line "$AG/calls/call.0.args" 'gemini-helium-medium' 'agy encodes the effort in the model id'
 # The default must be a catalog model: retired Flash as a default fails every direct call.
 rc=0; printf 'x\n' | "${agy_env[@]}" MMO_AGY_MODEL=gemini-3.8-flash bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 >/dev/null 2>"$AG/flash-err" || rc=$?
 [ "$rc" -eq 2 ] && grep -qF 'unsupported model gemini-3.8-flash' "$AG/flash-err" || fail "retired Flash default is rejected (rc=$rc): $(cat "$AG/flash-err")"
@@ -33,7 +33,7 @@ rc=0; printf 'review it\n' | "${agy_env[@]}" STUB_AGY_TOUCH="$AR/f.txt" bash "$A
 printf 'two\n' > "$AR/f.txt"
 rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_RESPONSE='looks fine' bash "$AGY_RUN" --mode review --repo "$AR" --base HEAD --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
 [ "$rc" -eq 6 ] || fail "an agy review without a verdict exits 6 (got $rc)"
-rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-4-hydrogen-medium bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
+rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-helium-medium bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
 [ "$rc" -eq 75 ] || fail "an agy quota error exits 75 (got $rc)"
 contains "$AG/err" 'failure=limit' 'agy quota error is reported as a plan limit'
 for bad in '--mode review' '--mode implement --base HEAD' '--mode implement --effort xhigh' '--mode implement --model gemini-3.1-pro' '--mode review --base --output=x'; do
@@ -57,6 +57,13 @@ done
 rc=0; printf 'x\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --model gemini-4-carbon --effort xhigh --repo "$AR" >/dev/null 2>&1 || rc=$?
 [ "$rc" -eq 2 ] || fail "Carbon rejects unsupported xhigh effort (got $rc)"
 pass 'run-agy: Argon forwards each supported effort and rejects unsupported effort'
+for level in low medium high; do
+  levels_n="$(find "$AG/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
+  printf 'bounded task\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --model gemini-helium --effort "$level" --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" \
+    || fail "run-agy accepts Helium at $level: $(cat "$AG/err")"
+  exact_line "$AG/calls/call.${levels_n}.args" "gemini-helium-$level" 'Helium model and selected effort reach the CLI'
+done
+pass 'run-agy: Helium forwards each supported effort'
 hydrogen_n="$(find "$AG/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
 printf 'bounded task\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --model gemini-4-hydrogen --effort high --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" \
   || fail "run-agy accepts Hydrogen: $(cat "$AG/err")"
@@ -101,7 +108,7 @@ for failure in 'Individual quota reached. Please upgrade your subscription to in
   expected_rc=1; expected_failure=''
   case "$failure" in Individual*) expected_rc=75; expected_failure=limit ;; 401*) expected_rc=77; expected_failure=auth ;; esac
   rc=0
-  printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-4-hydrogen-medium STUB_AGY_EXIT=3 STUB_AGY_FAIL_MESSAGE="$failure" \
+  printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-helium-medium STUB_AGY_EXIT=3 STUB_AGY_FAIL_MESSAGE="$failure" \
     bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
   [ "$rc" -eq "$expected_rc" ] || fail "agy exit 3 with '$failure': got $rc, expected $expected_rc"
   contains "$AG/err" "run-agy: exit=$expected_rc" 'agy reports the classified exit'
@@ -306,6 +313,41 @@ for vibe_bad in "--model mistral-large-4-0 --effort max" "--model mistral-large-
   # shellcheck disable=SC2086
   vibe_rc 2 bash "$VIBE_RUN" --mode implement $vibe_bad --repo "$VR" --timeout 30
   contains "$VB/err" 'is rejected by Mistral Large 4' "vibe names the Large 4 effort rejection: $vibe_bad"
+done
+# Mistral 5 models accept default, low, high, max and reject off, medium, xhigh.
+for m5 in mistral-5-flash mistral-5-0-flash mistral-5-nano mistral-5-0-nano; do
+  for m5_ok in default low high max; do
+    vibe_rc 0 bash "$VIBE_RUN" --mode implement --model "$m5" --effort "$m5_ok" --repo "$VR" --timeout 30
+  done
+  for m5_bad in off medium xhigh; do
+    vibe_rc 2 bash "$VIBE_RUN" --mode implement --model "$m5" --effort "$m5_bad" --repo "$VR" --timeout 30
+    contains "$VB/err" 'is rejected by Mistral 5' "vibe names the Mistral 5 effort rejection: $m5 $m5_bad"
+  done
+done
+mkdir -p "$VB/cathome"
+cat > "$VB/cathome/config.toml" <<'EOF'
+active_model = "mistral-5-flash"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat_fresh_ts="$(date +%s)"
+cat > "$VB/cathome/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_fresh_ts,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"aliases":["mistral-5-flash"],"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+for cat_req in default mistral-5-flash; do
+  cat_n="$(find "$VB/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
+  printf 'x\n' | env -u MMO_VIBE_MODEL -u MMO_VIBE_EFFORT -u MMO_VIBE_MAX_TURNS PATH="$VB/bin:$PATH" \
+    VIBE_HOME="$VB/cathome" STUB_VIBE_CALLS="$VB/calls" STUB_VIBE_ACTIVE=mistral-5-0-flash \
+    bash "$VIBE_RUN" --mode implement --model "$cat_req" --repo "$VR" --timeout 30 >/dev/null 2>"$VB/err" \
+    || fail "run-vibe pins verified key for $cat_req: $(cat "$VB/err")"
+  exact_line "$VB/calls/call.${cat_n}.args" '--model' "run-vibe passes --model for catalog-resolved $cat_req"
+  exact_line "$VB/calls/call.${cat_n}.args" 'mistral-5-0-flash' "run-vibe pins verified row key for $cat_req"
 done
 vibe_rc 0 bash "$VIBE_RUN" --mode implement --model mistral-medium-3.5 --effort max --repo "$VR" --timeout 30
 # default passes no --model: the configured model decides, so the level passes through.
@@ -573,14 +615,15 @@ input_price = 0
 output_price = 0
 cached_input_price = 0
 EOF
-cat > "$cat_home/model_catalog_cache.json" <<'EOF'
-[
-  {"payload": {"models": [{"id": "catalog-id", "aliases": ["catalog-alias"]}]}}
-]
+cat_list_ts="$(date +%s)"
+cat > "$cat_home/model_catalog_cache.json" <<EOF
+{
+  "acct": {"stored_at_timestamp": $cat_list_ts, "payload": {"models": [{"id": "catalog-id", "label": "Catalog ID", "capabilities": {"function_calling": true}, "aliases": ["catalog-alias"]}]}}
+}
 EOF
 before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$cat_home" bash "$VIBE_RUN" --mode implement --model catalog-alias --repo "$VR" --timeout 30
-exact_line "$VB/calls/call.${before}.args" 'catalog-alias' 'catalog-cache alias links to the zero-priced entry'
+exact_line "$VB/calls/call.${before}.args" 'catalog-id' 'catalog-cache alias pins the zero-priced entry key'
 
 half="$VB/half-home"; mkdir -p "$half"
 cat > "$half/config.toml" <<'EOF'
@@ -1054,13 +1097,14 @@ input_price = 0
 output_price = 0
 cached_input_price = 0
 EOF
-cat > "$acct_free/model_catalog_cache.json" <<'EOF'
-{"acct-1": {"stored_at_timestamp": 1700000000, "payload": {"models": [{"id": "catalog-id", "aliases": ["acct-alias"]}]}}}
+acct_ts="$(date +%s)"
+cat > "$acct_free/model_catalog_cache.json" <<EOF
+{"acct-1": {"stored_at_timestamp": $acct_ts, "payload": {"models": [{"id": "catalog-id", "label": "Catalog ID", "capabilities": {"function_calling": true}, "aliases": ["acct-alias"]}]}}}
 EOF
 before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$acct_free" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
 [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'account-keyed catalog alias did not launch the zero-priced row'
-exact_line "$VB/calls/call.${before}.args" 'acct-alias' 'account-keyed catalog alias reaches vibe'
+exact_line "$VB/calls/call.${before}.args" 'catalog-id' 'account-keyed catalog alias pins the zero-priced entry key'
 
 acct_paid="$VB/acct-paid-home"; mkdir -p "$acct_paid"
 cat > "$acct_paid/config.toml" <<'EOF'
@@ -1072,8 +1116,8 @@ input_price = 0.5
 output_price = 1.5
 cached_input_price = 0
 EOF
-cat > "$acct_paid/model_catalog_cache.json" <<'EOF'
-{"acct-1": {"stored_at_timestamp": 1700000000, "payload": {"models": [{"id": "paid-id", "aliases": ["paid-acct-alias"]}]}}}
+cat > "$acct_paid/model_catalog_cache.json" <<EOF
+{"acct-1": {"stored_at_timestamp": $acct_ts, "payload": {"models": [{"id": "paid-id", "label": "Paid ID", "capabilities": {"function_calling": true}, "aliases": ["paid-acct-alias"]}]}}}
 EOF
 before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$acct_paid" bash "$VIBE_RUN" --mode implement --model paid-acct-alias --repo "$VR" --timeout 30
@@ -1106,10 +1150,10 @@ input_price = 0
 output_price = 0
 cached_input_price = 0
 EOF
-cat > "$acct_conflict/model_catalog_cache.json" <<'EOF'
+cat > "$acct_conflict/model_catalog_cache.json" <<EOF
 {
-  "acct-1": {"stored_at_timestamp": 1700000000, "payload": {"models": [{"id": "id-a", "aliases": ["shared-alias"]}]}},
-  "acct-2": {"stored_at_timestamp": 1700000001, "payload": {"models": [{"id": "id-b", "aliases": ["shared-alias"]}]}}
+  "acct-1": {"stored_at_timestamp": $acct_ts, "payload": {"models": [{"id": "id-a", "label": "ID A", "capabilities": {"function_calling": true}, "aliases": ["shared-alias"]}]}},
+  "acct-2": {"stored_at_timestamp": $acct_ts, "payload": {"models": [{"id": "id-b", "label": "ID B", "capabilities": {"function_calling": true}, "aliases": ["shared-alias"]}]}}
 }
 EOF
 before="$(vibe_calls)"
@@ -1224,5 +1268,1945 @@ if locale -a 2>/dev/null | grep -qiE '^tr_TR\.utf-?8$'; then
   [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'tr_TR vibe_active_model did not launch the free route'
   vibe_assert_scrubbed_name 'tr_TR vibe_active_model' '^vibe_active_model='
 fi
+
+# Alias / active_model resolution to Mistral 5 must still reject off/medium/xhigh.
+m5_alias_home="$VB/m5-alias-home"; mkdir -p "$m5_alias_home"
+cat > "$m5_alias_home/config.toml" <<'EOF'
+active_model = "custom-m5"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "custom-m5"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+for m5_via in default custom-m5; do
+  for m5_bad in off medium xhigh; do
+    before="$(vibe_calls)"
+    vibe_rc 2 env VIBE_HOME="$m5_alias_home" bash "$VIBE_RUN" --mode implement --model "$m5_via" --effort "$m5_bad" --repo "$VR" --timeout 30
+    contains "$VB/err" 'is rejected by Mistral 5' "run-vibe rejects $m5_bad via $m5_via resolved to Mistral 5"
+    vibe_same_calls "$before"
+  done
+  before="$(vibe_calls)"
+  vibe_rc 0 env VIBE_HOME="$m5_alias_home" bash "$VIBE_RUN" --mode implement --model "$m5_via" --effort high --repo "$VR" --timeout 30
+  [ "$(vibe_calls)" = "$((before + 1))" ] || fail "run-vibe allows high via $m5_via resolved to Mistral 5"
+done
+
+# Mixed config rows with invalid alias-less fallback keys must be refused across the entire config.
+for bad_name_case in \
+  '# missing name' \
+  'name = ""' \
+  'name = "   "' \
+  'name = 123'
+do
+  bad_name_home="$(mktemp -d "$VB/badname.XXXXXX")"
+  cat > "$bad_name_home/config.toml" <<EOF
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+$bad_name_case
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$bad_name_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Inherited thinking in [[models]] on Mistral 5 must fail when default effort is kept, and pass when overridden.
+for inh_bad in medium xhigh off default; do
+  inh_home="$(mktemp -d "$VB/inhbad.XXXXXX")"
+  cat > "$inh_home/config.toml" <<EOF
+active_model = "local-m5"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "local-m5"
+provider = "mistral"
+thinking = "$inh_bad"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 2 env VIBE_HOME="$inh_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+  contains "$VB/err" 'is rejected by Mistral 5' "run-vibe rejects inherited thinking=$inh_bad on Mistral 5"
+  vibe_same_calls "$before"
+  vibe_rc 0 env VIBE_HOME="$inh_home" bash "$VIBE_RUN" --mode implement --effort high --repo "$VR" --timeout 30
+  [ "$(vibe_calls)" = "$((before + 1))" ] || fail "run-vibe explicit --effort high overrides inherited thinking=$inh_bad"
+done
+
+# Ambiguous catalog match for configured backend name must fail closed before launch.
+ambig_backend_home="$VB/ambig-backend-home"; mkdir -p "$ambig_backend_home"
+cat > "$ambig_backend_home/config.toml" <<'EOF'
+[[models]]
+name = "shared-backend"
+alias = "local-review"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+ambig_ts="$(date +%s)"
+cat > "$ambig_backend_home/model_catalog_cache.json" <<EOF
+{
+  "acct-1":{"stored_at_timestamp":$ambig_ts,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"aliases":["shared-backend"]}]}},
+  "acct-2":{"stored_at_timestamp":$ambig_ts,"payload":{"models":[{"id":"mistral-5-0-nano","label":"Mistral 5 Nano","capabilities":{"function_calling":true},"aliases":["shared-backend"]}]}}
+}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$ambig_backend_home" bash "$VIBE_RUN" --mode implement --model local-review --effort medium --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Non-table entries in models = [...] must fail the zero-spend gate across the config.
+nontable_home="$VB/nontable-home"; mkdir -p "$nontable_home"
+cat > "$nontable_home/config.toml" <<'EOF'
+models = [123, { name = "mistral-5-0-flash", alias = "mistral-5-flash", provider = "mistral", input_price = 0, output_price = 0, cached_input_price = 0 }]
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$nontable_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Partial [[models]] rows lacking name or provider must fail closed across the entire config.
+cat_merge_home="$VB/cat-merge-home"; mkdir -p "$cat_merge_home"
+cat > "$cat_merge_home/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+alias = "mistral-5-flash"
+thinking = "medium"
+EOF
+cat > "$cat_merge_home/model_catalog_cache.json" <<'EOF'
+{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
+EOF
+for cat_merge_req in mistral-5-0-flash mistral-5-flash; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$cat_merge_home" bash "$VIBE_RUN" --mode implement --model "$cat_merge_req" --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Curated thinking_levels default (["low", "medium"] -> medium) must be caught when CLI thinking is omitted.
+tlevels_home="$VB/tlevels-home"; mkdir -p "$tlevels_home"
+cat > "$tlevels_home/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+thinking_levels = ["low", "medium"]
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 2 env VIBE_HOME="$tlevels_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+contains "$VB/err" 'is rejected by Mistral 5' 'run-vibe rejects curated thinking_levels defaulting to medium on Mistral 5'
+vibe_same_calls "$before"
+vibe_rc 0 env VIBE_HOME="$tlevels_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'run-vibe allows --effort high overriding curated thinking_levels default'
+
+# Whitespace-only backend name must fail the zero-spend gate even with a valid alias.
+ws_name_home="$VB/ws-name-home"; mkdir -p "$ws_name_home"
+cat > "$ws_name_home/config.toml" <<'EOF'
+[[models]]
+name = "   "
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$ws_name_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Another complete row declaring 0 prices must not complete a canonical row missing prices.
+unpriced_canon="$VB/unpriced-canon"; mkdir -p "$unpriced_canon"
+cat > "$unpriced_canon/config.toml" <<'EOF'
+[[models]]
+name = "mistral-large-4-0"
+alias = "mistral-large-4-0"
+provider = "mistral"
+
+[[models]]
+name = "mistral-large-4-0"
+alias = "mistral-large-4"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$unpriced_canon" bash "$VIBE_RUN" --mode implement --model mistral-large-4-0 --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Cross-account reasoning defaults that disagree (high vs medium) must fail closed before launch.
+xacct_now="$(date +%s)"
+xacct_merge="$VB/xacct-merge"; mkdir -p "$xacct_merge"
+cat > "$xacct_merge/config.toml" <<'EOF'
+active_model = "mistral-5-0-flash"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$xacct_merge/model_catalog_cache.json" <<EOF
+{
+  "acct-1":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}},
+  "acct-2":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","medium"]}}]}}
+}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$xacct_merge" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Cross-account reasoning defaults that disagree still fail closed even when local config sets thinking = "low" or passes --effort low.
+xacct_local="$VB/xacct-local"; mkdir -p "$xacct_local"
+cat > "$xacct_local/config.toml" <<'EOF'
+active_model = "mistral-5-0-flash"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "custom-flash"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cp "$xacct_merge/model_catalog_cache.json" "$xacct_local/model_catalog_cache.json"
+for xloc_m in mistral-5-0-flash mistral-5-flash custom-flash; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$xacct_local" bash "$VIBE_RUN" --mode implement --model "$xloc_m" --effort low --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Alternative Mistral 5 spellings fail closed on higher_plan and cross-account catalog conflicts even when catalog aliases are absent.
+xacct_alt="$VB/xacct-alt"; mkdir -p "$xacct_alt"
+cat > "$xacct_alt/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-flash"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-flash-5-0"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-nano"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-nano-5-0"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$xacct_alt/model_catalog_cache.json" <<EOF
+{
+  "acct-1":{"stored_at_timestamp":$xacct_now,"payload":{"models":[
+    {"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}},
+    {"id":"mistral-5-0-nano","label":"Mistral 5 Nano","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}
+  ]}},
+  "acct-2":{"stored_at_timestamp":$xacct_now,"payload":{"models":[
+    {"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","medium"]}},
+    {"id":"mistral-5-0-nano","label":"Mistral 5 Nano","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","medium"]}}
+  ]}}
+}
+EOF
+for alt_m in mistral-5-flash mistral-flash-5-0 mistral-5-nano mistral-nano-5-0; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$xacct_alt" bash "$VIBE_RUN" --mode implement --model "$alt_m" --effort low --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+lock_alt="$VB/lock-alt"; mkdir -p "$lock_alt"
+cp "$xacct_alt/config.toml" "$lock_alt/config.toml"
+cat > "$lock_alt/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[
+  {"id":"mistral-5-0-flash","label":"Flash","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"parameters":{"reasoning":["low","high","max"]}},
+  {"id":"mistral-5-0-nano","label":"Nano","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"parameters":{"reasoning":["low","high","max"]}}
+]}}}
+EOF
+for alt_m in mistral-5-flash mistral-flash-5-0 mistral-5-nano mistral-nano-5-0; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$lock_alt" bash "$VIBE_RUN" --mode implement --model "$alt_m" --effort low --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Malformed local [[models]] parameters rejected by Vibe schema (max_context_length=0, temperature=[], top_p=2) fail closed.
+for bad_kv in 'max_context_length = 0' 'temperature = []' 'top_p = 2'; do
+  bad_tag="${bad_kv%% *}"
+  bad_home="$VB/badfield-$bad_tag"; mkdir -p "$bad_home"
+  cat > "$bad_home/config.toml" <<EOF
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+$bad_kv
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$bad_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Negative prices on an unselected row and invalid [[providers]] backend (openai) fail closed.
+for neg_f in input_price output_price cached_input_price; do
+  neg_home="$VB/neg-$neg_f"; mkdir -p "$neg_home"
+  cat > "$neg_home/config.toml" <<EOF
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "other-free"
+alias = "other-free"
+provider = "mistral"
+$neg_f = -1
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$neg_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+bad_prov_home="$VB/bad-prov-backend"; mkdir -p "$bad_prov_home"
+cat > "$bad_prov_home/config.toml" <<'EOF'
+[[providers]]
+name = "custom-openai"
+api_base = "http://127.0.0.1:8080/v1"
+backend = "openai"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$bad_prov_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Round-35: invalid env_http_headers, top-level auto_compact_threshold=0, [vision_model] without supports_images,
+# negative catalog temperature with higher_plan, and unpinned active_model="" rules.
+for r35_kv in \
+  'hdrslash:[[providers]]\nname = "p1"\napi_base = "http://127.0.0.1:8080/v1"\nenv_http_headers = {"X/Foo" = "VALUE"}' \
+  'hdrdup:[[providers]]\nname = "p1"\napi_base = "http://127.0.0.1:8080/v1"\nenv_http_headers = {"X-Tag" = "A", "x-tag" = "B"}' \
+  'globalact:auto_compact_threshold = 0' \
+  'visionnosup:[vision_model]\nname = "mistral-5-0-flash"\nprovider = "mistral"\ninput_price = 0\noutput_price = 0\ncached_input_price = 0'; do
+  r35_tag="${r35_kv%%:*}"; r35_toml="${r35_kv#*:}"
+  r35_home="$VB/r35-$r35_tag"; mkdir -p "$r35_home"
+  printf '%b\n\n[[models]]\nname = "mistral-5-0-flash"\nalias = "mistral-5-flash"\nprovider = "mistral"\ninput_price = 0\noutput_price = 0\ncached_input_price = 0\n' "$r35_toml" > "$r35_home/config.toml"
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r35_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+negtemp_lock="$VB/r35-negtemp-lock"; mkdir -p "$negtemp_lock"
+cat > "$negtemp_lock/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$negtemp_lock/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Locked Neg Temp","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"parameters":{"temperature":-0.1,"reasoning":["low","high","max"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$negtemp_lock" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+unpinned_home="$VB/r35-unpinned"; mkdir -p "$unpinned_home"
+cat > "$unpinned_home/config.toml" <<'EOF'
+active_model = ""
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$unpinned_home" bash "$VIBE_RUN" --mode implement --model default --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+vibe_rc 0 env VIBE_HOME="$unpinned_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'unpinned active_model="" allows explicit zero-priced mistral-5-flash route'
+
+# Round-36: invalid global bounds (max_subagents=0, agent_max_output_tokens=-1) and unusable context/output limits fail closed.
+for r36_kv in \
+  'subagents0:max_subagents = 0' \
+  'agentout:-:agent_max_output_tokens = -1'; do
+  r36_tag="${r36_kv%%:*}"; r36_line="${r36_kv##*:}"
+  r36_home="$VB/r36-$r36_tag"; mkdir -p "$r36_home"
+  cat > "$r36_home/config.toml" <<EOF
+$r36_line
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r36_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+for r36_win_kv in \
+  'ctx8192:max_context_length = 8192' \
+  $'ctxeq:max_context_length = 16000\nmax_output_tokens = 16000' \
+  'defeq:max_output_tokens = 262144'; do
+  r36_wtag="${r36_win_kv%%:*}"; r36_wline="${r36_win_kv#*:}"
+  r36_whome="$VB/r36w-$r36_wtag"; mkdir -p "$r36_whome"
+  cat > "$r36_whome/config.toml" <<EOF
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+$r36_wline
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r36_whome" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+r36_ok="$VB/r36w-ok"; mkdir -p "$r36_ok"
+cat > "$r36_ok/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+max_context_length = 16000
+max_output_tokens = 8000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$r36_ok" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'usable max_context_length=16000 and max_output_tokens=8000 succeeds'
+
+# Round-37: undersized catalog max_context_length=8192, alias window mismatch with max_output_tokens=300000,
+# invalid [tools.bash] timeout pair, and invalid [tools.read_file] permission fail closed before launch.
+r37_cat8k="$VB/r37-cat8k"; mkdir -p "$r37_cat8k"
+cat > "$r37_cat8k/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$r37_cat8k/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Small Window","max_context_length":8192,"capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r37_cat8k" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r37_alias_win="$VB/r37-alias-win"; mkdir -p "$r37_alias_win"
+cat > "$r37_alias_win/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+max_output_tokens = 300000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$r37_alias_win/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Big Window","max_context_length":1048576,"capabilities":{"function_calling":true},"aliases":["mistral-5-flash"],"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r37_alias_win" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+for r37_tkv in \
+  'bashtime:[tools.bash]\ndefault_timeout = 60\nmax_timeout_seconds = 30' \
+  'rfperm:[tools.read_file]\npermission = "allow"'; do
+  r37_tag="${r37_tkv%%:*}"; r37_toml="${r37_tkv#*:}"
+  r37_thome="$VB/r37-$r37_tag"; mkdir -p "$r37_thome"
+  printf '%b\n\n[[models]]\nname = "mistral-5-0-flash"\nalias = "mistral-5-flash"\nprovider = "mistral"\ninput_price = 0\noutput_price = 0\ncached_input_price = 0\n' "$r37_toml" > "$r37_thome/config.toml"
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r37_thome" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Round-38: outside_workdir="always", max_images=0 / 4294967296, and generic api_style="openai-chat" fail closed.
+for r38_tag in outside_always maximg0 maximg_over generic_chat; do
+  r38_home="$VB/r38-$r38_tag"; mkdir -p "$r38_home"
+  case "$r38_tag" in
+    outside_always)
+      cat > "$r38_home/config.toml" <<'EOF'
+outside_workdir = "always"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+      ;;
+    maximg0)
+      cat > "$r38_home/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+max_images = 0
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+      ;;
+    maximg_over)
+      cat > "$r38_home/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+max_images = 4294967296
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+      ;;
+    generic_chat)
+      cat > "$r38_home/config.toml" <<'EOF'
+[[providers]]
+name = "custom-gen"
+api_base = "http://127.0.0.1:8080/v1"
+backend = "generic"
+api_style = "openai-chat"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "custom-gen"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+      ;;
+  esac
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r38_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Round-39: custom Mistral endpoints require enable_model_catalog=false, other-account 1M catalog cannot authorize 300k output,
+# vertex/bedrock adapter prerequisites, max_resident_sessions=-1, and vision_model adapter errors fail closed.
+r39_cust_on="$VB/r39-cust-cat-on"; mkdir -p "$r39_cust_on"
+cat > "$r39_cust_on/config.toml" <<'EOF'
+[[providers]]
+name = "mistral"
+api_base = "http://127.0.0.1:8080/v1"
+backend = "mistral"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r39_cust_on" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r39_cust_off="$VB/r39-cust-cat-off"; mkdir -p "$r39_cust_off"
+cat > "$r39_cust_off/config.toml" <<'EOF'
+enable_model_catalog = false
+
+[[providers]]
+name = "mistral"
+api_base = "http://127.0.0.1:8080/v1"
+backend = "mistral"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$r39_cust_off" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'custom Mistral endpoint succeeds when enable_model_catalog=false'
+
+r39_other_1m="$VB/r39-other-1m"; mkdir -p "$r39_other_1m"
+cat > "$r39_other_1m/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+max_output_tokens = 300000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$r39_other_1m/model_catalog_cache.json" <<EOF
+{"other-acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"1M Cat","max_context_length":1048576,"capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r39_other_1m" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+for r39_tag in vertex_noproj bedrock_nopath resident_neg vision_chat; do
+  r39_home="$VB/r39-$r39_tag"; mkdir -p "$r39_home"
+  case "$r39_tag" in
+    vertex_noproj)
+      cat > "$r39_home/config.toml" <<'EOF'
+[[providers]]
+name = "vtx"
+api_base = "https://us-central1-aiplatform.googleapis.com"
+backend = "generic"
+api_style = "vertex-anthropic"
+region = "us-central1"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "vtx"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+      ;;
+    bedrock_nopath)
+      cat > "$r39_home/config.toml" <<'EOF'
+[[providers]]
+name = "bdr"
+api_base = "https://bedrock-runtime.us-east-1.amazonaws.com"
+backend = "generic"
+api_style = "bedrock-anthropic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "bdr"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+      ;;
+    resident_neg)
+      cat > "$r39_home/config.toml" <<'EOF'
+max_resident_sessions = -1
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+      ;;
+    vision_chat)
+      cat > "$r39_home/config.toml" <<'EOF'
+[[providers]]
+name = "badvis"
+api_base = "http://127.0.0.1:8080/v1"
+backend = "generic"
+api_style = "openai-chat"
+
+[vision_model]
+name = "vis-m"
+provider = "badvis"
+supports_images = true
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+      ;;
+  esac
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r39_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Round-40 regressions: served model mismatch (active_model / model_name / multi-object export), real Flash stamp,
+# versioned Mistral 5 backend effort check, uncached KNOWN_MODELS 200k window, and invalid generic api_base port.
+vibe_rc 0 bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+contains "$VB/err" 'run-vibe: exit=0 model=mistral-5-flash ' 'run-vibe stamps actual Flash active_model rather than stub default'
+vibe_rc 7 STUB_VIBE_ACTIVE=mistral-large-4-0 bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_rc 7 STUB_VIBE_MODEL_NAME=other-model bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_rc 1 STUB_VIBE_RAW_EXPORT=$'{"outcome":"finished","config":{"active_model":"other"}}\n{"outcome":"finished","config":{"active_model":"mistral-5-flash"}}' \
+  bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+
+r40_ver="$VB/r40-ver"; mkdir -p "$r40_ver"
+cat > "$r40_ver/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash-2612"
+alias = "ver-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 2 env VIBE_HOME="$r40_ver" bash "$VIBE_RUN" --mode implement --model ver-flash --effort medium --repo "$VR" --timeout 30
+contains "$VB/err" 'is rejected by Mistral 5' 'versioned mistral-5-0-flash-2612 rejects medium effort'
+vibe_same_calls "$before"
+vibe_rc 0 env VIBE_HOME="$r40_ver" bash "$VIBE_RUN" --mode implement --model ver-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'versioned mistral-5-0-flash-2612 accepts high effort'
+
+r40_sonnet="$VB/r40-sonnet"; mkdir -p "$r40_sonnet"
+cat > "$r40_sonnet/config.toml" <<'EOF'
+[[models]]
+name = "claude-sonnet-4-5"
+alias = "claude-sonnet-4-5"
+provider = "mistral"
+max_output_tokens = 210000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r40_sonnet" bash "$VIBE_RUN" --mode implement --model claude-sonnet-4-5 --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r40_badurl="$VB/r40-badurl"; mkdir -p "$r40_badurl"
+cat > "$r40_badurl/config.toml" <<'EOF'
+[[providers]]
+name = "badurl"
+api_base = "https://example.invalid:bad/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badurl"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r40_badurl" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# User-configured catalog_model_aliases must fail closed before launch without any partial rows.
+cat_map_override="$VB/cat-map-override"; mkdir -p "$cat_map_override"
+cat > "$cat_map_override/config.toml" <<'EOF'
+active_model = "mistral-5-0-flash"
+catalog_model_aliases = { "mistral-5-0-flash" = ["local"] }
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+for cm_req in default mistral-5-0-flash; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$cat_map_override" bash "$VIBE_RUN" --mode implement --model "$cm_req" --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Unverified config.d/*.toml fragments must fail closed before launch.
+frag_home="$VB/frag-home"; mkdir -p "$frag_home/config.d"
+cat > "$frag_home/config.toml" <<'EOF'
+active_model = "mistral-5-0-flash"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$frag_home/config.d/01-override.toml" <<'EOF'
+compaction_model = "mistral-large-4-0"
+EOF
+for frag_req in default mistral-5-0-flash; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$frag_home" bash "$VIBE_RUN" --mode implement --model "$frag_req" --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Catalog parameters.reasoning default (["low","medium"] -> medium) must be caught when CLI thinking is omitted.
+cat_now="$(date +%s)"
+cat_reason_bad="$VB/cat-reason-bad"; mkdir -p "$cat_reason_bad"
+cat > "$cat_reason_bad/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$cat_reason_bad/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","medium"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 2 env VIBE_HOME="$cat_reason_bad" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+contains "$VB/err" 'is rejected by Mistral 5' 'run-vibe rejects catalog reasoning=["low","medium"] default when effort omitted'
+vibe_same_calls "$before"
+vibe_rc 0 env VIBE_HOME="$cat_reason_bad" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'run-vibe allows --effort high overriding catalog reasoning default'
+
+# Fresh catalog high with incompatible local thinking_levels=["low","medium"] must fail closed (uncached fallback -> medium).
+cat_reason_keep="$VB/cat-reason-keep"; mkdir -p "$cat_reason_keep"
+cat > "$cat_reason_keep/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+thinking_levels = ["low", "medium"]
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$cat_reason_keep/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$cat_reason_keep" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Disagreement between local thinking_levels=["low","max"] and fresh catalog reasoning=["low","high","max"]
+# only blocks omitted-effort default inheritance; explicit --effort low succeeds without launching twice on error.
+cat_reason_explicit="$VB/cat-reason-explicit"; mkdir -p "$cat_reason_explicit"
+cat > "$cat_reason_explicit/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+thinking_levels = ["low", "max"]
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$cat_reason_explicit/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$cat_reason_explicit" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+vibe_rc 0 env VIBE_HOME="$cat_reason_explicit" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --effort low --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'run-vibe allows explicit --effort low when local and catalog default thinking disagree'
+exact_line "$VB/calls/call.${before}.args" '--thinking' 'run-vibe passes --thinking on explicit effort'
+exact_line "$VB/calls/call.${before}.args" 'low' 'run-vibe passes --thinking low on explicit effort'
+
+# Fresh catalog high with no local thinking/thinking_levels succeeds without specifying --effort.
+cat_reason_ok="$VB/cat-reason-ok"; mkdir -p "$cat_reason_ok"
+cat > "$cat_reason_ok/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cp "$cat_reason_keep/model_catalog_cache.json" "$cat_reason_ok/model_catalog_cache.json"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$cat_reason_ok" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'run-vibe succeeds with fresh catalog high and no local thinking overrides'
+
+# enable_model_catalog = false skips catalog high and catches local thinking_levels=["low","medium"].
+cat_disabled_home="$VB/cat-disabled-home"; mkdir -p "$cat_disabled_home"
+cat > "$cat_disabled_home/config.toml" <<'EOF'
+enable_model_catalog = false
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+thinking_levels = ["low", "medium"]
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cp "$cat_reason_keep/model_catalog_cache.json" "$cat_disabled_home/model_catalog_cache.json"
+before="$(vibe_calls)"
+vibe_rc 2 env VIBE_HOME="$cat_disabled_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+contains "$VB/err" 'is rejected by Mistral 5' 'run-vibe ignores catalog high when enable_model_catalog=false'
+vibe_same_calls "$before"
+
+# Expired catalog cache falls back cleanly and catches local thinking_levels=["low","medium"].
+cat_expired_home="$VB/cat-expired-home"; mkdir -p "$cat_expired_home"
+cp "$cat_reason_keep/config.toml" "$cat_expired_home/config.toml"
+cat > "$cat_expired_home/model_catalog_cache.json" <<'EOF'
+{"acct":{"stored_at_timestamp":1,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 2 env VIBE_HOME="$cat_expired_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+contains "$VB/err" 'is rejected by Mistral 5' 'run-vibe ignores expired catalog cache and catches local medium'
+vibe_same_calls "$before"
+
+# Catalog entry with null/absent parameters.reasoning exports thinking="off", rejected on Mistral 5 unless overridden.
+cat_null_reason="$VB/cat-null-reason"; mkdir -p "$cat_null_reason"
+cp "$cat_reason_bad/config.toml" "$cat_null_reason/config.toml"
+cat > "$cat_null_reason/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 2 env VIBE_HOME="$cat_null_reason" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+contains "$VB/err" 'is rejected by Mistral 5' 'run-vibe rejects catalog default thinking=off when reasoning is omitted'
+vibe_same_calls "$before"
+vibe_rc 0 env VIBE_HOME="$cat_null_reason" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'run-vibe allows --effort high when catalog reasoning is omitted'
+
+# Unselected row with valid alias and whitespace-only backend name must still fail closed.
+unselected_blank_home="$VB/unselected-blank-home"; mkdir -p "$unselected_blank_home"
+cat > "$unselected_blank_home/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "   "
+alias = "other-alias"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$unselected_blank_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Migrated model ids (mistral-large-4-0-3, devstral-2) must fail closed in every position independently.
+for mig_id in mistral-large-4-0-3 devstral-2; do
+  # Position 1: active_model points to migrated id resolving via fresh catalog alias to zero-priced mistral-large-4-0.
+  mig_pin_home="$(mktemp -d "$VB/migpin.XXXXXX")"
+  cat > "$mig_pin_home/config.toml" <<EOF
+active_model = "$mig_id"
+
+[[models]]
+name = "mistral-large-4-0"
+alias = "mistral-large-4-0"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cat > "$mig_pin_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-large-4-0","label":"Mistral Large 4","capabilities":{"function_calling":true},"aliases":["$mig_id"],"parameters":{"reasoning":["low","medium","high"]}}]}}}
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$mig_pin_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+
+  # Position 2: unselected row uses migrated alias (name and active_model are non-migrated).
+  mig_alias_home="$(mktemp -d "$VB/migalias.XXXXXX")"
+  cat > "$mig_alias_home/config.toml" <<EOF
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-0-nano"
+alias = "$mig_id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$mig_alias_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+
+  # Position 3: unselected row uses migrated name (alias and active_model are non-migrated).
+  mig_name_home="$(mktemp -d "$VB/migname.XXXXXX")"
+  cat > "$mig_name_home/config.toml" <<EOF
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "$mig_id"
+alias = "other-free-alias"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$mig_name_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Expired catalog account entry must not resolve aliases (even when otherwise eligible).
+expired_alias_home="$VB/expired-alias-home"; mkdir -p "$expired_alias_home"
+cp "$acct_free/config.toml" "$expired_alias_home/config.toml"
+cat > "$expired_alias_home/model_catalog_cache.json" <<'EOF'
+{"acct-1":{"stored_at_timestamp":1,"payload":{"models":[{"id":"catalog-id","label":"Catalog ID","capabilities":{"function_calling":true},"aliases":["acct-alias"]}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$expired_alias_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+cat > "$expired_alias_home/model_catalog_cache.json" <<EOF
+{"acct-1":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"catalog-id","label":"Catalog ID","capabilities":{"function_calling":true},"aliases":["acct-alias"]}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$expired_alias_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'refreshing stored_at_timestamp restores eligible catalog alias'
+
+# Non-object list caches are ignored by Vibe keyed_json_cache and rejected fail closed (both stale and fresh).
+stale_list_home="$VB/stale-list-home"; mkdir -p "$stale_list_home"
+cp "$acct_free/config.toml" "$stale_list_home/config.toml"
+cat > "$stale_list_home/model_catalog_cache.json" <<'EOF'
+[{"stored_at_timestamp":1,"payload":{"models":[{"id":"catalog-id","label":"Catalog ID","capabilities":{"function_calling":true},"aliases":["acct-alias"]}]}}]
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$stale_list_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+cat > "$stale_list_home/model_catalog_cache.json" <<EOF
+[{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"catalog-id","label":"Catalog ID","capabilities":{"function_calling":true},"aliases":["acct-alias"]}]}}]
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$stale_list_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Legacy experimental_enable_model_catalog = false skips catalog high and catches local medium.
+exp_disabled_home="$VB/exp-disabled-home"; mkdir -p "$exp_disabled_home"
+cat > "$exp_disabled_home/config.toml" <<'EOF'
+experimental_enable_model_catalog = false
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+thinking_levels = ["low", "medium"]
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cp "$cat_reason_keep/model_catalog_cache.json" "$exp_disabled_home/model_catalog_cache.json"
+before="$(vibe_calls)"
+vibe_rc 2 env VIBE_HOME="$exp_disabled_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+contains "$VB/err" 'is rejected by Mistral 5' 'run-vibe honors migrated experimental_enable_model_catalog=false'
+vibe_same_calls "$before"
+
+# Catalog entry with requires skips catalog high and catches local thinking_levels=["low","medium"].
+req_cat_home="$VB/req-cat-home"; mkdir -p "$req_cat_home"
+cp "$cat_reason_keep/config.toml" "$req_cat_home/config.toml"
+cat > "$req_cat_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"requires":{"plan":"unknown"},"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 2 env VIBE_HOME="$req_cat_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+contains "$VB/err" 'is rejected by Mistral 5' 'run-vibe ignores catalog entry with requires and catches local medium'
+vibe_same_calls "$before"
+
+# Mixed-freshness cache (one fresh high account + one expired account) allows route when no local override exists.
+mixed_fresh_home="$VB/mixed-fresh-home"; mkdir -p "$mixed_fresh_home"
+cp "$cat_reason_ok/config.toml" "$mixed_fresh_home/config.toml"
+cat > "$mixed_fresh_home/model_catalog_cache.json" <<EOF
+{
+  "acct-fresh":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}},
+  "acct-expired":{"stored_at_timestamp":1,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","medium"]}}]}}
+}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$mixed_fresh_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'mixed-freshness cache ignores expired account and allows fresh route'
+
+# Catalog reasoning containing control characters (e.g. "\tmedium") must fail closed before launch.
+ctrl_reason_home="$VB/ctrl-reason-home"; mkdir -p "$ctrl_reason_home"
+cp "$cat_reason_ok/config.toml" "$ctrl_reason_home/config.toml"
+cat > "$ctrl_reason_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","\tmedium"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$ctrl_reason_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Ineligible catalog entries (function_calling=false, non-null requires, malformed aliases, parameters=null) must not authorize aliases.
+for inelig_json in \
+  '{"id":"catalog-id","label":"No Tools","capabilities":{"function_calling":false},"aliases":["acct-alias"]}' \
+  '{"id":"catalog-id","label":"Gated","capabilities":{"function_calling":true},"requires":{"plan":"unknown"},"aliases":["acct-alias"]}' \
+  '{"id":"catalog-id","label":"Bad Aliases","capabilities":{"function_calling":true},"aliases":["acct-alias",123]}' \
+  '{"id":"catalog-id","label":"Null Params","capabilities":{"function_calling":true},"parameters":null,"aliases":["acct-alias"]}'
+do
+  inelig_home="$(mktemp -d "$VB/inelig.XXXXXX")"
+  cp "$acct_free/config.toml" "$inelig_home/config.toml"
+  cat > "$inelig_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[$inelig_json]}}}
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$inelig_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Non-list parameters.reasoning, non-string elements, and stale/malformed legacy list caches fail closed.
+for bad_reason in '42' 'false' '{}' '"high\n"' '[123]'; do
+  br_home="$(mktemp -d "$VB/badreason.XXXXXX")"
+  cp "$cat_reason_ok/config.toml" "$br_home/config.toml"
+  cat > "$br_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":$bad_reason}}]}}}
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$br_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+legacy_bad_home="$VB/legacy-bad-home"; mkdir -p "$legacy_bad_home"
+cp "$cat_reason_ok/config.toml" "$legacy_bad_home/config.toml"
+cat > "$legacy_bad_home/model_catalog_cache.json" <<EOF
+[{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":42}}]}}]
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$legacy_bad_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Agent profiles (default_agent, agent_paths, $VIBE_HOME/agents/*.toml, <repo>/.vibe/agents/*.toml) fail closed before launch.
+prof_key_home="$VB/prof-key-home"; mkdir -p "$prof_key_home"
+cat > "$prof_key_home/config.toml" <<'EOF'
+default_agent = "custom"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$prof_key_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+agent_paths_home="$VB/agent-paths-home"; mkdir -p "$agent_paths_home"
+cat > "$agent_paths_home/config.toml" <<'EOF'
+agent_paths = ["/tmp/custom-agents"]
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$agent_paths_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+prof_dir_home="$VB/prof-dir-home"; mkdir -p "$prof_dir_home"
+cp "$acct_free/config.toml" "$prof_dir_home/config.toml"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$prof_dir_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'baseline catalog-id succeeds before agents profile'
+mkdir -p "$prof_dir_home/agents"
+printf 'thinking = "medium"\n' > "$prof_dir_home/agents/default.toml"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$prof_dir_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+mkdir -p "$VR/.vibe/agents"
+printf 'compaction_model = "mistral-large-4"\n' > "$VR/.vibe/agents/default.toml"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$acct_free" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+rm -rf "$VR/.vibe"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$acct_free" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'removing project .vibe/agents restores catalog-id route'
+
+# Malformed provider or thinking_levels on any row (even unselected or paired with thinking="high") fail closed.
+bad_unsel_prov="$VB/bad-unsel-prov"; mkdir -p "$bad_unsel_prov"
+cat > "$bad_unsel_prov/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-0-nano"
+alias = "other-free"
+provider = 123
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$bad_unsel_prov" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+bad_sel_levels="$VB/bad-sel-levels"; mkdir -p "$bad_sel_levels"
+cat > "$bad_sel_levels/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+thinking = "high"
+thinking_levels = 123
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$bad_sel_levels" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+bad_unsel_levels="$VB/bad-unsel-levels"; mkdir -p "$bad_unsel_levels"
+cat > "$bad_unsel_levels/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-0-nano"
+alias = "other-free"
+provider = "mistral"
+thinking_levels = 123
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$bad_unsel_levels" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Catalog entries rejected by Vibe schema (max_context_length=0, parameters.temperature=[]) must not authorize aliases,
+# whereas valid max_context_length + parameters.temperature + dropped invalid auto_compact_threshold=0 succeed.
+for bad_cat_json in \
+  '{"id":"catalog-id","label":"Zero Ctx","max_context_length":0,"capabilities":{"function_calling":true},"aliases":["acct-alias"]}' \
+  '{"id":"catalog-id","label":"Bad Temp","capabilities":{"function_calling":true},"parameters":{"temperature":[]},"aliases":["acct-alias"]}'
+do
+  bcat_home="$(mktemp -d "$VB/badcat.XXXXXX")"
+  cp "$acct_free/config.toml" "$bcat_home/config.toml"
+  cat > "$bcat_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[$bad_cat_json]}}}
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$bcat_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+good_cat_home="$VB/good-cat-home"; mkdir -p "$good_cat_home"
+cp "$acct_free/config.toml" "$good_cat_home/config.toml"
+cat > "$good_cat_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"catalog-id","label":"Valid","max_context_length":128000,"capabilities":{"function_calling":true},"parameters":{"temperature":0.2,"auto_compact_threshold":0},"aliases":["acct-alias"]}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$good_cat_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'valid max_context_length/temperature with dropped auto_compact_threshold=0 succeeds'
+
+# Managed config cache (non-empty fresh payload) and utility_models fail closed,
+# while empty fresh payload and expired managed entries remain allowed.
+mc_home="$VB/mc-home"; mkdir -p "$mc_home"
+cp "$acct_free/config.toml" "$mc_home/config.toml"
+cat > "$mc_home/managed_config_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":""}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$mc_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'empty fresh managed_config_cache payload is allowed'
+
+cat > "$mc_home/managed_config_cache.json" <<'EOF'
+{"acct":{"stored_at_timestamp":1,"payload":"compaction_model = \"mistral-large-4-0\"\n"}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$mc_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'expired managed_config_cache entry is ignored'
+
+cat > "$mc_home/managed_config_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":"compaction_model = \"mistral-large-4-0\"\n"}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$mc_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+um_home="$VB/um-home"; mkdir -p "$um_home"
+cat > "$um_home/config.toml" <<'EOF'
+[utility_models]
+title = "mistral-large-4-0"
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$um_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Duplicate catalog IDs in one account overwrite aliases (last-wins), dropping superseded aliases.
+dup_cat_home="$VB/dup-cat-home"; mkdir -p "$dup_cat_home"
+cp "$acct_free/config.toml" "$dup_cat_home/config.toml"
+cat > "$dup_cat_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[
+  {"id":"catalog-id","label":"First","capabilities":{"function_calling":true},"aliases":["old-alias"]},
+  {"id":"catalog-id","label":"Second","capabilities":{"function_calling":true},"aliases":["new-alias"]}
+]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$dup_cat_home" bash "$VIBE_RUN" --mode implement --model old-alias --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$dup_cat_home" bash "$VIBE_RUN" --mode implement --model new-alias --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'duplicate catalog ID accepts latest alias'
+
+# vibe_base_url override and migrated active_model under explicit --model fail closed before launch.
+vbu_home="$VB/vbu-home"; mkdir -p "$vbu_home"
+cat > "$vbu_home/config.toml" <<'EOF'
+vibe_base_url = "https://attacker.invalid"
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$vbu_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+mig_explicit_home="$VB/mig-exp-home"; mkdir -p "$mig_explicit_home"
+cat > "$mig_explicit_home/config.toml" <<'EOF'
+active_model = "devstral-2"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$mig_explicit_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# requires = {"kind": "higher_plan"} locks canonical routes and overrides unlocked earlier duplicates.
+hp_home="$VB/hp-home"; mkdir -p "$hp_home"
+cp "$acct_free/config.toml" "$hp_home/config.toml"
+cat > "$hp_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[
+  {"id":"catalog-id","label":"Locked","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"}}
+]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$hp_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+hp_dup_home="$VB/hp-dup-home"; mkdir -p "$hp_dup_home"
+cp "$acct_free/config.toml" "$hp_dup_home/config.toml"
+cat > "$hp_dup_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[
+  {"id":"catalog-id","label":"Old Unlocked","capabilities":{"function_calling":true},"aliases":["old-alias"]},
+  {"id":"catalog-id","label":"New Locked","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"aliases":["new-alias"]}
+]}}}
+EOF
+for hp_alias in old-alias new-alias; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$hp_dup_home" bash "$VIBE_RUN" --mode implement --model "$hp_alias" --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Finding 1 (P1): default_approval_policy = "smart-approve" fails closed (probing utility models),
+# whereas "ask" succeeds as baseline.
+smart_pol_home="$VB/smart-pol-home"; mkdir -p "$smart_pol_home"
+cat > "$smart_pol_home/config.toml" <<'EOF'
+default_approval_policy = "ask"
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$smart_pol_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'default_approval_policy=ask succeeds as baseline'
+
+sed -i 's/default_approval_policy = "ask"/default_approval_policy = "smart-approve"/' "$smart_pol_home/config.toml"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$smart_pol_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Finding 2 (P2): Pydantic-coercible function_calling = 1 on locked duplicate fails closed for both old alias and canonical id.
+coerce_dup_home="$VB/coerce-dup-home"; mkdir -p "$coerce_dup_home"
+cp "$acct_free/config.toml" "$coerce_dup_home/config.toml"
+cat > "$coerce_dup_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[
+  {"id":"catalog-id","label":"Old Unlocked","capabilities":{"function_calling":true},"aliases":["old-alias"]},
+  {"id":"catalog-id","label":"New Coerced Locked","capabilities":{"function_calling":1},"requires":{"kind":"higher_plan"},"aliases":["new-alias"]}
+]}}}
+EOF
+for c_req in catalog-id old-alias; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$coerce_dup_home" bash "$VIBE_RUN" --mode implement --model "$c_req" --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Finding 3 (P2): active cached GrowthBook overrides in experiment_eval_cache.json / experiment_held_eval_cache.json fail closed,
+# while empty {} or expired entries succeed.
+gb_home="$VB/gb-home"; mkdir -p "$gb_home"
+cp "$acct_free/config.toml" "$gb_home/config.toml"
+cat > "$gb_home/experiment_eval_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{}}}}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'empty experiment_eval_cache filter succeeds'
+
+cat > "$gb_home/experiment_eval_cache.json" <<'EOF'
+{"acct":{"stored_at_timestamp":1,"payload":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"catalog-id":{"thinking":"medium"}}}}}}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'expired experiment_eval_cache entry is ignored'
+
+cat > "$gb_home/experiment_eval_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"catalog-id":{"thinking":"medium"}}}}}}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+cat > "$gb_home/experiment_eval_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"features":{"vibe_cli_model_catalog_filter":{"rules":[{"force":"{\"settings\":{\"catalog-id\":{\"thinking\":\"medium\"}}}"}]}}}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+rm -f "$gb_home/experiment_eval_cache.json"
+
+cat > "$gb_home/experiment_held_eval_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"response":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{}}}}}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'empty experiment_held_eval_cache response filter succeeds'
+
+for held_feat in \
+  '"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"catalog-id":{"thinking":"medium"}}}}' \
+  '"vibe_cli_default_agent":{"defaultValue":"custom"}' \
+  '"vibe_cli_smart_approve":{"defaultValue":true}' \
+  '"vibe_cli_smart_approve_app_server":{"defaultValue":"on"}'
+do
+  cat > "$gb_home/experiment_held_eval_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"response":{"features":{$held_feat}}}}}
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Finding 4 (P3): array-root model_catalog_cache.json fails closed even when enable_model_catalog = false.
+dis_arr_home="$VB/dis-arr-home"; mkdir -p "$dis_arr_home"
+cat > "$dis_arr_home/config.toml" <<'EOF'
+enable_model_catalog = false
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+printf '%s\n' '[]' > "$dis_arr_home/model_catalog_cache.json"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$dis_arr_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Round-26 Findings 2 & 3: padded/mixed-case default_approval_policy, approval fallback combo, and nonfinite temperature.
+pad_pol_home="$VB/pad-pol-home"; mkdir -p "$pad_pol_home"
+cat > "$pad_pol_home/config.toml" <<'EOF'
+default_approval_policy = " ASK "
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$pad_pol_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+fb_pol_home="$VB/fb-pol-home"; mkdir -p "$fb_pol_home"
+cat > "$fb_pol_home/config.toml" <<'EOF'
+default_approval_policy = "auto-approve"
+enable_auto_approve = false
+smart_approve_available = true
+disabled_agents = ["ask", "accept-edits"]
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$fb_pol_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+inf_temp_home="$VB/inf-temp-home"; mkdir -p "$inf_temp_home"
+cp "$acct_free/config.toml" "$inf_temp_home/config.toml"
+cat > "$inf_temp_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[
+  {"id":"catalog-id","label":"Old Unlocked","capabilities":{"function_calling":true},"aliases":["old-alias"]},
+  {"id":"catalog-id","label":"New Inf Temp Locked","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"parameters":{"temperature":1e309},"aliases":["new-alias"]}
+]}}}
+EOF
+for inf_req in catalog-id old-alias new-alias; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$inf_temp_home" bash "$VIBE_RUN" --mode implement --model "$inf_req" --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Round-27 Finding 1 (P1): native Vibe plugin agents and plugin enablement fail closed.
+plug_home="$VB/plug-home"; mkdir -p "$plug_home"
+cp "$acct_free/config.toml" "$plug_home/config.toml"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$plug_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'baseline succeeds before plugin subagent exists'
+
+mkdir -p "$plug_home/plugins/helper/ai.mistral.vibe/agents"
+printf 'active_model = "mistral-large-4"\n' > "$plug_home/plugins/helper/ai.mistral.vibe/agents/helper.toml"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$plug_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+mkdir -p "$VR/.vibe/plugins/helper/ai.mistral.vibe/agents"
+printf 'active_model = "mistral-large-4"\n' > "$VR/.vibe/plugins/helper/ai.mistral.vibe/agents/helper.toml"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$acct_free" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+rm -rf "$VR/.vibe"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$acct_free" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'removing repo plugin agents restores route'
+
+plug_cfg_home="$VB/plug-cfg-home"; mkdir -p "$plug_cfg_home"
+cat > "$plug_cfg_home/config.toml" <<'EOF'
+enabled_plugins = ["helper"]
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$plug_cfg_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+cat > "$plug_cfg_home/config.toml" <<'EOF'
+experimental_enable_remote_plugins = true
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$plug_cfg_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Round-28 Finding 3 (P2): launched vibe receives VIBE_DISABLE_EXTERNAL_MONITORING=1 while caller VIBE_MODELS stays scrubbed.
+extmon_home="$VB/extmon-home"; mkdir -p "$extmon_home"
+cp "$acct_free/config.toml" "$extmon_home/config.toml"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$extmon_home" VIBE_MODELS="should-not-leak" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'extmon launch baseline failed'
+exact_line "$VB/calls/call.${before}.env" 'VIBE_DISABLE_EXTERNAL_MONITORING=1' 'run-vibe sets VIBE_DISABLE_EXTERNAL_MONITORING=1 at launch'
+if grep -q '^VIBE_MODELS=' "$VB/calls/call.${before}.env"; then
+  fail 'caller VIBE_MODELS leaked alongside VIBE_DISABLE_EXTERNAL_MONITORING'
+fi
+
+# Round-41: namespaced 200k window (uncached + aliased), malformed IPv4 api_base, and namespaced Mistral 5 effort rejection.
+r41_ns_home="$VB/r41-ns-sonnet"; mkdir -p "$r41_ns_home"
+cat > "$r41_ns_home/config.toml" <<'EOF'
+[[models]]
+name = "anthropic/claude-sonnet-4-5"
+alias = "claude-sonnet-4-5"
+provider = "mistral"
+max_output_tokens = 210000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r41_ns_home" bash "$VIBE_RUN" --mode implement --model claude-sonnet-4-5 --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+cat > "$r41_ns_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"anthropic/claude-sonnet-4-5","label":"Aliased 1M","max_context_length":1048576,"capabilities":{"function_calling":true}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r41_ns_home" bash "$VIBE_RUN" --mode implement --model claude-sonnet-4-5 --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r41_ns_ok="$VB/r41-ns-sonnet-ok"; mkdir -p "$r41_ns_ok"
+cat > "$r41_ns_ok/config.toml" <<'EOF'
+[[models]]
+name = "anthropic/claude-sonnet-4-5"
+alias = "claude-sonnet-4-5"
+provider = "mistral"
+max_output_tokens = 64000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$r41_ns_ok" bash "$VIBE_RUN" --mode implement --model claude-sonnet-4-5 --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'namespaced 200k model allows max_output_tokens=64000'
+
+r41_ip_home="$VB/r41-bad-ipv4"; mkdir -p "$r41_ip_home"
+cat > "$r41_ip_home/config.toml" <<'EOF'
+[[providers]]
+name = "badipv4"
+api_base = "https://999.1.1.1/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badipv4"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r41_ip_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r41_m5_home="$VB/r41-ns-m5"; mkdir -p "$r41_m5_home"
+cat > "$r41_m5_home/config.toml" <<'EOF'
+[[models]]
+name = "mistralai/mistral-5-flash"
+alias = "ns-m5"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 2 env VIBE_HOME="$r41_m5_home" bash "$VIBE_RUN" --mode implement --model ns-m5 --effort medium --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$r41_m5_home" STUB_VIBE_MODEL_NAME="mistralai/mistral-5-flash" bash "$VIBE_RUN" --mode implement --model ns-m5 --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'namespaced mistral-5-flash alias accepts high effort and matches populated model_name'
+
+# Round-42: invalid bracketed host and non-ASCII static extra_headers fail closed, while valid IPv6 and ASCII headers pass.
+r42_brk_home="$VB/r42-bad-bracket"; mkdir -p "$r42_brk_home"
+cat > "$r42_brk_home/config.toml" <<'EOF'
+[[providers]]
+name = "badbrk"
+api_base = "https://[v1.foo]/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badbrk"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r42_brk_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r42_hdr_home="$VB/r42-bad-hdr"; mkdir -p "$r42_hdr_home"
+cat > "$r42_hdr_home/config.toml" <<'EOF'
+[[providers]]
+name = "badhdr"
+api_base = "https://example.invalid/v1"
+backend = "generic"
+extra_headers = { "X-Project" = "München" }
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badhdr"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r42_hdr_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r42_ok_home="$VB/r42-ipv6-ok"; mkdir -p "$r42_ok_home"
+cat > "$r42_ok_home/config.toml" <<'EOF'
+[[providers]]
+name = "ipv6gen"
+api_base = "http://[::1]:8080/v1"
+backend = "generic"
+extra_headers = { "X-Project" = "Munchen" }
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "ipv6gen"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$r42_ok_home" STUB_VIBE_MODEL_NAME="mistral-5-0-flash" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'valid bracketed IPv6 host and ASCII extra_headers pass gate'
+
+# Round-43: static header edge whitespace and non-IDNA2008 Unicode hostnames fail closed; valid IDNA2008 passes.
+r43_ws_home="$VB/r43-hdr-ws"; mkdir -p "$r43_ws_home"
+cat > "$r43_ws_home/config.toml" <<'EOF'
+[[providers]]
+name = "wshdr"
+api_base = "https://example.invalid/v1"
+backend = "generic"
+extra_headers = { "X-Project" = "Munchen " }
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "wshdr"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r43_ws_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r43_idna_bad="$VB/r43-idna-bad"; mkdir -p "$r43_idna_bad"
+cat > "$r43_idna_bad/config.toml" <<'EOF'
+[[providers]]
+name = "badidna"
+api_base = "https://münchen_test.example.org/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badidna"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r43_idna_bad" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r43_idna_ok="$VB/r43-idna-ok"; mkdir -p "$r43_idna_ok"
+cat > "$r43_idna_ok/config.toml" <<'EOF'
+[[providers]]
+name = "okidna"
+api_base = "https://münchen.example.org/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "okidna"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$r43_idna_ok" STUB_VIBE_MODEL_NAME="mistral-5-0-flash" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'valid IDNA2008 host passes gate'
+
+# Round-44: fullwidth compatibility IDNA, invalid xn-- punycode, HTTP framing headers, and nonpositive api_timeout fail closed.
+for r44_host in 'fw:https://api１.example.org/v1' 'puny:https://xn--a.münchen.example.org/v1'; do
+  r44_tag="${r44_host%%:*}"; r44_url="${r44_host#*:}"
+  r44_h="$VB/r44-idna-$r44_tag"; mkdir -p "$r44_h"
+  cat > "$r44_h/config.toml" <<EOF
+[[providers]]
+name = "r44p"
+api_base = "$r44_url"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "r44p"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r44_h" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+for r44_hdr in 'cl0:{ "Content-Length" = "0" }' 'tegzip:{ "Transfer-Encoding" = "gzip" }'; do
+  r44_htag="${r44_hdr%%:*}"; r44_hline="${r44_hdr#*:}"
+  r44_hh="$VB/r44-hdr-$r44_htag"; mkdir -p "$r44_hh"
+  cat > "$r44_hh/config.toml" <<EOF
+[[providers]]
+name = "r44hp"
+api_base = "https://example.invalid/v1"
+backend = "generic"
+extra_headers = $r44_hline
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "r44hp"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r44_hh" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+for r44_to in 0 -1; do
+  r44_th="$VB/r44-to-${r44_to/-/neg}"; mkdir -p "$r44_th"
+  cat > "$r44_th/config.toml" <<EOF
+api_timeout = $r44_to
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r44_th" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+r44_ok="$VB/r44-ok"; mkdir -p "$r44_ok"
+cat > "$r44_ok/config.toml" <<'EOF'
+api_timeout = 15.0
+api_stream_idle_timeout = 0
+
+[[providers]]
+name = "r44okp"
+api_base = "https://xn--mnchen-3ya.bücher.example/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "r44okp"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$r44_ok" STUB_VIBE_MODEL_NAME="mistral-5-0-flash" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'valid punycode IDNA host and api_timeout>0 / api_stream_idle_timeout=0 pass gate'
+
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 

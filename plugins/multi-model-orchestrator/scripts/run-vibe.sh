@@ -10,8 +10,10 @@
 #
 # Unset passes neither --model nor --thinking, so the installed CLI selects both.
 # Mistral Large 4 (mistral-large-4-0 in the vibe 3.1.3 catalog, or mistral-large-4) takes only
-# effort default, low, medium or high (mistralai/mistral-vibe#1439, 2026-11-05); default (no
-# --model, so the configured model decides) and other aliases pass any level through.
+# effort default, low, medium or high (mistralai/mistral-vibe#1439, 2026-11-05); Mistral 5
+# (mistral-5-flash/mistral-5-0-flash/mistral-flash-5-0 and mistral-5-nano/mistral-5-0-nano/mistral-nano-5-0)
+# accepts CLI --effort default (omit --thinking, validating inherited config/catalog thinking),
+# low, high or max (live vibe catalog 2026-12-18). Non-Mistral-5 default and other aliases pass any level through.
 # Every mode passes --max-price 0 as a backstop only. On vibe 3.1.4 that cap admits
 # the first priced call on a fresh budget and stops the next one. Prices may be set
 # to 0 only when the account behind the key cannot be billed at all (free, or a plan
@@ -110,6 +112,41 @@ case "$model:$effort" in
   mistral-large-4-0:default|mistral-large-4-0:low|mistral-large-4-0:medium|mistral-large-4-0:high) ;;
   mistral-large-4:*|mistral-large-4-0:*) printf 'run-vibe: effort %s is rejected by Mistral Large 4 (model %s); use default, low, medium or high\n' "$effort" "$model" >&2; exit 2 ;;
 esac
+vibe_model_base_matches() {
+  local base="$1" got="$2" tail
+  got="${got,,}"
+  [ "$got" = "$base" ] && return 0
+  case "$got" in
+    "$base"-*)
+      tail="${got#"$base"-}"
+      case "$tail" in
+        [0-9]*)
+          case "$tail" in
+            *[!0-9.-]*) return 1 ;;
+            *) return 0 ;;
+          esac
+          ;;
+      esac
+      ;;
+  esac
+  return 1
+}
+vibe_check_mistral5_effort() {
+  local eff_orig="$1" eff="${1,,}" label="$2" cand base
+  shift 2
+  case "$eff" in low|high|max) return 0 ;; esac
+  for cand in "$@"; do
+    cand="${cand##*/}"
+    for base in mistral-5-flash mistral-5-0-flash mistral-flash-5-0 mistral-5-nano mistral-5-0-nano mistral-nano-5-0; do
+      if vibe_model_base_matches "$base" "$cand"; then
+        printf 'run-vibe: effort %s is rejected by Mistral 5 (model %s); use default, low, high or max\n' "$eff_orig" "$label" >&2
+        exit 2
+      fi
+    done
+  done
+}
+# Mistral 5 models list reasoning levels low/high/max only (live vibe catalog 2026-12-18).
+[ "$effort" = default ] || vibe_check_mistral5_effort "$effort" "$model" "$model"
 [[ "$run_timeout" =~ ^[1-9][0-9]*$ ]] || { printf 'run-vibe: timeout must be a positive integer\n' >&2; exit 2; }
 [[ "$max_turns" =~ ^[1-9][0-9]*$ ]] && [ "$max_turns" -le 200 ] || { printf 'run-vibe: max turns must be an integer from 1 to 200\n' >&2; exit 2; }
 case "$base_ref" in -*) printf 'run-vibe: --base must be a revision, not an option: %s\n' "$base_ref" >&2; exit 2 ;; esac
@@ -134,7 +171,24 @@ if ! [[ "$ver" =~ ^[^0-9]*([0-9]+)\. ]] || [ "${BASH_REMATCH[1]}" -lt 3 ]; then
   printf 'run-vibe: needs Mistral Vibe 3 or newer; found %s\n' "${ver:-none}" >&2
   exit 127
 fi
-mmo_vibe_require_free_route "$model" "$repo_dir" || exit 77
+vibe_route="$(mmo_vibe_require_free_route_info "$model" "$repo_dir" "$effort")" || exit 77
+want_alias=""
+want_key=""
+want_backend=""
+want_catalog=""
+want_thinking=""
+{
+  IFS= read -r want_alias || true
+  IFS= read -r want_key || true
+  IFS= read -r want_backend || true
+  IFS= read -r want_catalog || true
+  IFS= read -r want_thinking || true
+} <<< "$vibe_route"
+if [ "$effort" != default ]; then
+  vibe_check_mistral5_effort "$effort" "$model" "$want_alias" "$want_key" "$want_backend" "$want_catalog"
+elif [ -n "$want_thinking" ]; then
+  vibe_check_mistral5_effort "$want_thinking" "$model" "$want_alias" "$want_key" "$want_backend" "$want_catalog"
+fi
 
 runtime_dir="$(mktemp -d)"
 trap 'mmo_outcome_exit "$?"; rm -rf "$runtime_dir"' EXIT
@@ -198,12 +252,14 @@ else
   vibe_args+=(--enabled-tools read_file)
   tree_before="$(mmo_tree_state "$repo_dir" "$output_file")"
 fi
-[ "$model" = default ] || vibe_args+=(--model "$model")
+if [ "$model" != default ] || [ "$want_key" != "$want_alias" ]; then
+  vibe_args+=(--model "$want_key")
+fi
 [ "$effort" = default ] || vibe_args+=(--thinking "$effort")
 
 run_cli() {
   cd "$repo_dir" || return
-  mmo_runner_leg_env VIBE_HOME MISTRAL_API_KEY -- timeout -k 10 "$run_timeout" vibe "${vibe_args[@]}" \
+  mmo_runner_leg_env VIBE_HOME MISTRAL_API_KEY -- env VIBE_DISABLE_EXTERNAL_MONITORING=1 timeout -k 10 "$run_timeout" vibe "${vibe_args[@]}" \
   < /dev/null > "$stream_file" 2> "$runtime_dir/stderr.txt"
 }
 set +e
@@ -213,18 +269,26 @@ set -e
 # Provider exits must not impersonate runner validation codes.
 rc=$(mmo_provider_rc "$rc")
 
-xj() { jq -r "$1" "$export_file" 2>/dev/null || true; }
-outcome="$(xj '.outcome // empty')"
-served="$(xj '.config.active_model // empty')"
-mmo_outcome_served_model="$served"
-mmo_outcome_tokens="$(xj '.usage.total_tokens // empty')"
+outcome=""
+served=""
+export_model=""
+if jq -s -e 'length == 1 and (.[0] | type == "object")' "$export_file" >/dev/null 2>&1; then
+  outcome="$(jq -rs '.[0].outcome | if type == "string" and (explode | any(. == 0 or . == 10 or . == 13) | not) then . else empty end' "$export_file" 2>/dev/null || true)"
+  served="$(jq -rs '.[0].config.active_model? | if type == "string" and (explode | any(. == 0 or . == 10 or . == 13) | not) then . else empty end' "$export_file" 2>/dev/null || true)"
+  export_model="$(jq -rs '.[0].config.model_name? | if type == "string" and (explode | any(. == 0 or . == 10 or . == 13) | not) then . else empty end' "$export_file" 2>/dev/null || true)"
+fi
+err_msg=""
+if jq -s -e 'length == 1 and (.[0] | type == "object")' "$export_file" >/dev/null 2>&1; then
+  err_msg="$(jq -rs '.[0].error.message? // empty' "$export_file" 2>/dev/null || true)"
+fi
+mmo_outcome_served_model="${export_model:-$served}"
+mmo_outcome_tokens="$(jq -rs 'if length == 1 then (.[0].usage.total_tokens // empty) else empty end' "$export_file" 2>/dev/null || true)"
 # The stream holds every assistant message of the run; the last committed one is the answer.
 : > "$output_file"
 if [ "$outcome" = finished ]; then
   jq -rs '[.[] | select(.type == "message" and .role == "assistant" and .outcome.type == "committed")] | last
     | [.content[]? | select(.type == "text") | .text] | join("")' "$stream_file" > "$output_file" 2>/dev/null || : > "$output_file"
 fi
-err_msg="$(xj '.error.message // empty')"
 {
   printf '%s\n' "$err_msg"
   cat "$runtime_dir/stderr.txt"
@@ -235,6 +299,31 @@ denied="$(grep -c '^Tool call denied: ' "$runtime_dir/stderr.txt" || true)"
 if [ "$rc" -eq 0 ] && [ "$outcome" != finished ]; then
   printf 'run-vibe: vibe exited 0 without a finished run export (outcome: %s)\n' "${outcome:-missing}" >&2
   rc=1
+fi
+if [ "$rc" -eq 0 ]; then
+  vibe_id_ok=1
+  if ! jq -s -e --arg key "$want_key" '
+    length == 1 and (.[0] |
+      type == "object" and
+      .outcome == "finished" and
+      (.config | type == "object") and
+      (.config.active_model | type == "string" and length > 0 and . == $key) and
+      (((.config | has("model_name") | not) or .config.model_name == null) or
+       (.config.model_name | type == "string" and (explode | any(. == 0 or . == 10 or . == 13) | not)))
+    )' "$export_file" >/dev/null 2>&1; then
+    vibe_id_ok=0
+  fi
+  if [ "$vibe_id_ok" -eq 1 ] && [ -n "$export_model" ]; then
+    vibe_id_ok=0
+    if { [ -n "$want_backend" ] && vibe_model_base_matches "${want_backend,,}" "$export_model"; } \
+      || { [ -n "$want_catalog" ] && vibe_model_base_matches "${want_catalog,,}" "$export_model"; }; then
+      vibe_id_ok=1
+    fi
+  fi
+  if [ "$vibe_id_ok" -ne 1 ]; then
+    printf 'run-vibe: vibe served model %s, not the requested %s\n' "${export_model:-${served:-missing}}" "$want_key" >&2
+    rc=7
+  fi
 fi
 if [ "$rc" -eq 1 ] && [ "$outcome" = turn_limit ]; then
   if [ "$mode" = implement ]; then

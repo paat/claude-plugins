@@ -7,7 +7,7 @@ tribunal_deepseek_model() {
 }
 
 tribunal_vibe_model() {
-  printf '%s\n' "${TRIBUNAL_VIBE_MODEL:-mistral-large-4}"
+  printf '%s\n' "${TRIBUNAL_VIBE_MODEL:-mistral-5-flash}"
 }
 
 # Drop vibe_* from this process (any case) except VIBE_HOME. ${name^^} follows
@@ -85,27 +85,66 @@ tribunal_vibe_auth_available() {
   return 1
 }
 
+# Non-empty when an explicit effort, panel row effort, or standalone risk tier overrides Vibe's inherited default.
+tribunal_vibe_effort_hint() {
+  if [ -n "${TRIBUNAL_VIBE_EFFORT+x}" ]; then
+    if [ -n "$TRIBUNAL_VIBE_EFFORT" ] && [ "$TRIBUNAL_VIBE_EFFORT" != "-" ]; then
+      printf '%s\n' "$TRIBUNAL_VIBE_EFFORT"
+    fi
+    return 0
+  fi
+  if [ "$#" -ge 1 ]; then
+    if [ -n "$1" ] && [ "$1" != "-" ]; then
+      printf '%s\n' "$1"
+    fi
+    return 0
+  fi
+  if [ "${TRIBUNAL_PANEL_SELECTED:-0}" != 1 ]; then
+    tribunal_risk_tier 2>/dev/null || true
+  fi
+}
+
 # Installed, authenticated, and a verified zero-price user route. Paid or
 # unverified Vibe never counts toward panel seats or backup quorum. The scrub
 # runs in a subshell so the caller keeps its own environment.
 tribunal_vibe_available() {
   command -v vibe >/dev/null 2>&1 || { printf 'Vibe CLI (vibe) not on PATH\n'; return 1; }
-  local model repo_dir note
+  local model repo_dir row_eff effective_tier row_model route v_alias="" v_key="" v_backend="" v_catalog="" v_thinking="" err_note eff eff_hint
   model="${1:-$(tribunal_vibe_model)}"
   if [ "$#" -ge 2 ]; then
     repo_dir="$2"
   else
     repo_dir="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   fi
-  note="$(
+  row_eff="${3:-}"
+  effective_tier="${4:-}"
+  row_model="${5:-}"
+  if [ "$#" -ge 3 ]; then
+    eff_hint="$(tribunal_vibe_effort_hint "$row_eff")"
+  else
+    eff_hint="$(tribunal_vibe_effort_hint)"
+  fi
+  route="$(
     tribunal_vibe_scrub_env
     tribunal_vibe_normalize_home
     if ! auth_note="$(tribunal_vibe_auth_available)"; then
       printf '%s\n' "$auth_note"
       exit 1
     fi
-    mmo_vibe_require_free_route "$model" "$repo_dir" 2>&1
-  )" || { printf '%s\n' "$note"; return 1; }
+    mmo_vibe_require_free_route_info "$model" "$repo_dir" "$eff_hint" 2>&1
+  )" || { printf '%s\n' "$route"; return 1; }
+  {
+    IFS= read -r v_alias || true
+    IFS= read -r v_key || true
+    IFS= read -r v_backend || true
+    IFS= read -r v_catalog || true
+    IFS= read -r v_thinking || true
+  } <<< "$route"
+  eff="$(tribunal_vibe_effective_effort "$effective_tier" "$row_model" "$row_eff" "$model" "$v_alias" "$v_key" "$v_backend" "$v_catalog")"
+  if ! err_note="$(tribunal_vibe_check_effort "$model" "$v_alias" "$v_key" "$v_backend" "$v_catalog" "$v_thinking" "$eff" 1)"; then
+    printf '%s\n' "$err_note"
+    return 1
+  fi
 }
 
 # Per-environment APPROVE floor (issue #519). Unset/empty ⇒ 2; otherwise an
@@ -154,17 +193,119 @@ tribunal_risk_tier() {
   return 1
 }
 
+tribunal_vibe_is_mistral_5() {
+  local cand base tail
+  for cand in "$@"; do
+    cand="${cand##*/}"
+    cand="${cand,,}"
+    for base in mistral-5-flash mistral-5-0-flash mistral-flash-5-0 mistral-5-nano mistral-5-0-nano mistral-nano-5-0; do
+      [ "$cand" = "$base" ] && return 0
+      case "$cand" in
+        "$base"-*)
+          tail="${cand#"$base"-}"
+          case "$tail" in
+            [0-9]*)
+              case "$tail" in
+                *[!0-9.-]*) ;;
+                *) return 0 ;;
+              esac
+              ;;
+          esac
+          ;;
+      esac
+    done
+  done
+  return 1
+}
+
+# Resolve effective Vibe effort consistently for selection, backup checks, and execution.
+tribunal_vibe_effective_effort() {
+  local tier="$1" row_model="$2" row_effort="$3" model="$4"
+  local v_alias="${5:-}" v_key="${6:-}" v_backend="${7:-}" v_catalog="${8:-}"
+  if [ -n "${TRIBUNAL_VIBE_EFFORT+x}" ]; then
+    if [ -n "$TRIBUNAL_VIBE_EFFORT" ] && [ "$TRIBUNAL_VIBE_EFFORT" != "-" ]; then
+      printf '%s\n' "$TRIBUNAL_VIBE_EFFORT"
+    fi
+    return 0
+  fi
+  if [ -z "$row_effort" ] || [ "$row_effort" = "-" ]; then
+    return 0
+  fi
+  if [ "$tier" = T2 ] && [ -n "$model" ] && [ -n "$row_model" ] && [ "$model" != "$row_model" ]; then
+    if tribunal_vibe_is_mistral_5 "$model" "$v_alias" "$v_key" "$v_backend" "$v_catalog"; then
+      if [ "$row_effort" = medium ]; then
+        printf 'high\n'
+      else
+        printf '%s\n' "$row_effort"
+      fi
+      return 0
+    elif [ -z "${TRIBUNAL_REVIEW_PANEL:-}" ] && tribunal_vibe_is_mistral_5 "$row_model" && [ "$row_effort" = high ]; then
+      printf 'medium\n'
+      return 0
+    fi
+  fi
+  printf '%s\n' "$row_effort"
+}
+
+# Validate an explicit or inherited Vibe thinking effort against a resolved route.
+# Pass standalone=1 to also check inherited want_thinking when effort is empty.
+tribunal_vibe_check_effort() {
+  local model="$1" want_alias="$2" want_key="$3" want_backend="$4" want_catalog="$5" want_thinking="$6" effort="${7:-}" standalone="${8:-0}"
+  case "$effort" in
+    ''|low|medium|high) ;;
+    *)
+      printf 'invalid TRIBUNAL_VIBE_EFFORT: %s (want low, medium, or high)\n' "$effort"
+      return 1
+      ;;
+  esac
+  local eff_check="$effort"
+  if [ -z "$eff_check" ] && [ "$standalone" = 1 ]; then
+    eff_check="$want_thinking"
+  fi
+  case "${eff_check,,}" in
+    ''|low|high|max) return 0 ;;
+    *)
+      if tribunal_vibe_is_mistral_5 "$model" "$want_alias" "$want_key" "$want_backend" "$want_catalog"; then
+        if [ -n "$effort" ]; then
+          printf 'invalid TRIBUNAL_VIBE_EFFORT: %s is rejected by Mistral 5 (model %s); want low or high\n' "$effort" "$model"
+        else
+          printf 'inherited Vibe thinking=%s is rejected by Mistral 5 (model %s); pass TRIBUNAL_VIBE_EFFORT=low|high or update thinking in config.toml\n' "$eff_check" "$model"
+        fi
+        return 1
+      fi
+      return 0
+      ;;
+  esac
+}
+
 # Standalone reviewer effort for the risk tier; empty when TRIBUNAL_RISK is unset
 # or when tribunal_select_panel already exported per-row efforts. Only Codex goes
 # to xhigh, and only at T4: maximum-effort reviewers over-report speculative findings.
 tribunal_risk_effort() {
-  local tier
+  local tier model route="" v_alias="" v_key="" v_backend="" v_catalog=""
   tier="$(tribunal_risk_tier)" || return 1
   [ "${TRIBUNAL_PANEL_SELECTED:-0}" = 1 ] && return 0
   case "$tier" in
     '') ;;
     T1) printf 'low\n' ;;
-    T2) printf 'medium\n' ;;
+    T2)
+      if [ "${1:-}" = vibe ]; then
+        model="${2:-$(tribunal_vibe_model)}"
+        if [ "$#" -ge 6 ]; then
+          v_alias="${3:-}"; v_key="${4:-}"; v_backend="${5:-}"; v_catalog="${6:-}"
+        else
+          route="$(tribunal_vibe_normalize_home; mmo_vibe_require_free_route_info "$model" "" "$tier" 2>/dev/null || true)"
+          { IFS= read -r v_alias || true; IFS= read -r v_key || true; IFS= read -r v_backend || true; IFS= read -r v_catalog || true; } <<< "$route"
+        fi
+        if tribunal_vibe_is_mistral_5 "$model" "$v_alias" "$v_key" "$v_backend" "$v_catalog"; then
+          printf 'high\n'
+        else
+          printf 'medium\n'
+        fi
+      else
+        printf 'medium\n'
+      fi
+      ;;
     T3) if [ "${1:-}" = grok ]; then printf 'medium\n'; else printf 'high\n'; fi ;;
     T4) if [ "${1:-}" = codex ]; then printf 'xhigh\n'; else printf 'high\n'; fi ;;
   esac
@@ -253,7 +394,7 @@ tribunal_backup_installed() {
     qwen) command -v qwen >/dev/null 2>&1 ;;
     vibe)
       if [ "$#" -ge 2 ]; then
-        tribunal_vibe_available "${2:-}" "${3:-}" >/dev/null
+        tribunal_vibe_available "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" >/dev/null
       else
         tribunal_vibe_available >/dev/null
       fi
@@ -361,8 +502,8 @@ tribunal_select_panel() {
   for p in ${row_providers[@]+"${row_providers[@]}"}; do
     case "$explicit_off" in *" $p "*) continue ;; esac
     if [ "$p" = vibe ]; then
-      # The panel row's model, not the hardcoded mistral-large-4 default.
-      if tribunal_backup_installed "$p" "${TRIBUNAL_VIBE_MODEL:-${row_models[vibe]:-}}" "$(git rev-parse --show-toplevel 2>/dev/null || true)"; then
+      # The panel row's model and effective effort (matching execution semantics).
+      if tribunal_backup_installed "$p" "${TRIBUNAL_VIBE_MODEL:-${row_models[vibe]:-}}" "$(git rev-parse --show-toplevel 2>/dev/null || true)" "${row_efforts[vibe]:-}" "$effective_tier" "${row_models[vibe]:-}"; then
         avail_set="${avail_set}${p} "
       fi
     elif tribunal_backup_installed "$p"; then
@@ -414,7 +555,13 @@ tribunal_select_panel() {
   done
 
   if [ "$explicit_backups" -eq 1 ]; then
-    backup_list=(${explicit_backup_list[@]+"${explicit_backup_list[@]}"})
+    backup_list=()
+    for p in ${explicit_backup_list[@]+"${explicit_backup_list[@]}"}; do
+      case "$selected_set" in
+        *" $p "*) continue ;;
+      esac
+      backup_list+=("$p")
+    done
   fi
   local active_or_backup=" $selected_set"
   for p in ${backup_list[@]+"${backup_list[@]}"}; do
@@ -438,7 +585,24 @@ tribunal_select_panel() {
         elif [ -n "$row_model" ]; then
           export "$model_var=$row_model"
         fi
-        if [ -n "${!effort_var+x}" ]; then
+        if [ "$p" = vibe ]; then
+          local vibe_route="" v_alias="" v_key="" v_backend="" v_catalog="" vibe_eff="" row_eff_hint=""
+          if [ -z "${!effort_var+x}" ] && [ "$effective_tier" = T2 ] && [ -n "${!model_var:-}" ] && [ "${!model_var}" != "$row_model" ]; then
+            row_eff_hint="$(tribunal_vibe_effort_hint "$row_effort")"
+            vibe_route="$(
+              tribunal_vibe_scrub_env
+              tribunal_vibe_normalize_home
+              mmo_vibe_require_free_route_info "${!model_var}" "$(git rev-parse --show-toplevel 2>/dev/null || true)" "$row_eff_hint" 2>/dev/null || true
+            )"
+            { IFS= read -r v_alias || true; IFS= read -r v_key || true; IFS= read -r v_backend || true; IFS= read -r v_catalog || true; } <<< "$vibe_route"
+          fi
+          vibe_eff="$(tribunal_vibe_effective_effort "$effective_tier" "$row_model" "$row_effort" "${!model_var:-}" "$v_alias" "$v_key" "$v_backend" "$v_catalog")"
+          if [ -n "$vibe_eff" ]; then
+            export "$effort_var=$vibe_eff"
+          else
+            unset "$effort_var"
+          fi
+        elif [ -n "${!effort_var+x}" ]; then
           if [ -n "${!effort_var}" ] && [ "${!effort_var}" != "-" ]; then
             export "$effort_var=${!effort_var}"
           else

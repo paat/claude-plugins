@@ -822,7 +822,7 @@ case "$command" in
     ;;
   grok) printf '  - grok-4.7\n' ;;
   agy)
-    printf 'gemini-4-hydrogen\tGemini\n'
+    printf 'gemini-helium\tGemini\n'
     [[ ! -f "$HOME/extra-agy-models" ]] || cat "$HOME/extra-agy-models"
     ;;
   gh)
@@ -839,7 +839,7 @@ esac
         (self.state / "catalog.txt").write_text(
             "## codex (~/.codex/models_cache.json)\ngpt-6.1-sol\ngpt-6.2-astra\ngpt-6.3-astra\n"
             "## grok (grok models)\ngrok-4.7\n"
-            "## agy (agy models)\ngemini-4-hydrogen\n"
+            "## agy (agy models)\ngemini-helium\n"
         )
 
     def main_script(self, *args, fail="", env=None):
@@ -998,14 +998,14 @@ esac
         # A live agy model already in the last catalog (seen before, left unrouted): no trigger.
         (self.temp / "home/extra-agy-models").write_text("gemini-9-test-high\tGemini\n")
         catalog = self.state / "catalog.txt"
-        catalog.write_text(catalog.read_text().replace("gemini-4-hydrogen\n", "gemini-4-hydrogen\ngemini-9-test\n"))
+        catalog.write_text(catalog.read_text().replace("gemini-helium\n", "gemini-helium\ngemini-9-test\n"))
         for _ in range(2):
             result, calls = self.main_script()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("no material model change; zero model calls", result.stdout)
             unrouted = (self.state / "unrouted-models.txt").read_text().splitlines()
             self.assertIn("unrouted_cli_model\tgemini-9-test", unrouted)
-            self.assertNotIn("unrouted_cli_model\tgemini-4-hydrogen", unrouted)
+            self.assertNotIn("unrouted_cli_model\tgemini-helium", unrouted)
             self.assertNotIn("unrouted_cli_model\tgrok-4.7", unrouted)
             self.assertRegex(result.stdout, r"unrouted CLI models: .*gemini-9-test")
             self.assertNotIn("claude", calls)
@@ -1040,7 +1040,7 @@ esac
             "## codex (~/.codex/models_cache.json)\ngpt-6.1-sol\ngpt-6.2-astra\ngpt-6.3-astra\n"
             "## opencode (opencode models)\nglm-5.3\nglm-5.3-flash\nkimi-k3.1-pro\ngpt-9-phantom\n"
             "## grok (grok models)\ngrok-4.7\n"
-            "## agy (agy models)\ngemini-4-hydrogen\n"
+            "## agy (agy models)\ngemini-helium\n"
         )
         opencode_bin = self.temp / "home/.local/bin/opencode"
         opencode_bin.write_text(
@@ -1065,7 +1065,7 @@ esac
         self.assertEqual(catalog.count("## grok (grok models)\n"), 1)
         self.assertEqual(catalog.count("grok-4.7\n"), 1)
         self.assertEqual(catalog.count("## agy (agy models)\n"), 1)
-        self.assertEqual(catalog.count("gemini-4-hydrogen\n"), 1)
+        self.assertEqual(catalog.count("gemini-helium\n"), 1)
         self.assertIn("gpt-6.2-astra\n", catalog)
 
     def append_bug_hunt(self, line):
@@ -1932,7 +1932,7 @@ exec bash -s -- "$@"
         (self.state / "catalog.txt").write_text(
             "## codex (~/.codex/models_cache.json)\ngpt-6.1-sol\ngpt-6.2-astra\ngpt-6.3-astra\n"
             "## grok (grok models)\ngrok-4.7\n"
-            "## agy (agy models)\nclaude-opus-5-5-high\nclaude-opus-5-5-low\ngemini-4-hydrogen\n")
+            "## agy (agy models)\nclaude-opus-5-5-high\nclaude-opus-5-5-low\ngemini-helium\n")
         (self.temp / "home/extra-agy-models").write_text("claude-opus-5-5-high\tOpus\nclaude-opus-5-5-low\tOpus\n")
         self.set_codex_levels(["low", "medium"])
         self.prepare_gates()
@@ -1942,7 +1942,7 @@ exec bash -s -- "$@"
         self.assertIn("seeded effort levels catalog", result.stdout)
         self.assertIn("no material model change; zero model calls", result.stdout)
         catalog = (self.state / "catalog.txt").read_text()
-        self.assertIn("## agy (agy models)\nclaude-opus-5-5\ngemini-4-hydrogen\n", catalog)
+        self.assertIn("## agy (agy models)\nclaude-opus-5-5\ngemini-helium\n", catalog)
         self.assertIn("effort agy claude-opus-5-5 high\n", catalog)
         self.assertIn("effort codex gpt-6.2-astra medium\n", catalog)
         # A new level on each CLI, one removed, and one outside the pool families.
@@ -2539,7 +2539,7 @@ exec bash -s -- "$@"
         self.main_baseline()
         # Drop agy effort suffixes too so carry-forward copies prior effort codex rows into catalog.new.
         agy_bin = self.temp / "home/.local/bin/agy"
-        agy_bin.write_text('#!/usr/bin/env bash\nprintf \'agy\\n\' >> "$EXTERNAL_CALLS"\nprintf \'gemini-4-hydrogen\\tGemini\\n\'\n')
+        agy_bin.write_text('#!/usr/bin/env bash\nprintf \'agy\\n\' >> "$EXTERNAL_CALLS"\nprintf \'gemini-helium\\tGemini\\n\'\n')
         agy_bin.chmod(0o755)
         cache = self.temp / "home/.codex/models_cache.json"
         cache.write_text(json.dumps({

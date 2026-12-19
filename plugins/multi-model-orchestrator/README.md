@@ -31,14 +31,14 @@ Prior Claude generations (Opus 5, Sonnet 5, Fable 5.1, Fable 5, Haiku 4.5) are k
 | Grok Build | `grok-4.7` (default), `grok-4.6`, `grok-4.5` | Fast bounded implementation, reproduction, and independent review |
 | Muse Code (`muse`) | `muse-ember-1.1` (bounded default; T1 `low`, T2 `medium`), `muse-wonder-full-1.0` (T3 `high`); prior-generation `muse-spark-1.3` directly pinnable only; `default` passes no `--model` | Bounded implementation, reproduction, research, and review. Plain `muse-wonder-1.0` is not routed |
 | Local Qwen | `default` (whatever the llama.cpp endpoint serves); explicit pin: a served model id | Free mechanical edits and a cheap second review lens; one GPU slot, skipped when busy, down, or not serving a pinned model (needs the `subagent-local-qwen3.8-27b` plugin) |
-| Antigravity (`agy`) | `gemini-4-hydrogen` (default), `gemini-4-neon`, `gemini-4-carbon`, `claude-sonnet-5-5`, `claude-opus-5-5` | Hydrogen as the default agy model and T2 `medium` worker, and a T3 route behind Neon (Gemini 3.8 Flash and Gemini 4 Argon dropped: `agy models` no longer lists them, 2026-12-01); Neon for complex coding (Neon added 2026-11-22); Carbon as an available T3 flagship behind Hydrogen, not preferred and not the default (owner correction 2026-11-19; `agy models` 2026-11-20 lists low/medium/high, no xhigh); Sonnet/Opus as small same-model overflow when the Claude plan window is spent; advisory in review mode except `claude-opus-5-5` (paat/ai-overlord#474, 2026-11-18) |
-| Mistral Vibe (`vibe`) | `mistral-large-4` (T2 `medium`, T3 `high`, lowest preference); `default` passes no `--model` | Worker-only. Vibe rows run only with a zero-priced model in `~/.vibe/config.toml` (`input_price`, `output_price`, and `cached_input_price` all required to be 0); otherwise `run-vibe.sh` exits 77 before launch. That zero-spend gate needs `python3` 3.11+ (`tomllib`). `--max-price 0` is only a backstop (vibe 3.1.4 admits the first priced call). Prices may be set to 0 only when the account behind the key cannot be billed at all (free, or a plan with pay-as-you-go overage turned off), never for a pay-as-you-go key or a plan with pay-as-you-go overage enabled (because vibe meters spend from local prices, zeroing them prevents `--max-price 0` from stopping overage). Review is advisory; vibe 3+ only |
+| Antigravity (`agy`) | `gemini-helium` (default), `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-carbon`, `claude-sonnet-5-5`, `claude-opus-5-5` | Helium as the default agy model and T2 `medium` worker, and T3 `high` behind Neon (released 2026-12-18; Hydrogen stays as prior-gen fallback; Gemini 3.8 Flash and Gemini 4 Argon dropped 2026-12-01); Neon for complex coding (Neon added 2026-11-22); Carbon as an available T3 flagship behind Hydrogen, not preferred and not the default (owner correction 2026-11-19; `agy models` 2026-11-20 lists low/medium/high, no xhigh); Sonnet/Opus as small same-model overflow when the Claude plan window is spent; advisory in review mode except `claude-opus-5-5` (paat/ai-overlord#474, 2026-11-18) |
+| Mistral Vibe (`vibe`) | `mistral-5-flash` (T2/T3 `high`), `mistral-5-nano` (T1 `low`), fallback `mistral-large-4` (T2 `medium`, T3 `high`, lowest preference); `default` omits `--model` unless `active_model` resolved via catalog cache | Worker-only. Mistral 5 preview models (released 2026-12-17) support `low`, `high`, `max` (no `medium`, `off`, or `xhigh`). Vibe rows run only with a zero-priced model in `~/.vibe/config.toml` (`input_price`, `output_price`, and `cached_input_price` all required to be 0); otherwise `run-vibe.sh` exits 77 before launch. That zero-spend gate needs `python3` 3.11+ (`tomllib`). `--max-price 0` is only a backstop (vibe 3.1.4 admits the first priced call). Prices may be set to 0 only when the account behind the key cannot be billed at all (free, or a plan with pay-as-you-go overage turned off), never for a pay-as-you-go key or a plan with pay-as-you-go overage enabled (because vibe meters spend from local prices, zeroing them prevents `--max-price 0` from stopping overage). Review is advisory; vibe 3+ only |
 
 Haiku 5.5 is the latest Haiku; the wrapper runs it without `--effort`. Claude Fable 5.2,
 Fable 5.1, Fable 5, Opus 5.5, Opus 5, Sonnet 5.5, and Sonnet 5 support `low` through `max`; GPT-5.6 and GPT-6 support `low` through `max`, with
 Astra-only `ultra` available for bounded internal fan-out and `gpt-6.3-astra`-only `persistent` for long-running autonomous tasks; Grok 4.7 and Grok 4.6 support `low`,
-`medium`, `high`, and `xhigh`; Grok 4.5, Gemini 4 Neon, Hydrogen, and Carbon support `low`, `medium`, and `high`; Muse catalog models support
-`minimal` through `max`. Vibe's `default` passes no `--thinking`; Mistral Large 4 (`mistral-large-4-0`, or `mistral-large-4`) takes only `low`, `medium`, `high` (`off`, `xhigh`, `max` exit 2: API 400, mistral-vibe#1439, 2026-11-05); `default` and other aliases pass the level as written.
+`medium`, `high`, and `xhigh`; Grok 4.5, Gemini 4 Neon, Helium, Hydrogen, and Carbon support `low`, `medium`, and `high`; Muse catalog models support
+`minimal` through `max`. Vibe's CLI `--effort default` passes no `--thinking`, so the resolved entry's configured or catalog level applies; routes resolving to Mistral 5 (`mistral-5-flash`, `mistral-5-0-flash`, `mistral-flash-5-0`, `mistral-5-nano`, `mistral-5-0-nano`, `mistral-nano-5-0`, directly or via `default`/custom/catalog alias) accept CLI `default` (when inherited config/catalog thinking is compatible), `low`, `high`, `max`, and reject `off`, `medium`, `xhigh`, or an incompatible inherited value (including literal `thinking = "default"`, exiting 2); Mistral Large 4 by name (`mistral-large-4-0`, or `mistral-large-4`) takes only `low`, `medium`, `high` (`off`, `xhigh`, `max` exit 2: API 400, mistral-vibe#1439, 2026-11-05), while non-Mistral-5 `default` and other aliases pass the level unchecked.
 
 ## Routing policy
 
@@ -53,9 +53,9 @@ Complexity sets a tier; `scripts/pool-tiers.tsv` lists each tier's workers in or
 
 | Tier | Task evidence | Workers, in order |
 |---|---|---|
-| T1 | Exact rename, fixture, file map, focused check | Local Qwen, Muse `muse-ember-1.1` low, GPT-6 Luna low |
-| T2 | Well-specified change with known tests | Sonnet 5.5 plan/API, Sonnet 5.5 via agy, GPT-6.2 Sol, Grok 4.7, Gemini 4 Hydrogen, Muse `muse-ember-1.1`, GPT-6.1 Sol, Mistral Large 4 (all medium unless noted) |
-| T3 | Cross-module work, hard debugging, ambiguous design | GPT-6.3 Astra, Opus 5.5 plan/API, Opus 5.5 via agy, Muse `muse-wonder-full-1.0`, GPT-6.2 Sol, Gemini 4 Neon, Gemini 4 Hydrogen, Gemini 4 Carbon, GPT-6.2 Astra, GPT-6.1 Sol, Mistral Large 4 (all high unless noted) |
+| T1 | Exact rename, fixture, file map, focused check | Local Qwen, Muse `muse-ember-1.1` low, GPT-6 Luna low, GPT-5.6 Luna low, Mistral 5 Nano low |
+| T2 | Well-specified change with known tests | Sonnet 5.5 plan/API, Sonnet 5.5 via agy, GPT-6.2 Sol, Grok 4.7, Gemini Helium, Muse `muse-ember-1.1`, GPT-6.1 Sol, Gemini 4 Hydrogen, Mistral 5 Flash (high), Mistral Large 4 (all medium unless noted) |
+| T3 | Cross-module work, hard debugging, ambiguous design | GPT-6.3 Astra, Opus 5.5 plan/API, Opus 5.5 via agy, Muse `muse-wonder-full-1.0`, GPT-6.2 Sol, Gemini 4 Neon, Gemini Helium, Gemini 4 Hydrogen, Gemini 4 Carbon, GPT-6.2 Astra, GPT-6.1 Sol, Mistral 5 Flash, Mistral Large 4 (all high unless noted) |
 | T4 | Security, payments, destructive migration, concurrency | GPT-6.3 Astra xhigh, Opus 5.5 plan xhigh, GPT-6.2 Astra xhigh |
 
 `pool.sh` drops workers that are not allowed, not installed, advisory on a review (local Qwen,
@@ -419,13 +419,13 @@ Check `truncated=` on the exit line of every Grok review or advise leg. Advice m
 | `MMO_MUSE_MODEL` | `muse-ember-1.1` | Direct runner default. `default` passes no `--model`. Pool rows supply their own `--model` |
 | `MMO_MUSE_EFFORT` | `medium` | Muse reasoning effort |
 | `MMO_MUSE_MAX_STEPS` | `50` | Muse model-step cap, from 1 to 200. A leg that uses its last step exits 76 (implement: work may be partial) or 78 (any other mode: no report) |
-| `MMO_VIBE_MODEL` | `default` | Vibe model alias; `default` passes no `--model` |
-| `MMO_VIBE_EFFORT` | `default` | Vibe thinking level (`off`, `low`, `medium`, `high`, `xhigh`, `max`; Mistral Large 4 only `low`–`high`); `default` passes no `--thinking` |
+| `MMO_VIBE_MODEL` | `default` | Vibe model alias; `default` omits `--model` unless `active_model` resolved via catalog cache (which pins the verified key) |
+| `MMO_VIBE_EFFORT` | `default` | Vibe thinking level (`off`, `low`, `medium`, `high`, `xhigh`, `max`; Mistral 5 only `low`/`high`/`max`; Mistral Large 4 only `low`–`high`); `default` passes no `--thinking` |
 | `MMO_VIBE_MAX_TURNS` | `50` | Vibe assistant-turn cap, from 1 to 200. A leg that uses its last turn exits 76 (implement: work may be partial) or 78 (any other mode: no report) |
 | `MMO_REVIEW_DIFF_MAX_BYTES` | `1048576` | Maximum diff supplied to Claude/Grok/Muse/agy/Vibe/local-Qwen review |
 | `MMO_CONTEXT_WARN_TOKENS` | `400000` | Context size at which the context-watch hook warns a meta-orchestrator |
 | `MMO_HANDOFF_DIR` | `.claude/handoffs` | Repo-relative handoff directory in the target repository |
-| `MMO_AGY_MODEL` | `gemini-4-hydrogen` | agy worker/reviewer model |
+| `MMO_AGY_MODEL` | `gemini-helium` | agy worker/reviewer model |
 | `MMO_AGY_EFFORT` | `medium` | agy effort (`low`, `medium`, `high`) |
 | `MMO_POOL_TIERS` | `scripts/pool-tiers.tsv` | Replacement tier table for `pool.sh`, same format |
 | `MMO_QWEN_LOCAL_RUN` | discovered | Path to the `subagent-local-qwen3.8-27b` wrapper when it is not on `PATH` or in a plugin cache |

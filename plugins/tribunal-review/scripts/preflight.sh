@@ -118,14 +118,28 @@ if [ "${TRIBUNAL_VIBE:-off}" != "on" ]; then
 else
   tribunal_vibe_scrub_env
   tribunal_vibe_normalize_home
+  vibe_model="$(tribunal_vibe_model)"
+  vibe_eff_hint="$(tribunal_vibe_effort_hint)"
   if ! command -v vibe >/dev/null 2>&1; then
     add_provider vibe failed "Vibe CLI (vibe) not on PATH"
   elif ! vibe_note="$(tribunal_vibe_auth_available)"; then
     add_provider vibe failed "$vibe_note"
-  elif ! price_note="$(mmo_vibe_require_free_route "$(tribunal_vibe_model)" "$(tribunal_repo_root)" 2>&1)"; then
-    add_provider vibe failed "$price_note"
+  elif ! vibe_route="$(mmo_vibe_require_free_route_info "$vibe_model" "$(tribunal_repo_root)" "$vibe_eff_hint" 2>&1)"; then
+    add_provider vibe failed "$vibe_route"
   else
-    add_provider vibe usable "CLI present; non-interactive invocation not probed"
+    v_alias=""; v_key=""; v_backend=""; v_catalog=""; v_thinking=""
+    {
+      IFS= read -r v_alias || true
+      IFS= read -r v_key || true
+      IFS= read -r v_backend || true
+      IFS= read -r v_catalog || true
+      IFS= read -r v_thinking || true
+    } <<< "$vibe_route"
+    if ! vibe_eff_err="$(tribunal_vibe_check_effort "$vibe_model" "$v_alias" "$v_key" "$v_backend" "$v_catalog" "$v_thinking" "${TRIBUNAL_VIBE_EFFORT:-}" 1)"; then
+      add_provider vibe failed "$vibe_eff_err"
+    else
+      add_provider vibe usable "CLI present; non-interactive invocation not probed"
+    fi
   fi
 fi
 if [ "${TRIBUNAL_CLAUDE:-off}" != "on" ]; then
@@ -201,6 +215,8 @@ if [ "$usable" -lt "$min_ok_legs" ]; then
   available_backup_names=""
   while IFS= read -r backup; do
     [ -n "$backup" ] || continue
+    backup_var="TRIBUNAL_${backup^^}"
+    [ "${!backup_var:-off}" != on ] || continue
     if tribunal_backup_installed "$backup"; then
       available_backup_count=$((available_backup_count + 1))
       available_backup_names="${available_backup_names}${available_backup_names:+, }$backup"
