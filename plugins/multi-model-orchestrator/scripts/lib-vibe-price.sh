@@ -366,9 +366,14 @@ for gk, gmin, gmax in GLOBAL_INT_BOUNDS:
         gv = doc[gk]
         if isinstance(gv, bool) or not isinstance(gv, int) or gv < gmin or (gmax is not None and gv > gmax):
             die_unverified(want, config)
-if "api_stream_idle_timeout" in doc and as_num(doc["api_stream_idle_timeout"]) is None:
-    die_unverified(want, config)
-for gt in ("api_timeout", "api_retry_max_elapsed_time", "api_connect_timeout", "api_write_timeout", "api_pool_timeout"):
+if "api_timeout" in doc:
+    at_val = as_finite_num(doc["api_timeout"])
+    if at_val is None or at_val <= 0:
+        die_unverified(want, config)
+for gt in ("api_stream_idle_timeout", "api_retry_max_elapsed_time"):
+    if gt in doc and as_num(doc[gt]) is None:
+        die_unverified(want, config)
+for gt in ("api_connect_timeout", "api_write_timeout", "api_pool_timeout"):
     if gt in doc and as_finite_num(doc[gt]) is None:
         die_unverified(want, config)
 if "log_level" in doc:
@@ -745,6 +750,33 @@ header_val_re = re.compile(r"([^\x00-\x20\x7f]+(?:[ \t]+[^\x00-\x20\x7f]+)*)?").
 env_var_re = re.compile(r"[A-Za-z_][A-Za-z0-9_]*").fullmatch
 ipv4_style_re = re.compile(r"^[0-9]+(?:\.[0-9]+){3}$").fullmatch
 idna_dots_re = re.compile(r"[\u002e\u3002\uff0e\uff61]")
+def valid_idna_label(lbl, check_punycode=True):
+    if not lbl or len(lbl) > 63:
+        return False
+    if unicodedata.normalize("NFKC", lbl) != lbl:
+        return False
+    if lbl.startswith("-") or lbl.endswith("-") or (len(lbl) >= 4 and lbl[2:4] == "--" and not lbl.startswith("xn--")):
+        return False
+    if lbl.startswith("xn--"):
+        if not check_punycode or len(lbl) <= 4 or lbl.endswith("-"):
+            return False
+        try:
+            u = lbl.encode("ascii").decode("idna")
+        except UnicodeError:
+            return False
+        return u != lbl and valid_idna_label(u, check_punycode=False)
+    if unicodedata.category(lbl[0]).startswith("M"):
+        return False
+    for ch in lbl:
+        if ord(ch) < 128:
+            if not ("a" <= ch <= "z" or "0" <= ch <= "9" or ch == "-"):
+                return False
+        elif unicodedata.category(ch) not in ("Ll", "Lo", "Lm", "Mn", "Mc", "Nd"):
+            return False
+    try:
+        return len(lbl.encode("idna")) <= 63
+    except UnicodeError:
+        return False
 def valid_idna2008_host(host):
     low = host.lower()
     try:
@@ -758,27 +790,7 @@ def valid_idna2008_host(host):
         labels.pop()
     if not labels:
         return False
-    for lbl in labels:
-        if not lbl or len(lbl) > 63:
-            return False
-        if unicodedata.normalize("NFC", lbl) != lbl:
-            return False
-        if lbl.startswith("-") or lbl.endswith("-") or (len(lbl) >= 4 and lbl[2:4] == "--" and not lbl.startswith("xn--")):
-            return False
-        if unicodedata.category(lbl[0]).startswith("M"):
-            return False
-        for ch in lbl:
-            if ord(ch) < 128:
-                if not ("a" <= ch <= "z" or "0" <= ch <= "9" or ch == "-"):
-                    return False
-            elif unicodedata.category(ch) not in ("Ll", "Lo", "Lm", "Mn", "Mc", "Nd"):
-                return False
-        try:
-            if len(lbl.encode("idna")) > 63:
-                return False
-        except UnicodeError:
-            return False
-    return True
+    return all(valid_idna_label(lbl) for lbl in labels)
 def valid_api_base(url_str):
     if not isinstance(url_str, str) or not url_str or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url_str):
         return False
@@ -837,12 +849,15 @@ def valid_provider(p):
     for bf in ("browser_auth_allow_origin_rewrite", "preserve_api_base", "emits_finish_reason", "tool_result_images"):
         if bf in p and not isinstance(p[bf], bool):
             return False
+    RESERVED_TRANSPORT_HEADERS = ("content-length", "transfer-encoding", "host", "connection", "te", "upgrade")
     if "extra_headers" in p:
         eh = p["extra_headers"]
         if not isinstance(eh, dict):
             return False
         for k, v in eh.items():
             if not isinstance(k, str) or not k.isascii() or header_name_re(k) is None:
+                return False
+            if k.lower() in RESERVED_TRANSPORT_HEADERS:
                 return False
             if not isinstance(v, str) or not v.isascii() or header_val_re(v) is None:
                 return False
@@ -855,7 +870,7 @@ def valid_provider(p):
             if not isinstance(k, str) or header_name_re(k) is None:
                 return False
             lk = k.lower()
-            if lk in seen_hdrs:
+            if lk in RESERVED_TRANSPORT_HEADERS or lk in seen_hdrs:
                 return False
             seen_hdrs.add(lk)
             if not isinstance(v, str) or env_var_re(v) is None:

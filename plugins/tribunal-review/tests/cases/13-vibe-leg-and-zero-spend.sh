@@ -3183,7 +3183,7 @@ EOF
     jq -e ".provider==\"vibe\" and (.error|contains(\"is rejected by Mistral 5\"))" "$2" >/dev/null &&
     [ "$3" = "$4" ]' _ "$select_ver" "$work/r40-ver-med.json" "$before" "$(calls_n)"
 
-  for r40_tag in sonnet_210k ns_sonnet_210k bad_port bad_ipv4 bad_bracket bad_headers bad_hdr_ws bad_idna; do
+  for r40_tag in sonnet_210k ns_sonnet_210k bad_port bad_ipv4 bad_bracket bad_headers bad_hdr_ws bad_idna bad_idna_fw bad_idna_puny bad_cl_framing bad_te_framing bad_timeout0 bad_timeout_neg; do
     mkdir -p "$work/r40-$r40_tag"
     r40_model=mistral-5-flash
     case "$r40_tag" in
@@ -3309,6 +3309,98 @@ backend = "generic"
 name = "mistral-5-0-flash"
 alias = "mistral-5-flash"
 provider = "badidna"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      bad_idna_fw)
+        cat > "$work/r40-$r40_tag/config.toml" <<'EOF'
+[[providers]]
+name = "badfw"
+api_base = "https://api１.example.org/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badfw"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      bad_idna_puny)
+        cat > "$work/r40-$r40_tag/config.toml" <<'EOF'
+[[providers]]
+name = "badpuny"
+api_base = "https://xn--a.münchen.example.org/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badpuny"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      bad_cl_framing)
+        cat > "$work/r40-$r40_tag/config.toml" <<'EOF'
+[[providers]]
+name = "badcl"
+api_base = "https://example.invalid/v1"
+backend = "generic"
+extra_headers = { "Content-Length" = "0" }
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badcl"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      bad_te_framing)
+        cat > "$work/r40-$r40_tag/config.toml" <<'EOF'
+[[providers]]
+name = "badte"
+api_base = "https://example.invalid/v1"
+backend = "generic"
+extra_headers = { "Transfer-Encoding" = "gzip" }
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badte"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      bad_timeout0)
+        cat > "$work/r40-$r40_tag/config.toml" <<'EOF'
+api_timeout = 0
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      bad_timeout_neg)
+        cat > "$work/r40-$r40_tag/config.toml" <<'EOF'
+api_timeout = -1
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0

@@ -3122,5 +3122,91 @@ before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$r43_idna_ok" STUB_VIBE_MODEL_NAME="mistral-5-0-flash" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
 [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'valid IDNA2008 host passes gate'
 
+# Round-44: fullwidth compatibility IDNA, invalid xn-- punycode, HTTP framing headers, and nonpositive api_timeout fail closed.
+for r44_host in 'fw:https://api１.example.org/v1' 'puny:https://xn--a.münchen.example.org/v1'; do
+  r44_tag="${r44_host%%:*}"; r44_url="${r44_host#*:}"
+  r44_h="$VB/r44-idna-$r44_tag"; mkdir -p "$r44_h"
+  cat > "$r44_h/config.toml" <<EOF
+[[providers]]
+name = "r44p"
+api_base = "$r44_url"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "r44p"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r44_h" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+for r44_hdr in 'cl0:{ "Content-Length" = "0" }' 'tegzip:{ "Transfer-Encoding" = "gzip" }'; do
+  r44_htag="${r44_hdr%%:*}"; r44_hline="${r44_hdr#*:}"
+  r44_hh="$VB/r44-hdr-$r44_htag"; mkdir -p "$r44_hh"
+  cat > "$r44_hh/config.toml" <<EOF
+[[providers]]
+name = "r44hp"
+api_base = "https://example.invalid/v1"
+backend = "generic"
+extra_headers = $r44_hline
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "r44hp"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r44_hh" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+for r44_to in 0 -1; do
+  r44_th="$VB/r44-to-${r44_to/-/neg}"; mkdir -p "$r44_th"
+  cat > "$r44_th/config.toml" <<EOF
+api_timeout = $r44_to
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r44_th" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+r44_ok="$VB/r44-ok"; mkdir -p "$r44_ok"
+cat > "$r44_ok/config.toml" <<'EOF'
+api_timeout = 15.0
+api_stream_idle_timeout = 0
+
+[[providers]]
+name = "r44okp"
+api_base = "https://xn--mnchen-3ya.bücher.example/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "r44okp"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$r44_ok" STUB_VIBE_MODEL_NAME="mistral-5-0-flash" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'valid punycode IDNA host and api_timeout>0 / api_stream_idle_timeout=0 pass gate'
+
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 
