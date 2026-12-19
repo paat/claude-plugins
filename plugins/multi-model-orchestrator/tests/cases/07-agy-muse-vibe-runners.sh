@@ -1752,6 +1752,54 @@ before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$r36_ok" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
 [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'usable max_context_length=16000 and max_output_tokens=8000 succeeds'
 
+# Round-37: undersized catalog max_context_length=8192, alias window mismatch with max_output_tokens=300000,
+# invalid [tools.bash] timeout pair, and invalid [tools.read_file] permission fail closed before launch.
+r37_cat8k="$VB/r37-cat8k"; mkdir -p "$r37_cat8k"
+cat > "$r37_cat8k/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$r37_cat8k/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Small Window","max_context_length":8192,"capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r37_cat8k" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r37_alias_win="$VB/r37-alias-win"; mkdir -p "$r37_alias_win"
+cat > "$r37_alias_win/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+max_output_tokens = 300000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$r37_alias_win/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Big Window","max_context_length":1048576,"capabilities":{"function_calling":true},"aliases":["mistral-5-flash"],"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r37_alias_win" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+for r37_tkv in \
+  'bashtime:[tools.bash]\ndefault_timeout = 60\nmax_timeout_seconds = 30' \
+  'rfperm:[tools.read_file]\npermission = "allow"'; do
+  r37_tag="${r37_tkv%%:*}"; r37_toml="${r37_tkv#*:}"
+  r37_thome="$VB/r37-$r37_tag"; mkdir -p "$r37_thome"
+  printf '%b\n\n[[models]]\nname = "mistral-5-0-flash"\nalias = "mistral-5-flash"\nprovider = "mistral"\ninput_price = 0\noutput_price = 0\ncached_input_price = 0\n' "$r37_toml" > "$r37_thome/config.toml"
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r37_thome" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
 # User-configured catalog_model_aliases must fail closed before launch without any partial rows.
 cat_map_override="$VB/cat-map-override"; mkdir -p "$cat_map_override"
 cat > "$cat_map_override/config.toml" <<'EOF'

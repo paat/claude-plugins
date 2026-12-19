@@ -2771,6 +2771,115 @@ EOF
       [ "$7" = "$8" ]' _ "$select_r36" "$pf_r36_act" "$work/pf-r36-act-$r36_tag.err" "$pf_r36_bak" "$work/pf-r36-bak-$r36_tag.err" "$work/r36-$r36_tag.json" "$before" "$(calls_n)"
   done
 
+  # Round-37: undersized catalog window (8192), alias window mismatch with max_output_tokens=300000,
+  # invalid [tools.bash] timeout pair, and invalid [tools.read_file] permission="allow" block select, active/backup preflight quorum, and launch.
+  for r37_tag in cat_8k alias_win_300k bash_timeout read_perm; do
+    mkdir -p "$work/r37-$r37_tag"
+    r37_model=mistral-5-flash
+    case "$r37_tag" in
+      cat_8k)
+        r37_model=mistral-5-0-flash
+        cat > "$work/r37-$r37_tag/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        cat > "$work/r37-$r37_tag/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Small Cat","max_context_length":8192,"capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+        ;;
+      alias_win_300k)
+        cat > "$work/r37-$r37_tag/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+max_output_tokens = 300000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        cat > "$work/r37-$r37_tag/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Big Cat","max_context_length":1048576,"capabilities":{"function_calling":true},"aliases":["mistral-5-flash"],"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+        ;;
+      bash_timeout)
+        cat > "$work/r37-$r37_tag/config.toml" <<'EOF'
+[tools.bash]
+default_timeout = 60
+max_timeout_seconds = 30
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      read_perm)
+        cat > "$work/r37-$r37_tag/config.toml" <<'EOF'
+[tools.read_file]
+permission = "allow"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+    esac
+    select_r37="$(
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r37-$r37_tag" MISTRAL_API_KEY=fixture \
+        DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+        TRIBUNAL_VIBE_MODEL="$r37_model" \
+        bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do [ -n "$leg" ] && printf "BACKUP %s\n" "$leg"; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+    )"
+    orig_branch="$(git -C "$repo" branch --show-current)"
+    git -C "$repo" checkout -q -b "feature-r37-$r37_tag"
+    pf_r37_act=0
+    (
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r37-$r37_tag" MISTRAL_API_KEY=fixture \
+        TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+        TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 \
+        TRIBUNAL_CODEX=on TRIBUNAL_VIBE=on TRIBUNAL_VIBE_MODEL="$r37_model" \
+        TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+        bash "$PLUGIN_ROOT/scripts/preflight.sh"
+    ) > "$work/pf-r37-act-$r37_tag.json" 2>"$work/pf-r37-act-$r37_tag.err" || pf_r37_act=$?
+    pf_r37_bak=0
+    (
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r37-$r37_tag" MISTRAL_API_KEY=fixture \
+        TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+        TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 TRIBUNAL_BACKUP_LEGS=vibe \
+        TRIBUNAL_CODEX=on TRIBUNAL_VIBE=off TRIBUNAL_VIBE_MODEL="$r37_model" \
+        TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+        bash "$PLUGIN_ROOT/scripts/preflight.sh"
+    ) > "$work/pf-r37-bak-$r37_tag.json" 2>"$work/pf-r37-bak-$r37_tag.err" || pf_r37_bak=$?
+    git -C "$repo" checkout -q "$orig_branch"
+    git -C "$repo" branch -q -D "feature-r37-$r37_tag"
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/r37-$r37_tag" TRIBUNAL_VIBE_MODEL="$r37_model" \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/r37-$r37_tag.json" 2>/dev/null || true
+    tr_check "Round-37 invalid Vibe catalog/tool config ($r37_tag) blocks select, active/backup preflight quorum, and launch" bash -c '
+      printf "%s\n" "$1" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+      ! printf "%s\n" "$1" | grep -qx "BACKUP vibe" &&
+      [ "$2" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$3" &&
+      [ "$4" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$5" &&
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$6" >/dev/null &&
+      [ "$7" = "$8" ]' _ "$select_r37" "$pf_r37_act" "$work/pf-r37-act-$r37_tag.err" "$pf_r37_bak" "$work/pf-r37-bak-$r37_tag.err" "$work/r37-$r37_tag.json" "$before" "$(calls_n)"
+  done
+
   plugin="$work/plugin"; collection="$work/collection"
   mkdir -p "$plugin/scripts" "$plugin/schemas" "$plugin/.claude-plugin" "$plugin/integrity" "$work/gh"
   cp "$PLUGIN_ROOT/scripts/collect-review-evidence.sh" "$PLUGIN_ROOT/scripts/"collector-*.sh "$plugin/scripts/"

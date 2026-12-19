@@ -38,7 +38,7 @@ mmo_vibe_project_config() {
 # argv: requested-model home. Exit 0 when the last matching [[models]] row is numerically free.
 # shellcheck disable=SC2016
 read -r -d '' MMO_VIBE_PRICE_PY <<'PY' || true
-import json, math, os, re, sys, time
+import decimal, json, math, os, re, sys, time
 
 def die_unverified(model, config):
     sys.stderr.write(
@@ -382,6 +382,49 @@ for td in ("enabled_tools", "disabled_tools"):
 for gb in ("show_subagent_status_list", "enable_subagents"):
     if gb in doc and not isinstance(doc[gb], bool):
         die_unverified(want, config)
+if "tools" in doc:
+    raw_tools = doc["tools"]
+    if not isinstance(raw_tools, dict):
+        die_unverified(want, config)
+    for _tname, tcfg in raw_tools.items():
+        if isinstance(tcfg, dict) and "permission" in tcfg:
+            tperm = tcfg["permission"]
+            if not isinstance(tperm, str) or tperm not in ("always", "never", "ask"):
+                die_unverified(want, config)
+    for sname in ("bash", "git_bash", "powershell"):
+        scfg = raw_tools.get(sname)
+        if isinstance(scfg, dict):
+            parsed_to = {}
+            for tk in ("default_timeout", "max_timeout_seconds"):
+                tv = scfg.get(tk)
+                if tv is None:
+                    continue
+                tnum = None
+                if isinstance(tv, (int, float)) and not isinstance(tv, bool):
+                    try:
+                        tnum = decimal.Decimal(tv)
+                    except (decimal.InvalidOperation, ValueError):
+                        tnum = None
+                elif isinstance(tv, str):
+                    try:
+                        tnum = decimal.Decimal(tv)
+                    except decimal.InvalidOperation:
+                        tnum = None
+                if (
+                    tnum is None
+                    or not tnum.is_finite()
+                    or tnum <= 0
+                    or tnum > 9007199254740991
+                    or tnum != tnum.to_integral_value()
+                ):
+                    die_unverified(want, config)
+                parsed_to[tk] = int(tnum)
+            tdef = parsed_to.get("default_timeout")
+            tmax = parsed_to.get("max_timeout_seconds")
+            if tmax is None and tdef is not None and tdef <= 300:
+                tmax = 300
+            if (tdef is None) != (tmax is None) or (tdef is not None and tmax is not None and tdef > tmax):
+                die_unverified(want, config)
 if "default_approval_policy" in doc:
     pol = doc["default_approval_policy"]
     if not isinstance(pol, str) or pol not in ("ask", "accept-edits", "auto-approve"):
@@ -448,8 +491,7 @@ def catalog_entry_base(model):
             die_unverified(want, config)
         if not isinstance(mcl, int) or mcl < 1:
             return None
-        if mcl >= 13334:
-            cat_mcl = mcl
+        cat_mcl = mcl
     caps = model.get("capabilities")
     if not isinstance(caps, dict) or "function_calling" not in caps:
         return None
@@ -768,14 +810,13 @@ else:
     eff_windows = set()
     fallback_win = 1048576 if chosen["name"].lower() in ("mistral-large-4", "mistral-large-4-0") else DEFAULT_CONTEXT_WINDOW
     for cat_base in catalog_cat_bases:
-        cw = None
-        for cid in (target, want_catalog, chosen["name"]):
-            if cid:
-                cv = cat_base.get(cid, {}).get("max_context_length")
-                if isinstance(cv, int) and cv >= MINIMUM_CONTEXT_WINDOW:
-                    cw = cv
-                    break
-        eff_windows.add(cw if cw is not None else fallback_win)
+        cv = cat_base.get(target, {}).get("max_context_length")
+        if cv is not None:
+            if cv < MINIMUM_CONTEXT_WINDOW:
+                die_unverified(want, config)
+            eff_windows.add(cv)
+        else:
+            eff_windows.add(fallback_win)
 if "max_output_tokens" in chosen:
     mot = chosen["max_output_tokens"]
     if any(mot >= w for w in eff_windows):
