@@ -1644,18 +1644,12 @@ before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$unselected_blank_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 
-# Migrated old name mistral-large-4-0-3 (zero-priced) with paid mistral-large-4-0 must fail closed.
-migrated_home="$VB/migrated-home"; mkdir -p "$migrated_home"
-cat > "$migrated_home/config.toml" <<'EOF'
-active_model = "mistral-large-4-0-3"
-
-[[models]]
-name = "mistral-large-4-0-3"
-alias = "mistral-large-4-0-3"
-provider = "mistral"
-input_price = 0
-output_price = 0
-cached_input_price = 0
+# Migrated model ids (mistral-large-4-0-3, devstral-2) must fail closed in every position independently.
+for mig_id in mistral-large-4-0-3 devstral-2; do
+  # Position 1: active_model points to migrated id (while target row uses valid alias only).
+  mig_pin_home="$(mktemp -d "$VB/migpin.XXXXXX")"
+  cat > "$mig_pin_home/config.toml" <<EOF
+active_model = "$mig_id"
 
 [[models]]
 name = "mistral-large-4-0"
@@ -1665,9 +1659,56 @@ input_price = 0.7
 output_price = 2.1
 cached_input_price = 0.07
 EOF
-before="$(vibe_calls)"
-vibe_rc 77 env VIBE_HOME="$migrated_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
-vibe_same_calls "$before"
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$mig_pin_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+
+  # Position 2: unselected row uses migrated alias (name and active_model are non-migrated).
+  mig_alias_home="$(mktemp -d "$VB/migalias.XXXXXX")"
+  cat > "$mig_alias_home/config.toml" <<EOF
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-0-nano"
+alias = "$mig_id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$mig_alias_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+
+  # Position 3: unselected row uses migrated name (alias and active_model are non-migrated).
+  mig_name_home="$(mktemp -d "$VB/migname.XXXXXX")"
+  cat > "$mig_name_home/config.toml" <<EOF
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "$mig_id"
+alias = "other-free-alias"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$mig_name_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
 
 # Expired catalog account entry must not resolve aliases.
 expired_alias_home="$VB/expired-alias-home"; mkdir -p "$expired_alias_home"
@@ -1708,6 +1749,29 @@ EOF
 before="$(vibe_calls)"
 vibe_rc 2 env VIBE_HOME="$req_cat_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
 contains "$VB/err" 'is rejected by Mistral 5' 'run-vibe ignores catalog entry with requires and catches local medium'
+vibe_same_calls "$before"
+
+# Mixed-freshness cache (one fresh high account + one expired account) allows route when no local override exists.
+mixed_fresh_home="$VB/mixed-fresh-home"; mkdir -p "$mixed_fresh_home"
+cp "$cat_reason_ok/config.toml" "$mixed_fresh_home/config.toml"
+cat > "$mixed_fresh_home/model_catalog_cache.json" <<EOF
+{
+  "acct-fresh":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}},
+  "acct-expired":{"stored_at_timestamp":1,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","medium"]}}]}}
+}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$mixed_fresh_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'mixed-freshness cache ignores expired account and allows fresh route'
+
+# Catalog reasoning containing control characters (e.g. "\tmedium") must fail closed before launch.
+ctrl_reason_home="$VB/ctrl-reason-home"; mkdir -p "$ctrl_reason_home"
+cp "$cat_reason_ok/config.toml" "$ctrl_reason_home/config.toml"
+cat > "$ctrl_reason_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","\tmedium"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$ctrl_reason_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'

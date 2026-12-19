@@ -206,7 +206,9 @@ def catalog_entry_base(model):
     cat_levels = []
     seen = set()
     for v in reasoning:
-        if not isinstance(v, str) or not v.strip() or has_bad_char(v):
+        if not isinstance(v, str) or has_bad_char(v):
+            die_unverified(want, config)
+        if not v.strip():
             continue
         norm = "off" if v.strip() == "none" else std_level(v)
         if norm not in seen:
@@ -242,8 +244,6 @@ if catalog_enabled and os.path.isfile(catalog) and not os.path.islink(catalog):
         payload = item.get("payload") if isinstance(item, dict) else None
         listed = payload.get("models") if isinstance(payload, dict) else None
         if not isinstance(listed, list):
-            if is_account_map:
-                catalog_cat_bases.append({})
             continue
         stored_at = item.get("stored_at_timestamp") if isinstance(item, dict) else None
         is_fresh = (
@@ -252,7 +252,6 @@ if catalog_enabled and os.path.isfile(catalog) and not os.path.islink(catalog):
             and stored_at > now_s - 2592000
         )
         if is_account_map and not is_fresh:
-            catalog_cat_bases.append({})
             continue
         view_cat_base = {}
         for model in listed:

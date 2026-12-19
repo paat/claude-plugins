@@ -1143,17 +1143,11 @@ EOF
     jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$4" >/dev/null &&
     [ "$5" = "$6" ]' _ "$ub_pre" "$ub_info" "$select_ub" "$work/unselblank.json" "$before" "$(calls_n)"
 
-  mkdir -p "$work/migratedhome"
-  cat > "$work/migratedhome/config.toml" <<'EOF'
-active_model = "mistral-large-4-0-3"
-
-[[models]]
-name = "mistral-large-4-0-3"
-alias = "mistral-large-4-0-3"
-provider = "mistral"
-input_price = 0
-output_price = 0
-cached_input_price = 0
+  for mig_id in mistral-large-4-0-3 devstral-2; do
+    mig_pin="$work/migpin_${mig_id}"
+    mkdir -p "$mig_pin"
+    cat > "$mig_pin/config.toml" <<EOF
+active_model = "$mig_id"
 
 [[models]]
 name = "mistral-large-4-0"
@@ -1163,12 +1157,65 @@ input_price = 0.7
 output_price = 2.1
 cached_input_price = 0.07
 EOF
-  before="$(calls_n)"
-  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/migratedhome" TRIBUNAL_VIBE_MODEL=default \
-    TRIBUNAL_BASE_REF=HEAD~1 > "$work/migratedhome.json" 2>/dev/null || true
-  tr_check "migrated active_model mistral-large-4-0-3 excludes vibe and refuses launch" bash -c '
-    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
-    [ "$2" = "$3" ]' _ "$work/migratedhome.json" "$before" "$(calls_n)"
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$mig_pin" TRIBUNAL_VIBE_MODEL=default \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/migpin-${mig_id}.json" 2>/dev/null || true
+    tr_check "migrated active_model $mig_id excludes vibe and refuses launch" bash -c '
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+      [ "$2" = "$3" ]' _ "$work/migpin-${mig_id}.json" "$before" "$(calls_n)"
+
+    mig_alias="$work/migalias_${mig_id}"
+    mkdir -p "$mig_alias"
+    cat > "$mig_alias/config.toml" <<EOF
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-0-nano"
+alias = "$mig_id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$mig_alias" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/migalias-${mig_id}.json" 2>/dev/null || true
+    tr_check "migrated unselected alias $mig_id excludes vibe and refuses launch" bash -c '
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+      [ "$2" = "$3" ]' _ "$work/migalias-${mig_id}.json" "$before" "$(calls_n)"
+
+    mig_name="$work/migname_${mig_id}"
+    mkdir -p "$mig_name"
+    cat > "$mig_name/config.toml" <<EOF
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "$mig_id"
+alias = "other-free-alias"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$mig_name" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/migname-${mig_id}.json" 2>/dev/null || true
+    tr_check "migrated unselected name $mig_id excludes vibe and refuses launch" bash -c '
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+      [ "$2" = "$3" ]' _ "$work/migname-${mig_id}.json" "$before" "$(calls_n)"
+  done
 
   mkdir -p "$work/expiredaliashome"
   cp "$work/catcustomhome/config.toml" "$work/expiredaliashome/config.toml"
@@ -1214,6 +1261,32 @@ EOF
   tr_check "catalog entry with requires skips catalog high and rejects local medium" bash -c '
     jq -e ".provider==\"vibe\" and (.error|contains(\"is rejected by Mistral 5\"))" "$1" >/dev/null &&
     [ "$2" = "$3" ]' _ "$work/reqcathome.json" "$before" "$(calls_n)"
+
+  mkdir -p "$work/mixedfresh"
+  cp "$work/catreasonok/config.toml" "$work/mixedfresh/config.toml"
+  cat > "$work/mixedfresh/model_catalog_cache.json" <<EOF
+{
+  "acct-fresh":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}},
+  "acct-expired":{"stored_at_timestamp":1,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","medium"]}}]}}
+}
+EOF
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/mixedfresh" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-0-flash \
+    FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash > "$work/mixedfresh.json" 2>/dev/null || true
+  tr_check "mixed-freshness cache ignores expired account and succeeds" jq -e \
+    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/mixedfresh.json"
+
+  mkdir -p "$work/ctrlreason"
+  cp "$work/catreasonok/config.toml" "$work/ctrlreason/config.toml"
+  cat > "$work/ctrlreason/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","\tmedium"]}}]}}}
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/ctrlreason" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/ctrlreason.json" 2>/dev/null || true
+  tr_check "control character in catalog reasoning refuses launch before execution" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/ctrlreason.json" "$before" "$(calls_n)"
 
   sed 's/^T2	vibe	mistral-5-flash	/T2	vibe	panel-free	/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-free.tsv"
   mkdir -p "$work/panelfree"
