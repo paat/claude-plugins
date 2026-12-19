@@ -213,6 +213,72 @@ if os.path.lexists(managed_cache):
             mc_payload = mc_entry.get("payload")
             if not isinstance(mc_payload, str) or mc_payload.strip():
                 die_unverified(err_want, managed_cache)
+def resolve_exp_feature(fdef, src):
+    if not isinstance(fdef, dict):
+        die_unverified(err_want, src)
+    rules = fdef.get("rules")
+    if rules is not None:
+        if not isinstance(rules, list):
+            die_unverified(err_want, src)
+        for rule in rules:
+            if not isinstance(rule, dict):
+                die_unverified(err_want, src)
+            if rule.get("force") is not None:
+                return rule["force"]
+    return fdef.get("defaultValue")
+
+for exp_name in ("experiment_eval_cache.json", "experiment_held_eval_cache.json"):
+    exp_file = os.path.join(home, exp_name)
+    if not os.path.lexists(exp_file):
+        continue
+    if os.path.islink(exp_file) or not os.path.isfile(exp_file):
+        die_unverified(err_want, exp_file)
+    try:
+        with open(exp_file, encoding="utf-8") as fh:
+            exp_data = json.load(fh)
+    except Exception:
+        die_unverified(err_want, exp_file)
+    if not isinstance(exp_data, dict):
+        die_unverified(err_want, exp_file)
+    for exp_entry in exp_data.values():
+        if not isinstance(exp_entry, dict):
+            die_unverified(err_want, exp_file)
+        exp_ts = exp_entry.get("stored_at_timestamp")
+        exp_fresh = (
+            not isinstance(exp_ts, bool)
+            and isinstance(exp_ts, int)
+            and exp_ts > now_s - 604800
+        )
+        if not exp_fresh:
+            continue
+        exp_payload = exp_entry.get("payload")
+        if not isinstance(exp_payload, dict):
+            die_unverified(err_want, exp_file)
+        features = exp_payload.get("features")
+        if features is None:
+            continue
+        if not isinstance(features, dict):
+            die_unverified(err_want, exp_file)
+        if "vibe_cli_model_catalog_filter" in features:
+            fval = resolve_exp_feature(features["vibe_cli_model_catalog_filter"], exp_file)
+            if fval is not None:
+                if isinstance(fval, str):
+                    if fval.strip() not in ("", "{}"):
+                        die_unverified(err_want, exp_file)
+                elif isinstance(fval, dict):
+                    if fval:
+                        die_unverified(err_want, exp_file)
+                else:
+                    die_unverified(err_want, exp_file)
+        if "vibe_cli_default_agent" in features:
+            dval = resolve_exp_feature(features["vibe_cli_default_agent"], exp_file)
+            if dval is not None and dval != "":
+                die_unverified(err_want, exp_file)
+        for sa_key in ("vibe_cli_smart_approve", "vibe_cli_smart_approve_app_server"):
+            if sa_key in features:
+                sval = resolve_exp_feature(features[sa_key], exp_file)
+                if sval is True or (isinstance(sval, str) and sval.strip().lower() in ("on", "true")):
+                    die_unverified(err_want, exp_file)
 if requested == "default":
     doc = load_doc(config, "default")
     # get_active_model falls back to the default allowed model when the pin is not listed.
@@ -237,6 +303,10 @@ else:
         am = doc["active_model"]
         if not isinstance(am, str) or not am.strip() or am in MIGRATED_MODELS:
             die_unverified(want, config)
+if "default_approval_policy" in doc:
+    pol = doc["default_approval_policy"]
+    if not isinstance(pol, str) or pol.strip().lower() not in ("ask", "accept-edits", "auto-approve"):
+        die_unverified(want, config)
 for flag_key in ("enable_model_catalog", "experimental_enable_model_catalog"):
     if flag_key in doc and not isinstance(doc[flag_key], bool):
         die_unverified(want, config)
@@ -260,6 +330,13 @@ def std_level(s):
     low = w.lower()
     return low if low in THINKING_LEVELS else w
 
+def strict_bool_or_die(val):
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float, str)):
+        die_unverified(want, config)
+    return None
+
 def catalog_entry_base(model):
     label = model.get("label")
     if not isinstance(label, str) or not label:
@@ -271,17 +348,21 @@ def catalog_entry_base(model):
     for opt_s in ("description", "publisher", "group"):
         if opt_s in model and model[opt_s] is not None and not isinstance(model[opt_s], str):
             return None
-    if "recommended" in model and not isinstance(model["recommended"], bool):
+    if "recommended" in model and strict_bool_or_die(model["recommended"]) is None:
         return None
     if "max_context_length" in model and model["max_context_length"] is not None:
         mcl = model["max_context_length"]
-        if isinstance(mcl, bool) or not isinstance(mcl, int) or mcl < 1:
+        if isinstance(mcl, (bool, float, str)):
+            die_unverified(want, config)
+        if not isinstance(mcl, int) or mcl < 1:
             return None
     caps = model.get("capabilities")
-    if not isinstance(caps, dict) or caps.get("function_calling") is not True:
+    if not isinstance(caps, dict) or "function_calling" not in caps:
+        return None
+    if strict_bool_or_die(caps["function_calling"]) is not True:
         return None
     for cap_k in ("completion_chat", "vision"):
-        if cap_k in caps and not isinstance(caps[cap_k], bool):
+        if cap_k in caps and strict_bool_or_die(caps[cap_k]) is None:
             return None
     if model.get("provider") not in (None, "mistral"):
         return None
@@ -296,7 +377,10 @@ def catalog_entry_base(model):
         return None
     params = model.get("parameters")
     if isinstance(params, dict) and "temperature" in params and params["temperature"] is not None:
-        if as_num(params["temperature"]) is None:
+        temp = params["temperature"]
+        if isinstance(temp, (bool, str)):
+            die_unverified(want, config)
+        if as_num(temp) is None:
             return None
     reasoning = params.get("reasoning") if isinstance(params, dict) else None
     if reasoning is None:
@@ -324,7 +408,7 @@ def catalog_entry_base(model):
 # Per-account reasoning defaults are tracked separately so conflicting caches fail closed.
 catalog_models = []
 catalog_cat_bases = []
-if catalog_enabled and os.path.isfile(catalog) and not os.path.islink(catalog):
+if os.path.isfile(catalog) and not os.path.islink(catalog):
     try:
         with open(catalog, encoding="utf-8") as fh:
             data = json.load(fh)
@@ -332,7 +416,7 @@ if catalog_enabled and os.path.isfile(catalog) and not os.path.islink(catalog):
         die_unverified(want, config)
     if not isinstance(data, dict):
         die_unverified(want, config)
-    entries = data.values()
+    entries = data.values() if catalog_enabled else ()
     for item in entries:
         payload = item.get("payload") if isinstance(item, dict) else None
         listed = payload.get("models") if isinstance(payload, dict) else None

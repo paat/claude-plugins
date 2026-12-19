@@ -1858,6 +1858,113 @@ EOF
   tr_check "standalone run-vibe-review accepts TRIBUNAL_VIBE_EFFORT=- when inherited catalog thinking is high" jq -e \
     '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/dash-ok.json"
 
+  # Round-25 Findings 1-4:
+  # 1) default_approval_policy = "smart-approve" refuses launch while "ask" succeeds.
+  mkdir -p "$work/smartpol"
+  cat > "$work/smartpol/config.toml" <<'EOF'
+default_approval_policy = "ask"
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/smartpol" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash \
+    FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash > "$work/smartpol-ask.json" 2>/dev/null || true
+  tr_check "default_approval_policy=ask succeeds as baseline" jq -e \
+    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/smartpol-ask.json"
+
+  sed -i 's/default_approval_policy = "ask"/default_approval_policy = "smart-approve"/' "$work/smartpol/config.toml"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/smartpol" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/smartpol-sa.json" 2>/dev/null || true
+  tr_check "default_approval_policy=smart-approve excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/smartpol-sa.json" "$before" "$(calls_n)"
+
+  # 2) Coercible function_calling = 1 on locked duplicate fails closed for canonical id and earlier old-alias.
+  mkdir -p "$work/coercedup"
+  cp "$work/dupcat/config.toml" "$work/coercedup/config.toml"
+  cat > "$work/coercedup/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[
+  {"id":"mistral-5-0-flash","label":"Old Unlocked","capabilities":{"function_calling":true},"aliases":["old-alias"],"parameters":{"reasoning":["low","high","max"]}},
+  {"id":"mistral-5-0-flash","label":"New Coerced Locked","capabilities":{"function_calling":1},"requires":{"kind":"higher_plan"},"aliases":["new-alias"],"parameters":{"reasoning":["low","high","max"]}}
+]}}}
+EOF
+  for c_req in mistral-5-0-flash old-alias; do
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/coercedup" TRIBUNAL_VIBE_MODEL="$c_req" \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/coercedup-${c_req}.json" 2>/dev/null || true
+    tr_check "coercible locked duplicate refuses $c_req before launch" bash -c '
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+      [ "$2" = "$3" ]' _ "$work/coercedup-${c_req}.json" "$before" "$(calls_n)"
+  done
+
+  # 3) GrowthBook cached eval overrides (experiment_eval_cache.json / experiment_held_eval_cache.json).
+  mkdir -p "$work/gbhome"
+  cp "$work/free/.vibe/config.toml" "$work/gbhome/config.toml"
+  cat > "$work/gbhome/experiment_eval_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{}}}}}}
+EOF
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/gbhome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash \
+    FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash > "$work/gb-empty.json" 2>/dev/null || true
+  tr_check "experiment_eval_cache with empty catalog filter succeeds" jq -e \
+    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/gb-empty.json"
+
+  cat > "$work/gbhome/experiment_eval_cache.json" <<'EOF'
+{"acct":{"stored_at_timestamp":1,"payload":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"mistral-5-0-flash":{"thinking":"medium"}}}}}}}}
+EOF
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/gbhome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash \
+    FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash > "$work/gb-exp.json" 2>/dev/null || true
+  tr_check "expired experiment_eval_cache entry is ignored" jq -e \
+    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/gb-exp.json"
+
+  cat > "$work/gbhome/experiment_eval_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"mistral-5-0-flash":{"thinking":"medium"}}}}}}}}
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/gbhome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/gb-active.json" 2>/dev/null || true
+  tr_check "fresh experiment_eval_cache catalog filter excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/gb-active.json" "$before" "$(calls_n)"
+
+  rm -f "$work/gbhome/experiment_eval_cache.json"
+  cat > "$work/gbhome/experiment_held_eval_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"mistral-5-0-flash":{"thinking":"medium"}}}}}}}}
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/gbhome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/gb-held.json" 2>/dev/null || true
+  tr_check "fresh experiment_held_eval_cache catalog filter excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/gb-held.json" "$before" "$(calls_n)"
+
+  # 4) enable_model_catalog = false still validates model_catalog_cache.json JSON object root.
+  mkdir -p "$work/disarr"
+  cat > "$work/disarr/config.toml" <<'EOF'
+enable_model_catalog = false
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  printf '%s\n' '[]' > "$work/disarr/model_catalog_cache.json"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/disarr" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/disarr.json" 2>/dev/null || true
+  tr_check "enable_model_catalog=false still rejects array-root model_catalog_cache.json" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/disarr.json" "$before" "$(calls_n)"
+
   # 2) Custom T2 panel row mistral-large-4 medium overridden to mistral-5-nano is automatically selected with effort=high.
   sed 's/^T2	vibe	mistral-5-flash	high/T2	vibe	mistral-large-4	medium/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-l4-med.tsv"
   mkdir -p "$work/nanomed"

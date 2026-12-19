@@ -2096,5 +2096,101 @@ for hp_alias in old-alias new-alias; do
   vibe_same_calls "$before"
 done
 
+# Finding 1 (P1): default_approval_policy = "smart-approve" fails closed (probing utility models),
+# whereas "ask" succeeds as baseline.
+smart_pol_home="$VB/smart-pol-home"; mkdir -p "$smart_pol_home"
+cat > "$smart_pol_home/config.toml" <<'EOF'
+default_approval_policy = "ask"
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$smart_pol_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'default_approval_policy=ask succeeds as baseline'
+
+sed -i 's/default_approval_policy = "ask"/default_approval_policy = "smart-approve"/' "$smart_pol_home/config.toml"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$smart_pol_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Finding 2 (P2): Pydantic-coercible function_calling = 1 on locked duplicate fails closed for both old alias and canonical id.
+coerce_dup_home="$VB/coerce-dup-home"; mkdir -p "$coerce_dup_home"
+cp "$acct_free/config.toml" "$coerce_dup_home/config.toml"
+cat > "$coerce_dup_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[
+  {"id":"catalog-id","label":"Old Unlocked","capabilities":{"function_calling":true},"aliases":["old-alias"]},
+  {"id":"catalog-id","label":"New Coerced Locked","capabilities":{"function_calling":1},"requires":{"kind":"higher_plan"},"aliases":["new-alias"]}
+]}}}
+EOF
+for c_req in catalog-id old-alias; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$coerce_dup_home" bash "$VIBE_RUN" --mode implement --model "$c_req" --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Finding 3 (P2): active cached GrowthBook overrides in experiment_eval_cache.json / experiment_held_eval_cache.json fail closed,
+# while empty {} or expired entries succeed.
+gb_home="$VB/gb-home"; mkdir -p "$gb_home"
+cp "$acct_free/config.toml" "$gb_home/config.toml"
+cat > "$gb_home/experiment_eval_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{}}}}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'empty experiment_eval_cache filter succeeds'
+
+cat > "$gb_home/experiment_eval_cache.json" <<'EOF'
+{"acct":{"stored_at_timestamp":1,"payload":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"catalog-id":{"thinking":"medium"}}}}}}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'expired experiment_eval_cache entry is ignored'
+
+cat > "$gb_home/experiment_eval_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"catalog-id":{"thinking":"medium"}}}}}}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+cat > "$gb_home/experiment_eval_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"features":{"vibe_cli_model_catalog_filter":{"rules":[{"force":"{\"settings\":{\"catalog-id\":{\"thinking\":\"medium\"}}}"}]}}}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+rm -f "$gb_home/experiment_eval_cache.json"
+
+cat > "$gb_home/experiment_held_eval_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"catalog-id":{"thinking":"medium"}}}}}}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Finding 4 (P3): array-root model_catalog_cache.json fails closed even when enable_model_catalog = false.
+dis_arr_home="$VB/dis-arr-home"; mkdir -p "$dis_arr_home"
+cat > "$dis_arr_home/config.toml" <<'EOF'
+enable_model_catalog = false
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+printf '%s\n' '[]' > "$dis_arr_home/model_catalog_cache.json"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$dis_arr_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 
