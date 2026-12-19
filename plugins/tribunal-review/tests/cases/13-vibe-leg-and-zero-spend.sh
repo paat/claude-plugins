@@ -93,6 +93,8 @@ test_vibe_leg_and_zero_spend() {
   free_vibe_config "$work/free/.vibe/config.toml"
   install_vibe_stub "$fake"
   init_review_repo "$repo"
+  # Issue #806: run from the temp repo so vibe config walks do not see a real ~/.vibe above the plugin clone.
+  pushd "$repo" >/dev/null
   : > "$calls"
 
   run_vibe() {
@@ -3549,6 +3551,7 @@ EOF
   tr_check "shared vibe price gate is byte-identical" cmp \
     "$PLUGIN_ROOT/../multi-model-orchestrator/scripts/lib-vibe-price.sh" "$PLUGIN_ROOT/scripts/lib-vibe-price.sh"
   tr_check "runner bundle check passes" bash "$PLUGIN_ROOT/scripts/check-runner-bundle.sh"
+  popd >/dev/null
   rm -rf "$work"
 }
 
