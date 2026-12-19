@@ -2310,5 +2310,16 @@ before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$plug_cfg_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 
+# Round-28 Finding 3 (P2): launched vibe receives VIBE_DISABLE_EXTERNAL_MONITORING=1 while caller VIBE_MODELS stays scrubbed.
+extmon_home="$VB/extmon-home"; mkdir -p "$extmon_home"
+cp "$acct_free/config.toml" "$extmon_home/config.toml"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$extmon_home" VIBE_MODELS="should-not-leak" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'extmon launch baseline failed'
+exact_line "$VB/calls/call.${before}.env" 'VIBE_DISABLE_EXTERNAL_MONITORING=1' 'run-vibe sets VIBE_DISABLE_EXTERNAL_MONITORING=1 at launch'
+if grep -q '^VIBE_MODELS=' "$VB/calls/call.${before}.env"; then
+  fail 'caller VIBE_MODELS leaked alongside VIBE_DISABLE_EXTERNAL_MONITORING'
+fi
+
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 

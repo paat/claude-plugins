@@ -40,6 +40,9 @@ install_vibe_stub() {
 #!/usr/bin/env bash
 printf '1\n' >> "${FIXTURE_VIBE_CALLS:?}"
 printf '%s\n' "${VIBE_MODELS-unset}" > "${FIXTURE_VIBE_MODELS_SEEN:?}"
+if [ -n "${FIXTURE_VIBE_EXTMON_SEEN:-}" ]; then
+  printf '%s\n' "${VIBE_DISABLE_EXTERNAL_MONITORING-unset}" > "$FIXTURE_VIBE_EXTMON_SEEN"
+fi
 printf '%s\n' "$@" > "${FIXTURE_VIBE_ARGS:?}"
 outdir=""
 prev=""
@@ -59,8 +62,12 @@ fi
 review='{"provider":"vibe","model":"placeholder","files_examined":["file.txt"],"findings":[],"summary":{"total_findings":0,"critical":0,"high":0,"medium":0,"low":0,"quality_score":10,"verdict":"APPROVE"}}'
 jq -cn --arg t "$review" '{type:"message",role:"assistant",outcome:{type:"committed"},content:[{type:"text",text:$t}]}'
 served="${FIXTURE_VIBE_SERVED:-mistral-5-flash}"
-jq -nc --arg m "$served" --arg mn "${FIXTURE_VIBE_MODEL_NAME:-}" \
-  '{outcome:"finished",config:{active_model:$m,model_name:(if $mn == "" then null else $mn end)}}' > "$outdir/export.json"
+if [ -n "${FIXTURE_VIBE_EXPORT_CONFIG:-}" ]; then
+  jq -nc --argjson cfg "$FIXTURE_VIBE_EXPORT_CONFIG" '{outcome:"finished",config:$cfg}' > "$outdir/export.json"
+else
+  jq -nc --arg m "$served" --arg mn "${FIXTURE_VIBE_MODEL_NAME:-}" \
+    '{outcome:"finished",config:{active_model:$m,model_name:(if $mn == "" then null else $mn end)}}' > "$outdir/export.json"
+fi
 EOF
   chmod +x "$fake/vibe"
 }
@@ -195,7 +202,7 @@ EOF
   rm -rf "$repo/relhome"
 
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_RISK=T2 \
-    VIBE_MODELS=should-not-leak TRIBUNAL_BASE_REF=HEAD~1 > "$work/review.json" 2>/dev/null || true
+    VIBE_MODELS=should-not-leak FIXTURE_VIBE_EXTMON_SEEN="$work/extmon-seen" TRIBUNAL_BASE_REF=HEAD~1 > "$work/review.json" 2>/dev/null || true
   tr_check "zero-price review passes and stamps the served model" jq -e \
     '.provider=="vibe" and .model=="mistral-5-flash" and .summary.verdict=="APPROVE" and (.diff_stat|type)=="object"' "$work/review.json"
   tr_check "review argv is read-only and priced at zero" bash -c '
@@ -205,6 +212,7 @@ EOF
     grep -qxF -- --thinking "$1" && grep -qxF -- high "$1" &&
     ! grep -qxF -- --trust "$1" && ! grep -qxF -- --auto-approve "$1"' _ "$work/args"
   tr_check "stub env does not receive VIBE_MODELS" bash -c '[ "$(cat "$1")" = unset ]' _ "$work/models-seen"
+  tr_check "stub env receives VIBE_DISABLE_EXTERNAL_MONITORING=1" bash -c '[ "$(cat "$1")" = 1 ]' _ "$work/extmon-seen"
   tr_check "runner does not forward a VIBE_* glob" bash -c \
     'grep -q "tribunal_leg_env VIBE_HOME MISTRAL_API_KEY" "$1" && ! grep -q "tribunal_leg_env .VIBE_\\*" "$1"' _ "$PLUGIN_ROOT/scripts/run-vibe-review.sh"
 
@@ -240,6 +248,18 @@ EOF
     FIXTURE_VIBE_SERVED=other-model > "$work/wrong-model.json" 2>/dev/null || true
   tr_check "wrong served model is model_family" jq -e \
     '.provider=="vibe" and (.error|contains("not the requested")) and (.error|contains("phase=model_family"))' "$work/wrong-model.json"
+  for missing_id_case in \
+    'absent:{}' \
+    'null:{"active_model":null}' \
+    'empty_with_model_name:{"active_model":"","model_name":"mistral-5-0-flash"}'
+  do
+    mname="${missing_id_case%%:*}"; mcfg="${missing_id_case#*:}"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_BASE_REF=HEAD~1 \
+      FIXTURE_VIBE_EXPORT_CONFIG="$mcfg" > "$work/missing-id-${mname}.json" 2>/dev/null || true
+    tr_check "missing active_model identity ($mname) fails as model_family" jq -e \
+      '.provider=="vibe" and (.error|contains("not the requested")) and (.error|contains("phase=model_family"))' \
+      "$work/missing-id-${mname}.json"
+  done
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_BASE_REF=HEAD~1 \
     FIXTURE_VIBE_FAIL=price FIXTURE_VIBE_OUTCOME=price_limit > "$work/limit.json" 2>/dev/null || true
   tr_check "price_limit outcome is a plan limit error" jq -e '.error|startswith("plan limit:")' "$work/limit.json"
@@ -1401,16 +1421,29 @@ EOF
   pf_bak_rc=0
   (
     cd "$repo"
-    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/backupinh" MISTRAL_API_KEY=fixture \
+    env -u TRIBUNAL_VIBE -u TRIBUNAL_VIBE_MODEL -u TRIBUNAL_VIBE_EFFORT PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/backupinh" MISTRAL_API_KEY=fixture \
       TRIBUNAL_REVIEW_PANEL="$work/backup-inh-panel.tsv" \
       TRIBUNAL_BASE_REF=HEAD~1 TRIBUNAL_PANEL_SIZE=3 TRIBUNAL_MIN_OK_LEGS=3 TRIBUNAL_BACKUP_LEGS=vibe \
       TRIBUNAL_CODEX=on TRIBUNAL_CLAUDE=on TRIBUNAL_MUSE=off \
-      TRIBUNAL_GEMINI=off TRIBUNAL_GROK=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_VIBE=off \
+      TRIBUNAL_GEMINI=off TRIBUNAL_GROK=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off \
       bash "$PLUGIN_ROOT/scripts/preflight.sh"
   ) > "$work/preflight-backup-inh.json" 2>"$work/preflight-backup-inh.err" || pf_bak_rc=$?
   tr_check "preflight excludes unusable Vibe backup inheriting thinking=medium from quorum" bash -c '
     [ "$1" -ne 0 ] &&
     grep -q "PREFLIGHT FAIL: usable legs (2) below TRIBUNAL_MIN_OK_LEGS (3)" "$2"' _ "$pf_bak_rc" "$work/preflight-backup-inh.err"
+  sed -i 's/thinking = "medium"/thinking = "high"/' "$work/backupinh/config.toml"
+  pf_bak_ok_rc=0
+  (
+    cd "$repo"
+    env -u TRIBUNAL_VIBE -u TRIBUNAL_VIBE_MODEL -u TRIBUNAL_VIBE_EFFORT PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/backupinh" MISTRAL_API_KEY=fixture \
+      TRIBUNAL_REVIEW_PANEL="$work/backup-inh-panel.tsv" \
+      TRIBUNAL_BASE_REF=HEAD~1 TRIBUNAL_PANEL_SIZE=3 TRIBUNAL_MIN_OK_LEGS=3 TRIBUNAL_BACKUP_LEGS=vibe \
+      TRIBUNAL_CODEX=on TRIBUNAL_CLAUDE=on TRIBUNAL_MUSE=off \
+      TRIBUNAL_GEMINI=off TRIBUNAL_GROK=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off \
+      bash "$PLUGIN_ROOT/scripts/preflight.sh"
+  ) > "$work/preflight-backup-inh-ok.json" 2>"$work/preflight-backup-inh-ok.err" || pf_bak_ok_rc=$?
+  tr_check "preflight counts eligible Vibe backup when thinking=high and TRIBUNAL_VIBE is unset" bash -c '
+    [ "$1" -eq 0 ] && jq -e ".status==\"ok\" and .backup_legs==[\"vibe\"]" "$2" >/dev/null' _ "$pf_bak_ok_rc" "$work/preflight-backup-inh-ok.json"
 
   sed 's/^T2	vibe	mistral-5-flash	/T2	vibe	panel-free	/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-free.tsv"
   mkdir -p "$work/panelfree"
@@ -2133,6 +2166,34 @@ EOF
   tr_check "preflight refuses quorum when TRIBUNAL_BACKUP_LEGS duplicates active vibe" bash -c '
     [ "$1" -ne 0 ] &&
     grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$2"' _ "$pf_dup_rc" "$work/pf-dup-backup.err"
+
+  # Explicit TRIBUNAL_BACKUP_LEGS may name a provider excluded via TRIBUNAL_<P>=off (documented backup contract),
+  # while still stripping active providers so they are never double-counted toward quorum.
+  select_out="$(
+    cd "$repo"
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/free/.vibe" MISTRAL_API_KEY=fixture \
+      TRIBUNAL_CODEX=on TRIBUNAL_VIBE=off TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+      TRIBUNAL_BACKUP_LEGS=vibe,codex \
+      bash -c '. "$1/scripts/lib.sh"; tribunal_select_panel; printf "BACKUPS=%s\n" "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+  )"
+  tr_check "select_panel keeps explicitly off backup leg and strips active leg from TRIBUNAL_BACKUP_LEGS" bash -c '
+    printf "%s\n" "$1" | grep -qx "BACKUPS=vibe"' _ "$select_out"
+  orig_branch="$(git -C "$repo" branch --show-current)"
+  git -C "$repo" checkout -q -b feature-vibe-off-backup
+  pf_off_rc=0
+  (
+    cd "$repo"
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/free/.vibe" MISTRAL_API_KEY=fixture \
+      TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+      TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 TRIBUNAL_BACKUP_LEGS=vibe,codex \
+      TRIBUNAL_CODEX=on TRIBUNAL_VIBE=off TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+      bash "$PLUGIN_ROOT/scripts/preflight.sh"
+  ) > "$work/pf-off-backup.json" 2>"$work/pf-off-backup.err" || pf_off_rc=$?
+  git -C "$repo" checkout -q "$orig_branch"
+  git -C "$repo" branch -q -D feature-vibe-off-backup
+  tr_check "preflight accepts explicit off backup leg while excluding active duplicate from backup quorum" bash -c '
+    [ "$1" -eq 0 ] &&
+    jq -e ".status==\"ok\" and .backup_legs==[\"vibe\"] and any(.warnings[]; .name==\"backup-quorum\" and (.note | contains(\"vibe\")) and ((.note | contains(\"codex\")) | not))" "$2" >/dev/null' _ "$pf_off_rc" "$work/pf-off-backup.json"
 
   # 2) Custom T2 panel row mistral-large-4 medium overridden to mistral-5-nano is automatically selected with effort=high.
   sed 's/^T2	vibe	mistral-5-flash	high/T2	vibe	mistral-large-4	medium/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-l4-med.tsv"

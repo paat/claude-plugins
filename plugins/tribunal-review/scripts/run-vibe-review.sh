@@ -183,8 +183,8 @@ vibe_model_matches() {
 }
 
 rc=0
-(cd "$WALK_ROOT" && tribunal_leg_env VIBE_HOME MISTRAL_API_KEY -- timeout -k 10 "$RUN_TIMEOUT" \
-  vibe "${vibe_args[@]}") < /dev/null > "$OUT" 2> "$ERR" || rc=$?
+(cd "$WALK_ROOT" && tribunal_leg_env VIBE_HOME MISTRAL_API_KEY -- env VIBE_DISABLE_EXTERNAL_MONITORING=1 \
+  timeout -k 10 "$RUN_TIMEOUT" vibe "${vibe_args[@]}") < /dev/null > "$OUT" 2> "$ERR" || rc=$?
 
 terminal="$(jq -rs '[.[] | select(.type == "message" and .role == "assistant" and .outcome.type == "committed")] | last
   | [.content[]? | select(.type == "text") | .text] | join("")' "$OUT" 2>/dev/null)"
@@ -214,8 +214,7 @@ if [ "$rc" -ne 0 ] || [ -z "$terminal" ] || [ "$outcome" != finished ]; then
   exit 0
 fi
 model_ok=1
-if [ -n "$export_active" ] && [ "$export_active" != "$want_alias" ] \
-  && [ "$export_active" != "$want_key" ]; then
+if [ -z "$export_active" ] || { [ "$export_active" != "$want_alias" ] && [ "$export_active" != "$want_key" ]; }; then
   model_ok=0
 fi
 if [ -n "$export_model" ] && ! vibe_model_matches "$want_backend" "$export_model" \

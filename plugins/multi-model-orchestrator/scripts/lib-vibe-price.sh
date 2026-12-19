@@ -200,9 +200,10 @@ FORBIDDEN_KEYS = (
     "disabled_agents",
     "enabled_agents",
 )
-# Offline pre-launch gate: validates local files, project overrides, agent profiles,
-# local MDM managed_config.toml, and cached managed_config_cache.json. Vibe has no CLI/config
-# option to disable startup fetches of remote org policies, which are bounded by --max-price 0.
+# Offline pre-launch gate: validates local files, project overrides, agent/plugin profiles,
+# local MDM managed_config.toml, and cached managed_config_cache.json / GrowthBook eval caches.
+# Launchers set VIBE_DISABLE_EXTERNAL_MONITORING=1 to disable live GrowthBook remote evaluation;
+# remote Mistral Enterprise managed-config fetches have no offline opt-out and stay bounded by --max-price 0.
 now_s = int(time.time())
 local_managed = (
     "/Library/Application Support/MistralVibe/managed_config.toml"
