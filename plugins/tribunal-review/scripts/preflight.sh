@@ -214,6 +214,8 @@ if [ "$usable" -lt "$min_ok_legs" ]; then
   available_backup_names=""
   while IFS= read -r backup; do
     [ -n "$backup" ] || continue
+    backup_var="TRIBUNAL_${backup^^}"
+    [ "${!backup_var:-off}" != on ] || continue
     if tribunal_backup_installed "$backup"; then
       available_backup_count=$((available_backup_count + 1))
       available_backup_names="${available_backup_names}${available_backup_names:+, }$backup"

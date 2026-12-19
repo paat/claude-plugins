@@ -229,9 +229,13 @@ EOF
     '.provider=="vibe" and .summary.verdict=="APPROVE" and (has("diff_stat")|not)' "$work/smoke.json"
 
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_BASE_REF=HEAD~1 \
-    FIXTURE_VIBE_SERVED=mistral-5-flash-0 > "$work/versioned.json" 2>/dev/null || true
-  tr_check "versioned served model mistral-5-flash-0 is accepted" jq -e \
-    '.provider=="vibe" and .model=="mistral-5-flash-0" and .summary.verdict=="APPROVE"' "$work/versioned.json"
+    FIXTURE_VIBE_SERVED=mistral-5-flash FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash-2612 > "$work/versioned.json" 2>/dev/null || true
+  tr_check "versioned served backend model mistral-5-0-flash-2612 is accepted" jq -e \
+    '.provider=="vibe" and .model=="mistral-5-0-flash-2612" and .summary.verdict=="APPROVE"' "$work/versioned.json"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_BASE_REF=HEAD~1 \
+    FIXTURE_VIBE_SERVED=mistral-5-flash-0 > "$work/versioned-key.json" 2>/dev/null || true
+  tr_check "versioned different config key mistral-5-flash-0 is rejected as model_family" jq -e \
+    '.provider=="vibe" and (.error|contains("not the requested")) and (.error|contains("phase=model_family"))' "$work/versioned-key.json"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_BASE_REF=HEAD~1 \
     FIXTURE_VIBE_SERVED=other-model > "$work/wrong-model.json" 2>/dev/null || true
   tr_check "wrong served model is model_family" jq -e \
@@ -2036,6 +2040,99 @@ EOF
       jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
       [ "$2" = "$3" ]' _ "$work/inftemp-${inf_req}.json" "$before" "$(calls_n)"
   done
+
+  # Round-27 Finding 2: catalog-resolved config key requires exact match (mistral-5-0-flash-1 rejected without model_name).
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catcustomhome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-0-flash-1 > "$work/cat-key-mismatch.json" 2>/dev/null || true
+  tr_check "catalog-resolved key rejects different suffixed config key mistral-5-0-flash-1" jq -e \
+    '.provider=="vibe" and (.error|contains("not the requested")) and (.error|contains("phase=model_family"))' \
+    "$work/cat-key-mismatch.json"
+
+  # Round-27 Finding 1 (P1): native Vibe plugin agents and plugin enablement fail closed.
+  mkdir -p "$work/plughome" "$work/plugcfg"
+  free_vibe_config "$work/plughome/config.toml"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/plughome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash \
+    FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash > "$work/plughome-ok.json" 2>/dev/null || true
+  tr_check "baseline succeeds before user plugin subagent exists" jq -e \
+    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/plughome-ok.json"
+
+  mkdir -p "$work/plughome/plugins/helper/ai.mistral.vibe/agents"
+  printf 'active_model = "mistral-large-4"\n' > "$work/plughome/plugins/helper/ai.mistral.vibe/agents/helper.toml"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/plughome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/plughome-blk.json" 2>/dev/null || true
+  tr_check "user plugin subagent profile excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/plughome-blk.json" "$before" "$(calls_n)"
+
+  mkdir -p "$repo/.vibe/plugins/helper/ai.mistral.vibe/agents"
+  printf 'active_model = "mistral-large-4"\n' > "$repo/.vibe/plugins/helper/ai.mistral.vibe/agents/helper.toml"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/plugrepo-blk.json" 2>/dev/null || true
+  tr_check "project plugin subagent profile excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/plugrepo-blk.json" "$before" "$(calls_n)"
+  rm -rf "$repo/.vibe"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash \
+    FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash > "$work/plugrepo-ok.json" 2>/dev/null || true
+  tr_check "removing project plugin subagent restores route" jq -e \
+    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/plugrepo-ok.json"
+
+  cat > "$work/plugcfg/config.toml" <<'EOF'
+enabled_plugins = ["helper"]
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/plugcfg" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/plugcfg-en.json" 2>/dev/null || true
+  tr_check "enabled_plugins setting excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/plugcfg-en.json" "$before" "$(calls_n)"
+
+  cat > "$work/plugcfg/config.toml" <<'EOF'
+experimental_enable_remote_plugins = true
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/plugcfg" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/plugcfg-rem.json" 2>/dev/null || true
+  tr_check "experimental_enable_remote_plugins=true excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/plugcfg-rem.json" "$before" "$(calls_n)"
+
+  # Round-27 Finding 3 (P2): preflight does not double-count active vibe as an explicit backup.
+  orig_branch="$(git -C "$repo" branch --show-current)"
+  git -C "$repo" checkout -q -b feature-vibe-dup-backup
+  pf_dup_rc=0
+  (
+    cd "$repo"
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/free/.vibe" MISTRAL_API_KEY=fixture \
+      TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+      TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 TRIBUNAL_BACKUP_LEGS=vibe \
+      TRIBUNAL_VIBE=on TRIBUNAL_CODEX=off TRIBUNAL_CLAUDE=off TRIBUNAL_GEMINI=off \
+      TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off \
+      bash "$PLUGIN_ROOT/scripts/preflight.sh"
+  ) > "$work/pf-dup-backup.json" 2>"$work/pf-dup-backup.err" || pf_dup_rc=$?
+  git -C "$repo" checkout -q "$orig_branch"
+  git -C "$repo" branch -q -D feature-vibe-dup-backup
+  tr_check "preflight refuses quorum when TRIBUNAL_BACKUP_LEGS duplicates active vibe" bash -c '
+    [ "$1" -ne 0 ] &&
+    grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$2"' _ "$pf_dup_rc" "$work/pf-dup-backup.err"
 
   # 2) Custom T2 panel row mistral-large-4 medium overridden to mistral-5-nano is automatically selected with effort=high.
   sed 's/^T2	vibe	mistral-5-flash	high/T2	vibe	mistral-large-4	medium/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-l4-med.tsv"

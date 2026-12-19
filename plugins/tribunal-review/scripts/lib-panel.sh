@@ -517,7 +517,13 @@ tribunal_select_panel() {
   done
 
   if [ "$explicit_backups" -eq 1 ]; then
-    backup_list=(${explicit_backup_list[@]+"${explicit_backup_list[@]}"})
+    backup_list=()
+    for p in ${explicit_backup_list[@]+"${explicit_backup_list[@]}"}; do
+      case "$selected_set" in
+        *" $p "*) continue ;;
+      esac
+      backup_list+=("$p")
+    done
   fi
   local active_or_backup=" $selected_set"
   for p in ${backup_list[@]+"${backup_list[@]}"}; do

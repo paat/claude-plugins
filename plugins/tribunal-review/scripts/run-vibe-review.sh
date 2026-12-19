@@ -214,8 +214,8 @@ if [ "$rc" -ne 0 ] || [ -z "$terminal" ] || [ "$outcome" != finished ]; then
   exit 0
 fi
 model_ok=1
-if [ -n "$export_active" ] && ! vibe_model_matches "$want_alias" "$export_active" \
-  && ! vibe_model_matches "$want_key" "$export_active"; then
+if [ -n "$export_active" ] && [ "$export_active" != "$want_alias" ] \
+  && [ "$export_active" != "$want_key" ]; then
   model_ok=0
 fi
 if [ -n "$export_model" ] && ! vibe_model_matches "$want_backend" "$export_model" \

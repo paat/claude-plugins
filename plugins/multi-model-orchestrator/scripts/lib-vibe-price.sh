@@ -132,6 +132,28 @@ def check_toml_dir(path, err_want, allow_dotfiles=False):
         ):
             die_unverified(err_want, full)
 
+def check_plugins_dir(path, err_want):
+    if not os.path.lexists(path):
+        return
+    if os.path.islink(path) or not os.path.isdir(path):
+        die_unverified(err_want, path)
+    try:
+        entries = os.listdir(path)
+    except OSError:
+        die_unverified(err_want, path)
+    for name in entries:
+        pdir = os.path.join(path, name)
+        if os.path.islink(pdir):
+            die_unverified(err_want, pdir)
+        if os.path.isdir(pdir):
+            ext_dir = os.path.join(pdir, "ai.mistral.vibe")
+            if os.path.lexists(ext_dir):
+                if os.path.islink(ext_dir):
+                    die_unverified(err_want, ext_dir)
+                if os.path.isdir(ext_dir):
+                    check_toml_dir(os.path.join(ext_dir, "agents"), err_want, allow_dotfiles=True)
+            check_toml_dir(os.path.join(pdir, "agents"), err_want, allow_dotfiles=True)
+
 name_ok = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*").fullmatch
 requested, home = sys.argv[1], sys.argv[2]
 emit_route = len(sys.argv) > 3 and sys.argv[3] == "--print-route"
@@ -146,14 +168,20 @@ if not trusted(config, False):
     die_unverified(err_want, config)
 check_toml_dir(os.path.join(home, "config.d"), err_want, allow_dotfiles=False)
 check_toml_dir(os.path.join(home, "agents"), err_want, allow_dotfiles=True)
+check_plugins_dir(os.path.join(home, "plugins"), err_want)
 if repo_dir:
     user_agents = os.path.join(home, "agents")
     user_agents_real = os.path.realpath(user_agents) if os.path.lexists(user_agents) else os.path.abspath(user_agents)
+    user_plugins = os.path.join(home, "plugins")
+    user_plugins_real = os.path.realpath(user_plugins) if os.path.lexists(user_plugins) else os.path.abspath(user_plugins)
     cur = os.path.realpath(repo_dir)
     while True:
         proj_agents = os.path.join(cur, ".vibe", "agents")
         if os.path.lexists(proj_agents) and os.path.realpath(proj_agents) != user_agents_real:
             check_toml_dir(proj_agents, err_want, allow_dotfiles=True)
+        proj_plugins = os.path.join(cur, ".vibe", "plugins")
+        if os.path.lexists(proj_plugins) and os.path.realpath(proj_plugins) != user_plugins_real:
+            check_plugins_dir(proj_plugins, err_want)
         parent = os.path.dirname(cur)
         if parent == cur:
             break
@@ -319,6 +347,12 @@ if "default_approval_policy" in doc:
         die_unverified(want, config)
 if "enable_auto_approve" in doc and doc["enable_auto_approve"] is not True:
     die_unverified(want, config)
+if "experimental_enable_remote_plugins" in doc and doc["experimental_enable_remote_plugins"] is not False:
+    die_unverified(want, config)
+if "enabled_plugins" in doc:
+    ep = doc["enabled_plugins"]
+    if not isinstance(ep, list) or len(ep) > 0:
+        die_unverified(want, config)
 for flag_key in ("enable_model_catalog", "experimental_enable_model_catalog"):
     if flag_key in doc and not isinstance(doc[flag_key], bool):
         die_unverified(want, config)

@@ -2256,5 +2256,59 @@ for inf_req in catalog-id old-alias new-alias; do
   vibe_same_calls "$before"
 done
 
+# Round-27 Finding 1 (P1): native Vibe plugin agents and plugin enablement fail closed.
+plug_home="$VB/plug-home"; mkdir -p "$plug_home"
+cp "$acct_free/config.toml" "$plug_home/config.toml"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$plug_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'baseline succeeds before plugin subagent exists'
+
+mkdir -p "$plug_home/plugins/helper/ai.mistral.vibe/agents"
+printf 'active_model = "mistral-large-4"\n' > "$plug_home/plugins/helper/ai.mistral.vibe/agents/helper.toml"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$plug_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+mkdir -p "$VR/.vibe/plugins/helper/ai.mistral.vibe/agents"
+printf 'active_model = "mistral-large-4"\n' > "$VR/.vibe/plugins/helper/ai.mistral.vibe/agents/helper.toml"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$acct_free" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+rm -rf "$VR/.vibe"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$acct_free" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'removing repo plugin agents restores route'
+
+plug_cfg_home="$VB/plug-cfg-home"; mkdir -p "$plug_cfg_home"
+cat > "$plug_cfg_home/config.toml" <<'EOF'
+enabled_plugins = ["helper"]
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$plug_cfg_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+cat > "$plug_cfg_home/config.toml" <<'EOF'
+experimental_enable_remote_plugins = true
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$plug_cfg_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 
