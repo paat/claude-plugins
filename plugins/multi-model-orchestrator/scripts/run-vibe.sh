@@ -7,6 +7,7 @@
 # loads no project .vibe/ config or hooks. They have no shell and no search: the reviewer
 # is handed the diff and reads files by path. A non-implement leg that changed the
 # repository exits 7.
+# Untrusted advise and review embed root AGENTS.md (first 4096 bytes); implement stays trusted and loads it itself.
 #
 # Unset passes neither --model nor --thinking, so the installed CLI selects both.
 # Mistral Large 4 (mistral-large-4-0 in the vibe 3.1.3 catalog, or mistral-large-4) takes only
@@ -40,6 +41,7 @@
 # cds into the repo.
 # Remote/admin config layers are not inspected; --max-price 0 remains the backstop.
 # Flags and the export/stream shapes were checked against vibe 3.1.3 on 2026-11-19.
+# Reads outcome, config.*, usage.total_tokens, and error.message; vibe 3.2.7 nulls stop_reason, cost, duration_seconds, and turns (2026-12-19).
 #
 # Exit codes: 0 ok; 2 usage; 3 nothing to review; 4 diff over the cap; 5 empty final
 # message; 6 review without APPROVE/NEEDS_WORK; 7 leg wrote to the repository; 75 transient
@@ -214,6 +216,13 @@ fi
 cat > "$request_file"
 [ -s "$request_file" ] || { printf 'run-vibe: empty prompt\n' >&2; exit 2; }
 
+vibe_untrusted_agents_md() {
+  [ -f "$1/AGENTS.md" ] || return 0
+  printf '\n## Project conventions (from AGENTS.md)\n'
+  head -c 4096 "$1/AGENTS.md"
+  printf '\n'
+}
+
 case "$mode" in
   review)
     mmo_review_diff run-vibe "$repo_dir" "$base_ref" "$diff_file" "$output_file"
@@ -223,6 +232,7 @@ case "$mode" in
       printf '%s\n' 'Return at most 10 actionable findings with severity, file:line, reachable failure, and a test.'
       printf '%s\n' 'End with one terminal line: APPROVE or NEEDS_WORK.'
       mmo_adjustment_lines "$mmo_outcome_provider" "$model" review "$max_turns"
+      vibe_untrusted_agents_md "$repo_dir"
       printf '\n## Task and acceptance\n'
       cat "$request_file"
       printf '\n## Unified diff from %s\n' "$base_ref"
@@ -235,6 +245,7 @@ case "$mode" in
       printf '%s\n' 'Your only tool is read_file: read context by path; there is no shell and no search.'
       printf '%s\n' 'Return only constraints, risks, and the minimal file map needed for the question.'
       mmo_adjustment_lines "$mmo_outcome_provider" "$model" advise "$max_turns"
+      vibe_untrusted_agents_md "$repo_dir"
       printf '\n## Question\n'
       cat "$request_file"
     } > "$prompt_file"
