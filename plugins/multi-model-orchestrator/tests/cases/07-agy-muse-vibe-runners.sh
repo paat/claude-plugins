@@ -318,11 +318,12 @@ printf 'x\n' | "${vibe_env[@]}" \
 awk -F '\t' 'NR == 2 {exit !($5 == "vibe" && $9 == 0 && $11 == 2401)} END {if (NR != 2) exit 1}' "$VB/outcomes-null.tsv" \
   || fail "vibe 3.2.7 null export still records usage.total_tokens: $(cat "$VB/outcomes-null.tsv")"
 
-# Untrusted advise/review embed the first 4096 bytes of root AGENTS.md. Implement stays trusted.
+# Untrusted advise/review embed root AGENTS.md. Past 4096 bytes, a multibyte
+# character on the cut is dropped with the partial line. Implement stays trusted.
 {
   printf '%s\n' 'VIBE_AGENTS_HEAD_MARKER'
-  printf '%4096s' '' | tr ' ' 'A'
-  printf '\n%s\n' 'VIBE_AGENTS_TAIL_MARKER'
+  head -c $((4095 - 24)) /dev/zero | tr '\0' 'A'
+  printf 'ä%s\n' 'VIBE_AGENTS_TAIL_MARKER and more text'
 } > "$VR/AGENTS.md"
 git -C "$VR" add -- AGENTS.md
 git -C "$VR" -c user.email=t@t -c user.name=t commit -qm agents
@@ -334,17 +335,14 @@ for vibe_agents_mode in review advise; do
     || fail "run-vibe $vibe_agents_mode with AGENTS.md succeeds: $(cat "$VB/err")"
   contains "$VB/calls/call.${vibe_agents_n}.prompt" '## Project conventions (from AGENTS.md)' \
     "vibe $vibe_agents_mode prompt names project conventions"
-  awk '
-    seen && /^## / {exit}
-    seen {print}
-    $0 == "## Project conventions (from AGENTS.md)" {seen = 1}
-  ' "$VB/calls/call.${vibe_agents_n}.prompt" > "$VB/agents.got"
-  cmp -s <(head -c 4096 "$VR/AGENTS.md") <(head -c 4096 "$VB/agents.got") \
-    || fail "vibe $vibe_agents_mode embeds the first 4096 bytes of AGENTS.md"
-  [ -z "$(tail -c +4097 "$VB/agents.got" | tr -d '\n')" ] \
-    || fail "vibe $vibe_agents_mode conventions section continues past 4096 bytes"
+  iconv -f UTF-8 -t UTF-8 "$VB/calls/call.${vibe_agents_n}.prompt" >/dev/null \
+    || fail "vibe $vibe_agents_mode prompt is valid UTF-8"
+  contains "$VB/calls/call.${vibe_agents_n}.prompt" 'VIBE_AGENTS_HEAD_MARKER' \
+    "vibe $vibe_agents_mode keeps the AGENTS.md head marker"
+  contains "$VB/calls/call.${vibe_agents_n}.prompt" '(AGENTS.md truncated at 4096 bytes)' \
+    "vibe $vibe_agents_mode notes AGENTS.md truncation"
   absent "$VB/calls/call.${vibe_agents_n}.prompt" 'VIBE_AGENTS_TAIL_MARKER' \
-    "vibe $vibe_agents_mode does not embed AGENTS.md past 4096 bytes"
+    "vibe $vibe_agents_mode does not embed AGENTS.md past the cap"
   absent "$VB/calls/call.${vibe_agents_n}.args" '--trust' \
     "vibe $vibe_agents_mode stays untrusted when AGENTS.md is embedded"
 done
