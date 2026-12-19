@@ -184,7 +184,7 @@ if [ "$mode" = advise ] && [ "$(mmo_tree_state "$repo_dir" "$output_file")" != "
 fi
 if [ "$rc" -eq 0 ] && [ -z "$(tr -d '[:space:]' < "$output_file")" ]; then
   # agy 1.6.1 exits 0 with an empty body after auto-denying a permission headless mode cannot prompt for.
-  if grep -Eq 'auto-denied|no output produced' "$classify_file"; then
+  if grep -Eq 'auto-denied' "$classify_file"; then
     # agy text looks like: required the "command" permission ... so it was auto-denied.
     denied_perm="$(grep -oE 'the "[a-z_]+" permission' "$classify_file" | head -n 1 || true)"
     if [ -n "$denied_perm" ]; then

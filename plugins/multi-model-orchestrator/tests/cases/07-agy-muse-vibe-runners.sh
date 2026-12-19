@@ -143,6 +143,13 @@ printf '%s\n' "$advise_prompt" | grep -qF 'Do not modify files.' || fail 'agy ad
 printf '%s\n' "$advise_prompt" | grep -qF 'Shell, write, URL, and MCP tools are denied, so use file reads only.' || fail 'agy advise limits the model to file reads'
 printf '%s\n' "$advise_prompt" | grep -qF 'constraints, risks, and the minimal file map' || fail 'agy advise asks for constraints, risks, and a file map'
 case "$out" in *'file map'*) ;; *) fail "run-agy advise prints the response: $out" ;; esac
+printf '%s\n' $'agy\t*\tadvise\tAGY_ADVISE_ADJ\tev\t2026-11-01' > "$AG/adj-advise.tsv"
+agy_adj_n="$(find "$AG/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
+printf 'where should this go\n' | "${agy_env[@]}" MMO_HARNESS_ADJUSTMENTS="$AG/adj-advise.tsv" \
+  STUB_AGY_RESPONSE='constraints and file map' bash "$AGY_RUN" --mode advise --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" \
+  || fail "run-agy advise with an adjustment row: $(cat "$AG/err")"
+agy_adj_prompt="$(jq -r '.message.content' "$AG/calls/call.${agy_adj_n}.stdin")"
+printf '%s\n' "$agy_adj_prompt" | grep -qF 'AGY_ADVISE_ADJ' || fail 'an agy advise adjustment row reaches the advise prompt'
 rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_TOUCH="$AR/f.txt" bash "$AGY_RUN" --mode advise --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
 [ "$rc" -eq 7 ] || fail "an advise leg that wrote to the repo exits 7 (got $rc): $(cat "$AG/err")"
 contains "$AG/err" 'the advise leg changed' 'agy advise names the write'
@@ -160,6 +167,10 @@ rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_RESPONSE='' STUB_AGY_ERROR='tool a
   bash "$AGY_RUN" --mode advise --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
 [ "$rc" -eq 5 ] || fail "agy result-error auto-deny exits 5 (got $rc): $(cat "$AG/err")"
 contains "$AG/err" 'run-agy: agy auto-denied a tool permission that headless mode cannot prompt for and produced no output' 'agy result error auto-deny keeps the generic sentence'
+rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_RESPONSE='' STUB_AGY_STDERR='no output produced' \
+  bash "$AGY_RUN" --mode advise --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
+[ "$rc" -eq 5 ] || fail "agy stderr with only no output produced exits 5 (got $rc): $(cat "$AG/err")"
+contains "$AG/err" 'missing or empty final-message artifact' 'stderr with only no output produced keeps the generic empty message'
 rc=0; printf 'x\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode advise --base HEAD --repo "$AR" >/dev/null 2>"$AG/err" || rc=$?
 [ "$rc" -eq 2 ] || fail "agy advise rejects --base (got $rc)"
 pass 'run-agy: advise is read-only in the repo, denies write/shell/URL/MCP, exits 7 on writes and 5 on auto-deny'
