@@ -1714,15 +1714,37 @@ EOF
   vibe_same_calls "$before"
 done
 
-# Expired catalog account entry must not resolve aliases.
+# Expired catalog account entry must not resolve aliases (even when otherwise eligible).
 expired_alias_home="$VB/expired-alias-home"; mkdir -p "$expired_alias_home"
 cp "$acct_free/config.toml" "$expired_alias_home/config.toml"
 cat > "$expired_alias_home/model_catalog_cache.json" <<'EOF'
-{"acct-1":{"stored_at_timestamp":1,"payload":{"models":[{"id":"catalog-id","aliases":["acct-alias"]}]}}}
+{"acct-1":{"stored_at_timestamp":1,"payload":{"models":[{"id":"catalog-id","label":"Catalog ID","capabilities":{"function_calling":true},"aliases":["acct-alias"]}]}}}
 EOF
 before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$expired_alias_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
 vibe_same_calls "$before"
+cat > "$expired_alias_home/model_catalog_cache.json" <<EOF
+{"acct-1":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"catalog-id","label":"Catalog ID","capabilities":{"function_calling":true},"aliases":["acct-alias"]}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$expired_alias_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'refreshing stored_at_timestamp restores eligible catalog alias'
+
+# Stale legacy list cache does not resolve aliases, while fresh list cache restores resolution.
+stale_list_home="$VB/stale-list-home"; mkdir -p "$stale_list_home"
+cp "$acct_free/config.toml" "$stale_list_home/config.toml"
+cat > "$stale_list_home/model_catalog_cache.json" <<'EOF'
+[{"stored_at_timestamp":1,"payload":{"models":[{"id":"catalog-id","label":"Catalog ID","capabilities":{"function_calling":true},"aliases":["acct-alias"]}]}}]
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$stale_list_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+cat > "$stale_list_home/model_catalog_cache.json" <<EOF
+[{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"catalog-id","label":"Catalog ID","capabilities":{"function_calling":true},"aliases":["acct-alias"]}]}}]
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$stale_list_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'fresh legacy list cache restores eligible catalog alias'
 
 # Legacy experimental_enable_model_catalog = false skips catalog high and catches local medium.
 exp_disabled_home="$VB/exp-disabled-home"; mkdir -p "$exp_disabled_home"
@@ -1778,10 +1800,12 @@ before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$ctrl_reason_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 
-# Ineligible catalog entries (function_calling=false or non-null requires) must not authorize aliases.
+# Ineligible catalog entries (function_calling=false, non-null requires, malformed aliases, parameters=null) must not authorize aliases.
 for inelig_json in \
   '{"id":"catalog-id","label":"No Tools","capabilities":{"function_calling":false},"aliases":["acct-alias"]}' \
-  '{"id":"catalog-id","label":"Gated","capabilities":{"function_calling":true},"requires":{"plan":"unknown"},"aliases":["acct-alias"]}'
+  '{"id":"catalog-id","label":"Gated","capabilities":{"function_calling":true},"requires":{"plan":"unknown"},"aliases":["acct-alias"]}' \
+  '{"id":"catalog-id","label":"Bad Aliases","capabilities":{"function_calling":true},"aliases":["acct-alias",123]}' \
+  '{"id":"catalog-id","label":"Null Params","capabilities":{"function_calling":true},"parameters":null,"aliases":["acct-alias"]}'
 do
   inelig_home="$(mktemp -d "$VB/inelig.XXXXXX")"
   cp "$acct_free/config.toml" "$inelig_home/config.toml"

@@ -188,6 +188,10 @@ def catalog_entry_base(model):
     label = model.get("label")
     if not isinstance(label, str) or not label:
         return None
+    if "aliases" in model:
+        raw_aliases = model["aliases"]
+        if not isinstance(raw_aliases, list) or any(not isinstance(a, str) for a in raw_aliases):
+            return None
     caps = model.get("capabilities")
     if not isinstance(caps, dict) or caps.get("function_calling") is not True:
         return None
@@ -195,9 +199,9 @@ def catalog_entry_base(model):
         return None
     if model.get("requires") is not None:
         return None
-    params = model.get("parameters")
-    if params is not None and not isinstance(params, dict):
+    if "parameters" in model and not isinstance(model["parameters"], dict):
         return None
+    params = model.get("parameters")
     reasoning = params.get("reasoning") if isinstance(params, dict) else None
     if reasoning is None:
         return {"thinking": "off", "thinking_levels": list(DEFAULT_THINKING_LEVELS)}

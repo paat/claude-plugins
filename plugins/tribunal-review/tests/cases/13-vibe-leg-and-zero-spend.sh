@@ -1223,7 +1223,7 @@ EOF
   mkdir -p "$work/expiredaliashome"
   cp "$work/catcustomhome/config.toml" "$work/expiredaliashome/config.toml"
   cat > "$work/expiredaliashome/model_catalog_cache.json" <<'EOF'
-{"acct":{"stored_at_timestamp":1,"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
+{"acct":{"stored_at_timestamp":1,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"aliases":["mistral-5-flash"],"parameters":{"reasoning":["low","high","max"]}}]}}}
 EOF
   before="$(calls_n)"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/expiredaliashome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
@@ -1231,6 +1231,34 @@ EOF
   tr_check "expired catalog entry does not resolve alias and refuses launch" bash -c '
     jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
     [ "$2" = "$3" ]' _ "$work/expiredaliashome.json" "$before" "$(calls_n)"
+  cat > "$work/expiredaliashome/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"aliases":["mistral-5-flash"],"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/expiredaliashome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-0-flash \
+    FIXTURE_VIBE_MODEL_NAME=custom-backend > "$work/expiredaliashome-ok.json" 2>/dev/null || true
+  tr_check "refreshing timestamp on eligible catalog entry restores resolution" jq -e \
+    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/expiredaliashome-ok.json"
+
+  mkdir -p "$work/stalelisthome"
+  cp "$work/catcustomhome/config.toml" "$work/stalelisthome/config.toml"
+  cat > "$work/stalelisthome/model_catalog_cache.json" <<'EOF'
+[{"stored_at_timestamp":1,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"aliases":["mistral-5-flash"],"parameters":{"reasoning":["low","high","max"]}}]}}]
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/stalelisthome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/stalelisthome.json" 2>/dev/null || true
+  tr_check "stale legacy list catalog does not resolve alias and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/stalelisthome.json" "$before" "$(calls_n)"
+  cat > "$work/stalelisthome/model_catalog_cache.json" <<EOF
+[{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"aliases":["mistral-5-flash"],"parameters":{"reasoning":["low","high","max"]}}]}}]
+EOF
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/stalelisthome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-0-flash \
+    FIXTURE_VIBE_MODEL_NAME=custom-backend > "$work/stalelisthome-ok.json" 2>/dev/null || true
+  tr_check "fresh legacy list catalog restores eligible alias resolution" jq -e \
+    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/stalelisthome-ok.json"
 
   mkdir -p "$work/expdisabled"
   cat > "$work/expdisabled/config.toml" <<'EOF'
@@ -1293,7 +1321,9 @@ EOF
 
   for inelig_spec in \
     'fc_false:{"id":"mistral-5-0-flash","label":"No Tools","capabilities":{"function_calling":false},"aliases":["mistral-5-flash"]}' \
-    'requires:{"id":"mistral-5-0-flash","label":"Gated","capabilities":{"function_calling":true},"requires":{"plan":"unknown"},"aliases":["mistral-5-flash"]}'
+    'requires:{"id":"mistral-5-0-flash","label":"Gated","capabilities":{"function_calling":true},"requires":{"plan":"unknown"},"aliases":["mistral-5-flash"]}' \
+    'bad_aliases:{"id":"mistral-5-0-flash","label":"Bad Aliases","capabilities":{"function_calling":true},"aliases":["mistral-5-flash",123]}' \
+    'null_params:{"id":"mistral-5-0-flash","label":"Null Params","capabilities":{"function_calling":true},"parameters":null,"aliases":["mistral-5-flash"]}'
   do
     ie_label="${inelig_spec%%:*}"
     ie_json="${inelig_spec#*:}"
@@ -1350,6 +1380,32 @@ EOF
   tr_check "preflight rejects Mistral 5 at medium effort and refuses 2-leg quorum" bash -c '
     [ "$1" -ne 0 ] &&
     grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$2"' _ "$pf_med_rc" "$work/preflight-medium.err"
+
+  mkdir -p "$work/backupinh"
+  cat > "$work/backupinh/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+thinking = "medium"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  printf 'T2\tcodex\tgpt-6.2-sol\tmedium\nT2\tclaude\tclaude-sonnet-5-5\tmedium\nT2\tmuse\tmuse-ember-1.1\tmedium\n' > "$work/backup-inh-panel.tsv"
+  pf_bak_rc=0
+  (
+    cd "$repo"
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/backupinh" MISTRAL_API_KEY=fixture \
+      TRIBUNAL_REVIEW_PANEL="$work/backup-inh-panel.tsv" \
+      TRIBUNAL_BASE_REF=HEAD~1 TRIBUNAL_PANEL_SIZE=3 TRIBUNAL_MIN_OK_LEGS=3 TRIBUNAL_BACKUP_LEGS=vibe \
+      TRIBUNAL_CODEX=on TRIBUNAL_CLAUDE=on TRIBUNAL_MUSE=off \
+      TRIBUNAL_GEMINI=off TRIBUNAL_GROK=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_VIBE=off \
+      bash "$PLUGIN_ROOT/scripts/preflight.sh"
+  ) > "$work/preflight-backup-inh.json" 2>"$work/preflight-backup-inh.err" || pf_bak_rc=$?
+  tr_check "preflight excludes unusable Vibe backup inheriting thinking=medium from quorum" bash -c '
+    [ "$1" -ne 0 ] &&
+    grep -q "PREFLIGHT FAIL: usable legs (2) below TRIBUNAL_MIN_OK_LEGS (3)" "$2"' _ "$pf_bak_rc" "$work/preflight-backup-inh.err"
 
   sed 's/^T2	vibe	mistral-5-flash	/T2	vibe	panel-free	/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-free.tsv"
   mkdir -p "$work/panelfree"

@@ -90,13 +90,14 @@ tribunal_vibe_auth_available() {
 # runs in a subshell so the caller keeps its own environment.
 tribunal_vibe_available() {
   command -v vibe >/dev/null 2>&1 || { printf 'Vibe CLI (vibe) not on PATH\n'; return 1; }
-  local model repo_dir route v_alias="" v_key="" v_backend="" v_catalog="" v_thinking="" err_note
+  local model repo_dir row_eff route v_alias="" v_key="" v_backend="" v_catalog="" v_thinking="" err_note eff
   model="${1:-$(tribunal_vibe_model)}"
   if [ "$#" -ge 2 ]; then
     repo_dir="$2"
   else
     repo_dir="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   fi
+  row_eff="${3:-}"
   route="$(
     tribunal_vibe_scrub_env
     tribunal_vibe_normalize_home
@@ -113,11 +114,11 @@ tribunal_vibe_available() {
     IFS= read -r v_catalog || true
     IFS= read -r v_thinking || true
   } <<< "$route"
-  if [ -n "${TRIBUNAL_VIBE_EFFORT:-}" ] && [ "${TRIBUNAL_VIBE_EFFORT}" != "-" ]; then
-    if ! err_note="$(tribunal_vibe_check_effort "$model" "$v_alias" "$v_key" "$v_backend" "$v_catalog" "$v_thinking" "$TRIBUNAL_VIBE_EFFORT" 0)"; then
-      printf '%s\n' "$err_note"
-      return 1
-    fi
+  eff="${TRIBUNAL_VIBE_EFFORT:-$row_eff}"
+  [ "$eff" != "-" ] || eff=""
+  if ! err_note="$(tribunal_vibe_check_effort "$model" "$v_alias" "$v_key" "$v_backend" "$v_catalog" "$v_thinking" "$eff" 1)"; then
+    printf '%s\n' "$err_note"
+    return 1
   fi
 }
 
@@ -325,7 +326,7 @@ tribunal_backup_installed() {
     qwen) command -v qwen >/dev/null 2>&1 ;;
     vibe)
       if [ "$#" -ge 2 ]; then
-        tribunal_vibe_available "${2:-}" "${3:-}" >/dev/null
+        tribunal_vibe_available "${2:-}" "${3:-}" "${4:-}" >/dev/null
       else
         tribunal_vibe_available >/dev/null
       fi
@@ -433,8 +434,8 @@ tribunal_select_panel() {
   for p in ${row_providers[@]+"${row_providers[@]}"}; do
     case "$explicit_off" in *" $p "*) continue ;; esac
     if [ "$p" = vibe ]; then
-      # The panel row's model, not the standalone default.
-      if tribunal_backup_installed "$p" "${TRIBUNAL_VIBE_MODEL:-${row_models[vibe]:-}}" "$(git rev-parse --show-toplevel 2>/dev/null || true)"; then
+      # The panel row's model and row effort (unless bypassed with "-").
+      if tribunal_backup_installed "$p" "${TRIBUNAL_VIBE_MODEL:-${row_models[vibe]:-}}" "$(git rev-parse --show-toplevel 2>/dev/null || true)" "${row_efforts[vibe]:-}"; then
         avail_set="${avail_set}${p} "
       fi
     elif tribunal_backup_installed "$p"; then
