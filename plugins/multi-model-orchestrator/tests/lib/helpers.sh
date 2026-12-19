@@ -602,9 +602,16 @@ case "$*" in
     jq -cn --arg e "${STUB_AGY_FAIL_MESSAGE:-RESOURCE_EXHAUSTED: quota exceeded}" '{event:"result",result:{status:"ERROR",response:"",error:$e}}'
     exit "${STUB_AGY_EXIT:-1}" ;;
 esac
-jq -cn --arg r "${STUB_AGY_RESPONSE:-done
+# ${var-default} so an explicit empty STUB_AGY_RESPONSE stays empty (auto-deny fixture).
+resp="${STUB_AGY_RESPONSE-done
 
-APPROVE}" '{event:"result",result:{status:"SUCCESS",response:$r}}'
+APPROVE}"
+[ -z "${STUB_AGY_STDERR:-}" ] || printf '%s\n' "$STUB_AGY_STDERR" >&2
+if [ -n "${STUB_AGY_ERROR:-}" ]; then
+  jq -cn --arg r "$resp" --arg e "$STUB_AGY_ERROR" '{event:"result",result:{status:"SUCCESS",response:$r,error:$e}}'
+else
+  jq -cn --arg r "$resp" '{event:"result",result:{status:"SUCCESS",response:$r}}'
+fi
 STUB
 chmod +x "$AG/bin/agy"
 AR="$AG/repo"; mkdir -p "$AR"; git -C "$AR" init -q

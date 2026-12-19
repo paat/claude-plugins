@@ -104,7 +104,7 @@ logs, diffs: a leg or subagent returns a verdict. Be token-frugal.
    `references/usage-limits.md`; emit its route card into the ledger.
 2. Buy only the grounding that is triggered:
    - **Advise (IN-REPO):** For ambiguous or high-coupling items, one advise leg via an allowed
-     provider (`run-claude.sh`, `run-grok.sh`, or `run-muse.sh --mode advise`); constraints/risks/file map ground
+     provider (`run-claude.sh`, `run-grok.sh`, `run-muse.sh`, or `run-agy.sh --mode advise`); constraints/risks/file map ground
      the worker. Skip when well-specified or no advise provider is allowed — tighten the packet.
    - **Research (OUT-OF-REPO):** `run-claude.sh`, `run-grok.sh` or `run-muse.sh` (tool-restricted;
      `run-codex.sh` is the fallback) with `--mode research`; apply
