@@ -62,7 +62,9 @@ fi
 review='{"provider":"vibe","model":"placeholder","files_examined":["file.txt"],"findings":[],"summary":{"total_findings":0,"critical":0,"high":0,"medium":0,"low":0,"quality_score":10,"verdict":"APPROVE"}}'
 jq -cn --arg t "$review" '{type:"message",role:"assistant",outcome:{type:"committed"},content:[{type:"text",text:$t}]}'
 served="${FIXTURE_VIBE_SERVED:-mistral-5-flash}"
-if [ -n "${FIXTURE_VIBE_EXPORT_CONFIG:-}" ]; then
+if [ -n "${FIXTURE_VIBE_RAW_EXPORT:-}" ]; then
+  printf '%s\n' "$FIXTURE_VIBE_RAW_EXPORT" > "$outdir/export.json"
+elif [ -n "${FIXTURE_VIBE_EXPORT_CONFIG:-}" ]; then
   jq -nc --argjson cfg "$FIXTURE_VIBE_EXPORT_CONFIG" '{outcome:"finished",config:$cfg}' > "$outdir/export.json"
 else
   jq -nc --arg m "$served" --arg mn "${FIXTURE_VIBE_MODEL_NAME:-}" \
@@ -389,6 +391,11 @@ EOF
     > "$work/nul-active.json" 2>/dev/null || true
   tr_check "embedded NUL in export active_model is rejected as model_family" jq -e \
     '.provider=="vibe" and (.error|contains("phase=model_family"))' "$work/nul-active.json"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_RAW_EXPORT=$'{"outcome":"finished","config":{"active_model":"other-model","model_name":"other"}}\n{"outcome":"finished","config":{"active_model":"mistral-5-flash","model_name":"mistral-5-0-flash"}}' \
+    > "$work/multi-obj-export.json" 2>/dev/null || true
+  tr_check "multi-object export.json is rejected rather than trusting last object" jq -e \
+    '.provider=="vibe" and (.error|contains("without a finished run export")) and (has("summary")|not)' "$work/multi-obj-export.json"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
     TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_EXPORT_CONFIG='{"active_model":123,"model_name":"mistral-5-0-flash"}' \
     > "$work/nonstring-active.json" 2>/dev/null || true
@@ -2318,16 +2325,36 @@ thinking = "low"
 input_price = 0
 output_price = 0
 cached_input_price = 0
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "custom-flash"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
 EOF
   cp "$work/xacctmerge/model_catalog_cache.json" "$work/xacctlocal/model_catalog_cache.json"
-  xloc_rc=0; env VIBE_HOME="$work/xacctlocal" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route mistral-5-0-flash "" low' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || xloc_rc=$?
-  before="$(calls_n)"
-  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/xacctlocal" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
-    TRIBUNAL_VIBE_EFFORT=low TRIBUNAL_BASE_REF=HEAD~1 > "$work/xacctlocal.json" 2>/dev/null || true
-  tr_check "cross-account catalog conflict with local thinking=low and explicit effort still refuses launch" bash -c '
-    [ "$1" -ne 0 ] &&
-    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$2" >/dev/null &&
-    [ "$3" = "$4" ]' _ "$xloc_rc" "$work/xacctlocal.json" "$before" "$(calls_n)"
+  for xloc_m in mistral-5-0-flash mistral-5-flash custom-flash; do
+    xloc_rc=0; env VIBE_HOME="$work/xacctlocal" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route "$2" "" low' _ "$PLUGIN_ROOT" "$xloc_m" >/dev/null 2>&1 || xloc_rc=$?
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/xacctlocal" TRIBUNAL_VIBE_MODEL="$xloc_m" \
+      TRIBUNAL_VIBE_EFFORT=low TRIBUNAL_BASE_REF=HEAD~1 > "$work/xacctlocal-$xloc_m.json" 2>/dev/null || true
+    tr_check "cross-account catalog conflict with local thinking=low and explicit effort ($xloc_m) refuses launch" bash -c '
+      [ "$1" -ne 0 ] &&
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$2" >/dev/null &&
+      [ "$3" = "$4" ]' _ "$xloc_rc" "$work/xacctlocal-$xloc_m.json" "$before" "$(calls_n)"
+  done
 
   plugin="$work/plugin"; collection="$work/collection"
   mkdir -p "$plugin/scripts" "$plugin/schemas" "$plugin/.claude-plugin" "$plugin/integrity" "$work/gh"

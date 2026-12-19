@@ -189,9 +189,14 @@ rc=0
 
 terminal="$(jq -rs '[.[] | select(.type == "message" and .role == "assistant" and .outcome.type == "committed")] | last
   | [.content[]? | select(.type == "text") | .text] | join("")' "$OUT" 2>/dev/null)"
-outcome="$(jq -r '.outcome // empty' "$EXPORT_PARENT/export.json" 2>/dev/null)"
-export_active="$(jq -r '.config.active_model // empty' "$EXPORT_PARENT/export.json" 2>/dev/null)"
-export_model="$(jq -r '.config.model_name // empty' "$EXPORT_PARENT/export.json" 2>/dev/null)"
+outcome=""
+export_active=""
+export_model=""
+if jq -s -e 'length == 1 and (.[0] | type == "object")' "$EXPORT_PARENT/export.json" >/dev/null 2>&1; then
+  outcome="$(jq -rs '.[0].outcome | if type == "string" and (explode | any(. == 0 or . == 10 or . == 13) | not) then . else empty end' "$EXPORT_PARENT/export.json" 2>/dev/null)"
+  export_active="$(jq -rs '.[0].config.active_model? | if type == "string" and (explode | any(. == 0 or . == 10 or . == 13) | not) then . else empty end' "$EXPORT_PARENT/export.json" 2>/dev/null)"
+  export_model="$(jq -rs '.[0].config.model_name? | if type == "string" and (explode | any(. == 0 or . == 10 or . == 13) | not) then . else empty end' "$EXPORT_PARENT/export.json" 2>/dev/null)"
+fi
 served_model="${export_model:-$export_active}"
 # price_limit wins even when vibe exits 0. A zero exit still needs outcome finished.
 if [ "$outcome" = price_limit ]; then
@@ -215,13 +220,15 @@ if [ "$rc" -ne 0 ] || [ -z "$terminal" ] || [ "$outcome" != finished ]; then
   exit 0
 fi
 model_ok=1
-if ! jq -e --arg alias "$want_alias" --arg key "$want_key" \
-  '(.config.active_model | type) == "string" and (.config.active_model | length) > 0 and (.config.active_model == $alias or .config.active_model == $key)' \
-  "$EXPORT_PARENT/export.json" >/dev/null 2>&1; then
-  model_ok=0
-fi
-if ! jq -e '((.config | has("model_name") | not) or (.config.model_name == null)) or (((.config.model_name | type) == "string") and (.config.model_name | explode | any(. == 0 or . == 10 or . == 13) | not))' \
-  "$EXPORT_PARENT/export.json" >/dev/null 2>&1; then
+if ! jq -s -e --arg alias "$want_alias" --arg key "$want_key" '
+  length == 1 and (.[0] |
+    type == "object" and
+    .outcome == "finished" and
+    (.config | type == "object") and
+    (.config.active_model | type == "string" and length > 0 and (. == $alias or . == $key)) and
+    (((.config | has("model_name") | not) or .config.model_name == null) or
+     (.config.model_name | type == "string" and (explode | any(. == 0 or . == 10 or . == 13) | not)))
+  )' "$EXPORT_PARENT/export.json" >/dev/null 2>&1; then
   model_ok=0
 fi
 if [ "$model_ok" -eq 1 ] && [ -n "$export_model" ] && ! vibe_model_matches "$want_backend" "$export_model" \

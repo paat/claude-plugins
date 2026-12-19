@@ -1492,11 +1492,31 @@ thinking = "low"
 input_price = 0
 output_price = 0
 cached_input_price = 0
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "custom-flash"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
 EOF
 cp "$xacct_merge/model_catalog_cache.json" "$xacct_local/model_catalog_cache.json"
-before="$(vibe_calls)"
-vibe_rc 77 env VIBE_HOME="$xacct_local" bash "$VIBE_RUN" --mode implement --effort low --repo "$VR" --timeout 30
-vibe_same_calls "$before"
+for xloc_m in mistral-5-0-flash mistral-5-flash custom-flash; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$xacct_local" bash "$VIBE_RUN" --mode implement --model "$xloc_m" --effort low --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
 
 # User-configured catalog_model_aliases must fail closed before launch without any partial rows.
 cat_map_override="$VB/cat-map-override"; mkdir -p "$cat_map_override"
