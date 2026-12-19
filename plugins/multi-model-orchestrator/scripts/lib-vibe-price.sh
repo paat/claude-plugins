@@ -167,6 +167,10 @@ FORBIDDEN_KEYS = (
     "agent_paths",
     "utility_models",
     "vibe_base_url",
+    "smart_approve_available",
+    "smart_approve_in_app_server",
+    "disabled_agents",
+    "enabled_agents",
 )
 # Offline pre-launch gate: validates local files, project overrides, agent profiles,
 # local MDM managed_config.toml, and cached managed_config_cache.json. Vibe has no CLI/config
@@ -254,7 +258,13 @@ for exp_name in ("experiment_eval_cache.json", "experiment_held_eval_cache.json"
         exp_payload = exp_entry.get("payload")
         if not isinstance(exp_payload, dict):
             die_unverified(err_want, exp_file)
-        features = exp_payload.get("features")
+        if exp_name == "experiment_held_eval_cache.json":
+            eval_obj = exp_payload.get("response")
+            if not isinstance(eval_obj, dict):
+                die_unverified(err_want, exp_file)
+        else:
+            eval_obj = exp_payload
+        features = eval_obj.get("features")
         if features is None:
             continue
         if not isinstance(features, dict):
@@ -305,8 +315,10 @@ else:
             die_unverified(want, config)
 if "default_approval_policy" in doc:
     pol = doc["default_approval_policy"]
-    if not isinstance(pol, str) or pol.strip().lower() not in ("ask", "accept-edits", "auto-approve"):
+    if not isinstance(pol, str) or pol not in ("ask", "accept-edits", "auto-approve"):
         die_unverified(want, config)
+if "enable_auto_approve" in doc and doc["enable_auto_approve"] is not True:
+    die_unverified(want, config)
 for flag_key in ("enable_model_catalog", "experimental_enable_model_catalog"):
     if flag_key in doc and not isinstance(doc[flag_key], bool):
         die_unverified(want, config)
@@ -378,7 +390,7 @@ def catalog_entry_base(model):
     params = model.get("parameters")
     if isinstance(params, dict) and "temperature" in params and params["temperature"] is not None:
         temp = params["temperature"]
-        if isinstance(temp, (bool, str)):
+        if isinstance(temp, (bool, str)) or (isinstance(temp, float) and not math.isfinite(temp)):
             die_unverified(want, config)
         if as_num(temp) is None:
             return None

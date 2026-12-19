@@ -1936,14 +1936,31 @@ EOF
 
   rm -f "$work/gbhome/experiment_eval_cache.json"
   cat > "$work/gbhome/experiment_held_eval_cache.json" <<EOF
-{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"mistral-5-0-flash":{"thinking":"medium"}}}}}}}}
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"response":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{}}}}}}}
 EOF
-  before="$(calls_n)"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/gbhome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
-    TRIBUNAL_BASE_REF=HEAD~1 > "$work/gb-held.json" 2>/dev/null || true
-  tr_check "fresh experiment_held_eval_cache catalog filter excludes vibe and refuses launch" bash -c '
-    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
-    [ "$2" = "$3" ]' _ "$work/gb-held.json" "$before" "$(calls_n)"
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash \
+    FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash > "$work/gb-held-empty.json" 2>/dev/null || true
+  tr_check "experiment_held_eval_cache with empty response filter succeeds" jq -e \
+    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/gb-held-empty.json"
+
+  for h_idx_feat in \
+    'filter:"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"mistral-5-0-flash":{"thinking":"medium"}}}}' \
+    'default_agent:"vibe_cli_default_agent":{"defaultValue":"custom"}' \
+    'smart_approve:"vibe_cli_smart_approve":{"defaultValue":true}' \
+    'smart_approve_app:"vibe_cli_smart_approve_app_server":{"defaultValue":"on"}'
+  do
+    hname="${h_idx_feat%%:*}"; hjson="${h_idx_feat#*:}"
+    cat > "$work/gbhome/experiment_held_eval_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"response":{"features":{$hjson}}}}}
+EOF
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/gbhome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/gb-held-${hname}.json" 2>/dev/null || true
+    tr_check "fresh experiment_held_eval_cache ($hname) excludes vibe and refuses launch" bash -c '
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+      [ "$2" = "$3" ]' _ "$work/gb-held-${hname}.json" "$before" "$(calls_n)"
+  done
 
   # 4) enable_model_catalog = false still validates model_catalog_cache.json JSON object root.
   mkdir -p "$work/disarr"
@@ -1964,6 +1981,61 @@ EOF
   tr_check "enable_model_catalog=false still rejects array-root model_catalog_cache.json" bash -c '
     jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
     [ "$2" = "$3" ]' _ "$work/disarr.json" "$before" "$(calls_n)"
+
+  # Round-26 Findings 2 & 3: padded/mixed-case default_approval_policy, fallback to smart-approve, and nonfinite temp.
+  mkdir -p "$work/padpol" "$work/fbpol" "$work/inftemp"
+  cat > "$work/padpol/config.toml" <<'EOF'
+default_approval_policy = " ASK "
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/padpol" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/padpol.json" 2>/dev/null || true
+  tr_check "padded default_approval_policy excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/padpol.json" "$before" "$(calls_n)"
+
+  cat > "$work/fbpol/config.toml" <<'EOF'
+default_approval_policy = "auto-approve"
+enable_auto_approve = false
+smart_approve_available = true
+disabled_agents = ["ask", "accept-edits"]
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/fbpol" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/fbpol.json" 2>/dev/null || true
+  tr_check "approval fallback to smart-approve excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/fbpol.json" "$before" "$(calls_n)"
+
+  cp "$work/dupcat/config.toml" "$work/inftemp/config.toml"
+  cat > "$work/inftemp/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[
+  {"id":"mistral-5-0-flash","label":"Old Unlocked","capabilities":{"function_calling":true},"aliases":["old-alias"],"parameters":{"reasoning":["low","high","max"]}},
+  {"id":"mistral-5-0-flash","label":"New Inf Temp Locked","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"parameters":{"temperature":1e309,"reasoning":["low","high","max"]},"aliases":["new-alias"]}
+]}}}
+EOF
+  for inf_req in mistral-5-0-flash old-alias new-alias; do
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/inftemp" TRIBUNAL_VIBE_MODEL="$inf_req" \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/inftemp-${inf_req}.json" 2>/dev/null || true
+    tr_check "nonfinite catalog temperature duplicate refuses $inf_req before launch" bash -c '
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+      [ "$2" = "$3" ]' _ "$work/inftemp-${inf_req}.json" "$before" "$(calls_n)"
+  done
 
   # 2) Custom T2 panel row mistral-large-4 medium overridden to mistral-5-nano is automatically selected with effort=high.
   sed 's/^T2	vibe	mistral-5-flash	high/T2	vibe	mistral-large-4	medium/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-l4-med.tsv"

@@ -2168,11 +2168,25 @@ vibe_same_calls "$before"
 rm -f "$gb_home/experiment_eval_cache.json"
 
 cat > "$gb_home/experiment_held_eval_cache.json" <<EOF
-{"acct":{"stored_at_timestamp":$cat_now,"payload":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"catalog-id":{"thinking":"medium"}}}}}}}}
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"response":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{}}}}}}}
 EOF
 before="$(vibe_calls)"
-vibe_rc 77 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
-vibe_same_calls "$before"
+vibe_rc 0 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'empty experiment_held_eval_cache response filter succeeds'
+
+for held_feat in \
+  '"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"catalog-id":{"thinking":"medium"}}}}' \
+  '"vibe_cli_default_agent":{"defaultValue":"custom"}' \
+  '"vibe_cli_smart_approve":{"defaultValue":true}' \
+  '"vibe_cli_smart_approve_app_server":{"defaultValue":"on"}'
+do
+  cat > "$gb_home/experiment_held_eval_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"response":{"features":{$held_feat}}}}}
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
 
 # Finding 4 (P3): array-root model_catalog_cache.json fails closed even when enable_model_catalog = false.
 dis_arr_home="$VB/dis-arr-home"; mkdir -p "$dis_arr_home"
@@ -2191,6 +2205,56 @@ printf '%s\n' '[]' > "$dis_arr_home/model_catalog_cache.json"
 before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$dis_arr_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
 vibe_same_calls "$before"
+
+# Round-26 Findings 2 & 3: padded/mixed-case default_approval_policy, approval fallback combo, and nonfinite temperature.
+pad_pol_home="$VB/pad-pol-home"; mkdir -p "$pad_pol_home"
+cat > "$pad_pol_home/config.toml" <<'EOF'
+default_approval_policy = " ASK "
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$pad_pol_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+fb_pol_home="$VB/fb-pol-home"; mkdir -p "$fb_pol_home"
+cat > "$fb_pol_home/config.toml" <<'EOF'
+default_approval_policy = "auto-approve"
+enable_auto_approve = false
+smart_approve_available = true
+disabled_agents = ["ask", "accept-edits"]
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$fb_pol_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+inf_temp_home="$VB/inf-temp-home"; mkdir -p "$inf_temp_home"
+cp "$acct_free/config.toml" "$inf_temp_home/config.toml"
+cat > "$inf_temp_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[
+  {"id":"catalog-id","label":"Old Unlocked","capabilities":{"function_calling":true},"aliases":["old-alias"]},
+  {"id":"catalog-id","label":"New Inf Temp Locked","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"parameters":{"temperature":1e309},"aliases":["new-alias"]}
+]}}}
+EOF
+for inf_req in catalog-id old-alias new-alias; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$inf_temp_home" bash "$VIBE_RUN" --mode implement --model "$inf_req" --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
 
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 
