@@ -546,6 +546,28 @@ def resolve_thinking(merged):
             levels_default = "high" if "high" in levels else levels[-1]
     return explicit if explicit is not None else levels_default
 
+def validate_row_fields(row):
+    if "display_name" in row and not isinstance(row["display_name"], str):
+        die_unverified(want, config)
+    if "temperature" in row:
+        t = row["temperature"]
+        if isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t):
+            die_unverified(want, config)
+    if "top_p" in row:
+        tp = row["top_p"]
+        if isinstance(tp, bool) or not isinstance(tp, (int, float)) or not math.isfinite(tp) or not (0 < tp <= 1):
+            die_unverified(want, config)
+    for int_pos_field in ("max_output_tokens", "max_context_length", "auto_compact_threshold"):
+        if int_pos_field in row:
+            iv = row[int_pos_field]
+            if isinstance(iv, bool) or not isinstance(iv, int) or iv < 1:
+                die_unverified(want, config)
+    if "supports_images" in row and not isinstance(row["supports_images"], bool):
+        die_unverified(want, config)
+    for p_field in ("input_price", "output_price", "cached_input_price"):
+        if p_field in row and as_num(row[p_field]) is None:
+            die_unverified(want, config)
+
 def row_key(row):
     if not isinstance(row, dict) or not ({"name", "provider"} <= row.keys()):
         die_unverified(want, config)
@@ -560,6 +582,7 @@ def row_key(row):
     row_provider = row.get("provider")
     if not isinstance(row_provider, str) or not row_provider.strip() or has_bad_char(row_provider):
         die_unverified(want, config)
+    validate_row_fields(row)
     resolve_thinking(row)
     if "alias" in row:
         alias = row.get("alias")

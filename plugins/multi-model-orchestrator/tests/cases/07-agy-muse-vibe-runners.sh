@@ -1584,6 +1584,25 @@ for alt_m in mistral-5-flash mistral-flash-5-0 mistral-5-nano mistral-nano-5-0; 
   vibe_same_calls "$before"
 done
 
+# Malformed local [[models]] parameters rejected by Vibe schema (max_context_length=0, temperature=[], top_p=2) fail closed.
+for bad_kv in 'max_context_length = 0' 'temperature = []' 'top_p = 2'; do
+  bad_tag="${bad_kv%% *}"
+  bad_home="$VB/badfield-$bad_tag"; mkdir -p "$bad_home"
+  cat > "$bad_home/config.toml" <<EOF
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+$bad_kv
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$bad_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
 # User-configured catalog_model_aliases must fail closed before launch without any partial rows.
 cat_map_override="$VB/cat-map-override"; mkdir -p "$cat_map_override"
 cat > "$cat_map_override/config.toml" <<'EOF'

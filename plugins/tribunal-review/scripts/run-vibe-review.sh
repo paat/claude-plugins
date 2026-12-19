@@ -220,12 +220,12 @@ if [ "$rc" -ne 0 ] || [ -z "$terminal" ] || [ "$outcome" != finished ]; then
   exit 0
 fi
 model_ok=1
-if ! jq -s -e --arg alias "$want_alias" --arg key "$want_key" '
+if ! jq -s -e --arg key "$want_key" '
   length == 1 and (.[0] |
     type == "object" and
     .outcome == "finished" and
     (.config | type == "object") and
-    (.config.active_model | type == "string" and length > 0 and (. == $alias or . == $key)) and
+    (.config.active_model | type == "string" and length > 0 and . == $key) and
     (((.config | has("model_name") | not) or .config.model_name == null) or
      (.config.model_name | type == "string" and (explode | any(. == 0 or . == 10 or . == 13) | not)))
   )' "$EXPORT_PARENT/export.json" >/dev/null 2>&1; then

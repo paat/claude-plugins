@@ -347,6 +347,11 @@ EOF
     "$work/cat-custom-ok.json"
   tr_check "catalog-resolved route launches vibe with the verified row key" bash -c '
     grep -qxF -- --model "$1" && grep -qxF -- mistral-5-0-flash "$1"' _ "$work/args"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catcustomhome" TRIBUNAL_BASE_REF=HEAD~1 \
+    FIXTURE_VIBE_EXPORT_CONFIG='{"active_model":"mistral-5-flash"}' \
+    > "$work/cat-custom-alias-only.json" 2>/dev/null || true
+  tr_check "catalog-redirected route rejects alias-only export with missing model_name" jq -e \
+    '.provider=="vibe" and (.error|contains("phase=model_family"))' "$work/cat-custom-alias-only.json"
 
   mkdir -p "$work/catdefaulthome"
   cat > "$work/catdefaulthome/config.toml" <<'EOF'
@@ -2427,6 +2432,62 @@ EOF
       [ "$1" -ne 0 ] &&
       jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$2" >/dev/null &&
       [ "$3" = "$4" ]' _ "$ax_rc" "$work/altxacct-$alt_m.json" "$before" "$(calls_n)"
+  done
+
+  # Round-33 Finding 2: malformed local [[models]] fields (max_context_length=0, temperature=[], top_p=2) cannot yield active seat or backup quorum.
+  for bad_kv in 'max_context_length = 0' 'temperature = []' 'top_p = 2'; do
+    bad_tag="${bad_kv%% *}"
+    mkdir -p "$work/badcfg-$bad_tag"
+    cat > "$work/badcfg-$bad_tag/config.toml" <<EOF
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+$bad_kv
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+    select_bad="$(
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/badcfg-$bad_tag" MISTRAL_API_KEY=fixture \
+        DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+        bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_MODEL TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do [ -n "$leg" ] && printf "BACKUP %s\n" "$leg"; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+    )"
+    orig_branch="$(git -C "$repo" branch --show-current)"
+    git -C "$repo" checkout -q -b "feature-badcfg-$bad_tag"
+    pf_act_rc=0
+    (
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/badcfg-$bad_tag" MISTRAL_API_KEY=fixture \
+        TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+        TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 \
+        TRIBUNAL_CODEX=on TRIBUNAL_VIBE=on TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+        TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+        bash "$PLUGIN_ROOT/scripts/preflight.sh"
+    ) > "$work/pf-badact-$bad_tag.json" 2>"$work/pf-badact-$bad_tag.err" || pf_act_rc=$?
+    pf_bak_rc=0
+    (
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/badcfg-$bad_tag" MISTRAL_API_KEY=fixture \
+        TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+        TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 TRIBUNAL_BACKUP_LEGS=vibe \
+        TRIBUNAL_CODEX=on TRIBUNAL_VIBE=off TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+        TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+        bash "$PLUGIN_ROOT/scripts/preflight.sh"
+    ) > "$work/pf-badbak-$bad_tag.json" 2>"$work/pf-badbak-$bad_tag.err" || pf_bak_rc=$?
+    git -C "$repo" checkout -q "$orig_branch"
+    git -C "$repo" branch -q -D "feature-badcfg-$bad_tag"
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/badcfg-$bad_tag" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/badcfg-$bad_tag.json" 2>/dev/null || true
+    tr_check "malformed local model setting ($bad_kv) blocks select, active/backup preflight quorum, and launch" bash -c '
+      printf "%s\n" "$1" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+      ! printf "%s\n" "$1" | grep -qx "BACKUP vibe" &&
+      [ "$2" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$3" &&
+      [ "$4" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$5" &&
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$6" >/dev/null &&
+      [ "$7" = "$8" ]' _ "$select_bad" "$pf_act_rc" "$work/pf-badact-$bad_tag.err" "$pf_bak_rc" "$work/pf-badbak-$bad_tag.err" "$work/badcfg-$bad_tag.json" "$before" "$(calls_n)"
   done
 
   plugin="$work/plugin"; collection="$work/collection"
