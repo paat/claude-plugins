@@ -42,7 +42,7 @@
     },
     {
       "path": "scripts/lib-panel.sh",
-      "sha256": "6ea335a7cf4c3640a793b125d2f9558ebf05c45e02d09ae86bbdd45dbe37a2a2"
+      "sha256": "030bae2cdf1e85588174a64e747e425570e84eedf4ffb1deb25f757abb35fc94"
     },
     {
       "path": "scripts/lib-policy-gates.sh",
@@ -58,7 +58,7 @@
     },
     {
       "path": "scripts/lib-vibe-price.sh",
-      "sha256": "7f28495b5512cf593f0ccb1a25c5e0f5f4e53deaba68041bf0373c703c3a24b9"
+      "sha256": "7869d81946b353cf07e14dda575332e58a52ef0ef651773d2b67b2e26bbdf79d"
     },
     {
       "path": "scripts/lib.sh",

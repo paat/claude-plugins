@@ -114,6 +114,7 @@ case "$model:$effort" in
 esac
 vibe_model_base_matches() {
   local base="$1" got="$2" tail
+  got="${got##*/}"
   got="${got,,}"
   [ "$got" = "$base" ] && return 0
   case "$got" in

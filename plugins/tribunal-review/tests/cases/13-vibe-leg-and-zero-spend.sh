@@ -3183,7 +3183,7 @@ EOF
     jq -e ".provider==\"vibe\" and (.error|contains(\"is rejected by Mistral 5\"))" "$2" >/dev/null &&
     [ "$3" = "$4" ]' _ "$select_ver" "$work/r40-ver-med.json" "$before" "$(calls_n)"
 
-  for r40_tag in sonnet_210k bad_port; do
+  for r40_tag in sonnet_210k ns_sonnet_210k bad_port bad_ipv4; do
     mkdir -p "$work/r40-$r40_tag"
     r40_model=mistral-5-flash
     case "$r40_tag" in
@@ -3200,6 +3200,22 @@ output_price = 0
 cached_input_price = 0
 EOF
         ;;
+      ns_sonnet_210k)
+        r40_model=claude-sonnet-4-5
+        cat > "$work/r40-$r40_tag/config.toml" <<'EOF'
+[[models]]
+name = "anthropic/claude-sonnet-4-5"
+alias = "claude-sonnet-4-5"
+provider = "mistral"
+max_output_tokens = 210000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        cat > "$work/r40-$r40_tag/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"anthropic/claude-sonnet-4-5","label":"Aliased 1M","max_context_length":1048576,"capabilities":{"function_calling":true}}]}}}
+EOF
+        ;;
       bad_port)
         cat > "$work/r40-$r40_tag/config.toml" <<'EOF'
 [[providers]]
@@ -3211,6 +3227,22 @@ backend = "generic"
 name = "mistral-5-0-flash"
 alias = "mistral-5-flash"
 provider = "badurl"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      bad_ipv4)
+        cat > "$work/r40-$r40_tag/config.toml" <<'EOF'
+[[providers]]
+name = "badipv4"
+api_base = "https://999.1.1.1/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badipv4"
 input_price = 0
 output_price = 0
 cached_input_price = 0
@@ -3259,6 +3291,43 @@ EOF
       jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$6" >/dev/null &&
       [ "$7" = "$8" ]' _ "$select_r40" "$pf_r40_act" "$work/pf-r40-act-$r40_tag.err" "$pf_r40_bak" "$work/pf-r40-bak-$r40_tag.err" "$work/r40-$r40_tag.json" "$before" "$(calls_n)"
   done
+
+  mkdir -p "$work/r41-ns-m5"
+  cat > "$work/r41-ns-m5/config.toml" <<'EOF'
+[[models]]
+name = "mistralai/mistral-5-flash"
+alias = "ns-m5"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  select_r41="$(
+    cd "$repo"
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r41-ns-m5" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_RISK=T2 TRIBUNAL_VIBE_MODEL=ns-m5 TRIBUNAL_PANEL_SIZE=8 \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; printf "EFF %s\n" "${TRIBUNAL_VIBE_EFFORT:-unset}"' _ "$PLUGIN_ROOT"
+  )"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/r41-ns-m5" \
+    TRIBUNAL_RISK=T2 TRIBUNAL_VIBE_MODEL=ns-m5 TRIBUNAL_VIBE_EFFORT=medium \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/r41-m5-med.json" 2>/dev/null || true
+  tr_check "Round-41 namespaced Mistral 5 selects high at T2 and rejects medium effort" bash -c '
+    printf "%s\n" "$1" | sed -n "s/^PANEL //p" | jq -e "any(.[]; .provider==\"vibe\" and .model==\"ns-m5\" and .effort==\"high\")" >/dev/null &&
+    printf "%s\n" "$1" | grep -qx "EFF high" &&
+    jq -e ".provider==\"vibe\" and (.error|contains(\"is rejected by Mistral 5\"))" "$2" >/dev/null &&
+    [ "$3" = "$4" ]' _ "$select_r41" "$work/r41-m5-med.json" "$before" "$(calls_n)"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/r41-ns-m5" \
+    TRIBUNAL_RISK=T2 TRIBUNAL_VIBE_MODEL=ns-m5 \
+    FIXTURE_VIBE_SERVED=ns-m5 FIXTURE_VIBE_MODEL_NAME=mistralai/mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/r41-m5-ok.json"
+  after_calls="$(calls_n)"
+  expected_calls="$((before + 1))"
+  tr_check "Round-41 namespaced Mistral 5 runs at T2 with resolved high effort" bash -c '
+    jq -e ".provider==\"vibe\" and .model==\"mistralai/mistral-5-flash\" and .summary.verdict==\"APPROVE\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/r41-m5-ok.json" "$after_calls" "$expected_calls"
 
   plugin="$work/plugin"; collection="$work/collection"
   mkdir -p "$plugin/scripts" "$plugin/schemas" "$plugin/.claude-plugin" "$plugin/integrity" "$work/gh"

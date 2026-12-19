@@ -2929,5 +2929,79 @@ if grep -q '^VIBE_MODELS=' "$VB/calls/call.${before}.env"; then
   fail 'caller VIBE_MODELS leaked alongside VIBE_DISABLE_EXTERNAL_MONITORING'
 fi
 
+# Round-41: namespaced 200k window (uncached + aliased), malformed IPv4 api_base, and namespaced Mistral 5 effort rejection.
+r41_ns_home="$VB/r41-ns-sonnet"; mkdir -p "$r41_ns_home"
+cat > "$r41_ns_home/config.toml" <<'EOF'
+[[models]]
+name = "anthropic/claude-sonnet-4-5"
+alias = "claude-sonnet-4-5"
+provider = "mistral"
+max_output_tokens = 210000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r41_ns_home" bash "$VIBE_RUN" --mode implement --model claude-sonnet-4-5 --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+cat > "$r41_ns_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"anthropic/claude-sonnet-4-5","label":"Aliased 1M","max_context_length":1048576,"capabilities":{"function_calling":true}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r41_ns_home" bash "$VIBE_RUN" --mode implement --model claude-sonnet-4-5 --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r41_ns_ok="$VB/r41-ns-sonnet-ok"; mkdir -p "$r41_ns_ok"
+cat > "$r41_ns_ok/config.toml" <<'EOF'
+[[models]]
+name = "anthropic/claude-sonnet-4-5"
+alias = "claude-sonnet-4-5"
+provider = "mistral"
+max_output_tokens = 64000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$r41_ns_ok" bash "$VIBE_RUN" --mode implement --model claude-sonnet-4-5 --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'namespaced 200k model allows max_output_tokens=64000'
+
+r41_ip_home="$VB/r41-bad-ipv4"; mkdir -p "$r41_ip_home"
+cat > "$r41_ip_home/config.toml" <<'EOF'
+[[providers]]
+name = "badipv4"
+api_base = "https://999.1.1.1/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badipv4"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r41_ip_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r41_m5_home="$VB/r41-ns-m5"; mkdir -p "$r41_m5_home"
+cat > "$r41_m5_home/config.toml" <<'EOF'
+[[models]]
+name = "mistralai/mistral-5-flash"
+alias = "ns-m5"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 2 env VIBE_HOME="$r41_m5_home" bash "$VIBE_RUN" --mode implement --model ns-m5 --effort medium --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$r41_m5_home" bash "$VIBE_RUN" --mode implement --model ns-m5 --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'namespaced mistral-5-flash alias accepts high effort'
+
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 

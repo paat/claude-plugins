@@ -38,7 +38,7 @@ mmo_vibe_project_config() {
 # argv: requested-model home. Exit 0 when the last matching [[models]] row is numerically free.
 # shellcheck disable=SC2016
 read -r -d '' MMO_VIBE_PRICE_PY <<'PY' || true
-import decimal, fnmatch, json, math, os, re, sys, time, urllib.parse
+import decimal, fnmatch, ipaddress, json, math, os, re, sys, time, urllib.parse
 
 def die_unverified(model, config):
     sys.stderr.write(
@@ -742,6 +742,7 @@ configured_providers = {
 raw_providers = doc.get("providers")
 header_name_re = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+").fullmatch
 env_var_re = re.compile(r"[A-Za-z_][A-Za-z0-9_]*").fullmatch
+ipv4_style_re = re.compile(r"^[0-9]+(?:\.[0-9]+){3}$").fullmatch
 def valid_api_base(url_str):
     if not isinstance(url_str, str) or not url_str or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url_str):
         return False
@@ -750,10 +751,21 @@ def valid_api_base(url_str):
         port = parts.port
     except ValueError:
         return False
-    if parts.scheme not in ("http", "https") or not parts.hostname:
+    host = parts.hostname
+    if parts.scheme not in ("http", "https") or not host:
         return False
     if port is not None and not (1 <= port <= 65535):
         return False
+    if ipv4_style_re(host):
+        try:
+            ipaddress.IPv4Address(host)
+        except ValueError:
+            return False
+    elif ":" in host:
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            return False
     return True
 def valid_provider(p):
     if not isinstance(p, dict):
@@ -857,7 +869,8 @@ for raw_id in (target, chosen["name"], want_catalog):
         seen_chk.add(raw_id)
         check_ids.append(raw_id)
     if raw_id:
-        low_id = raw_id.lower()
+        prefix = raw_id.rsplit("/", 1)[0] + "/" if "/" in raw_id else ""
+        low_id = raw_id.rsplit("/", 1)[-1].lower()
         for fam in M5_FAMILIES:
             matched_fam = low_id in fam
             if not matched_fam:
@@ -872,6 +885,9 @@ for raw_id in (target, chosen["name"], want_catalog):
                     if member not in seen_chk:
                         seen_chk.add(member)
                         check_ids.append(member)
+                    if prefix and (prefix + member) not in seen_chk:
+                        seen_chk.add(prefix + member)
+                        check_ids.append(prefix + member)
 for cat_base in catalog_cat_bases:
     for chk_id in check_ids:
         if cat_base.get(chk_id, {}).get("locked"):
@@ -910,26 +926,32 @@ KNOWN_MODEL_WINDOWS = (
     (("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"), 1048576),
 )
 def known_context_window(name):
-    low = name.lower()
+    model_id = name.lower()
+    tail = model_id.rsplit("/", 1)[-1]
     for pats, kw in KNOWN_MODEL_WINDOWS:
         for pat in pats:
-            if fnmatch.fnmatchcase(low, pat):
-                return kw
-    return None
+            if fnmatch.fnmatchcase(model_id if "/" in pat else tail, pat):
+                return True, kw
+    return False, None
 if "max_context_length" in chosen:
     if chosen["max_context_length"] < MINIMUM_CONTEXT_WINDOW:
         die_unverified(want, config)
     eff_windows = {chosen["max_context_length"]}
 else:
-    kw = (known_context_window(want_catalog) if want_catalog else None) or known_context_window(chosen["name"])
-    fallback_win = kw if kw is not None else DEFAULT_CONTEXT_WINDOW
-    eff_windows = {fallback_win}
+    _, backend_kw = known_context_window(chosen["name"])
+    backend_win = backend_kw if backend_kw is not None else DEFAULT_CONTEXT_WINDOW
+    eff_windows = {backend_win}
+    if want_catalog:
+        cat_matched, cat_kw = known_context_window(want_catalog)
+        if cat_matched:
+            eff_windows.add(cat_kw if cat_kw is not None else DEFAULT_CONTEXT_WINDOW)
     for cat_base in catalog_cat_bases:
-        cv = cat_base.get(target, {}).get("max_context_length")
-        if cv is not None:
-            if cv < MINIMUM_CONTEXT_WINDOW:
-                die_unverified(want, config)
-            eff_windows.add(cv)
+        for cid in {c for c in (target, chosen["name"], want_catalog) if c}:
+            cv = cat_base.get(cid, {}).get("max_context_length")
+            if cv is not None:
+                if cv < MINIMUM_CONTEXT_WINDOW:
+                    die_unverified(want, config)
+                eff_windows.add(cv)
 if "max_output_tokens" in chosen:
     mot = chosen["max_output_tokens"]
     if any(mot >= w for w in eff_windows):
