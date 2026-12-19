@@ -669,13 +669,24 @@ env | sort > "$calls_dir/call.$n.env"
 printf '%s\n' "$@" > "$calls_dir/call.$n.args"
 pwd > "$calls_dir/call.$n.cwd"
 export_dir=""
+cli_model=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --prompt-file) cp "$2" "$calls_dir/call.$n.prompt"; shift 2 ;;
     --output-dir) export_dir="$2"; shift 2 ;;
+    --model) cli_model="$2"; shift 2 ;;
     *) shift ;;
   esac
 done
+if [ -n "${STUB_VIBE_ACTIVE+x}" ]; then
+  active_out="$STUB_VIBE_ACTIVE"
+elif [ -n "$cli_model" ]; then
+  active_out="$cli_model"
+else
+  vcfg="${VIBE_HOME:-${HOME}/.vibe}/config.toml"
+  active_out="$(sed -n 's/^active_model[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$vcfg" 2>/dev/null | head -n1)"
+  [ -n "$active_out" ] || active_out="mistral-large-4-0"
+fi
 [ -z "${STUB_VIBE_SLEEP:-}" ] || sleep "$STUB_VIBE_SLEEP"
 [ -z "${STUB_VIBE_TOUCH:-}" ] || printf 'touched\n' >> "$STUB_VIBE_TOUCH"
 [ -z "${STUB_VIBE_STDERR:-}" ] || printf '%s\n' "$STUB_VIBE_STDERR" >&2
@@ -689,8 +700,12 @@ msg assistant "${STUB_VIBE_RESPONSE-done
 APPROVE}" committed
 [ -z "${STUB_VIBE_DISCARDED:-}" ] || msg assistant "$STUB_VIBE_DISCARDED" discarded
 mkdir -p "$export_dir"
-jq -n --arg o "${STUB_VIBE_OUTCOME:-finished}" --arg e "${STUB_VIBE_ERROR:-}" --arg m "${STUB_VIBE_ACTIVE-mistral-large-4-0}" \
-  '{outcome:$o,error:(if $e == "" then null else {message:$e,code:null} end),usage:{input_tokens:150,output_tokens:23,total_tokens:173},config:{active_model:$m}}' > "$export_dir/export.json"
+if [ -n "${STUB_VIBE_RAW_EXPORT:-}" ]; then
+  printf '%s\n' "$STUB_VIBE_RAW_EXPORT" > "$export_dir/export.json"
+else
+  jq -n --arg o "${STUB_VIBE_OUTCOME:-finished}" --arg e "${STUB_VIBE_ERROR:-}" --arg m "$active_out" --arg mn "${STUB_VIBE_MODEL_NAME:-}" \
+    '{outcome:$o,error:(if $e == "" then null else {message:$e,code:null} end),usage:{input_tokens:150,output_tokens:23,total_tokens:173},config:({active_model:$m} + (if $mn == "" then {} else {model_name:$mn} end))}' > "$export_dir/export.json"
+fi
 exit "${STUB_VIBE_EXIT:-0}"
 STUB
 sed -i "s|@@VIBE_CALLS@@|$VB/calls|g" "$VB/bin/vibe"

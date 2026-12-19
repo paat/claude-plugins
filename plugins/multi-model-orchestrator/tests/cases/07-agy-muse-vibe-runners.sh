@@ -2003,6 +2003,66 @@ EOF
   vibe_same_calls "$before"
 done
 
+# Round-40 regressions: served model mismatch (active_model / model_name / multi-object export), real Flash stamp,
+# versioned Mistral 5 backend effort check, uncached KNOWN_MODELS 200k window, and invalid generic api_base port.
+vibe_rc 0 bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+contains "$VB/err" 'run-vibe: exit=0 model=mistral-5-flash ' 'run-vibe stamps actual Flash active_model rather than stub default'
+vibe_rc 7 STUB_VIBE_ACTIVE=mistral-large-4-0 bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_rc 7 STUB_VIBE_MODEL_NAME=other-model bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_rc 1 STUB_VIBE_RAW_EXPORT=$'{"outcome":"finished","config":{"active_model":"other"}}\n{"outcome":"finished","config":{"active_model":"mistral-5-flash"}}' \
+  bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+
+r40_ver="$VB/r40-ver"; mkdir -p "$r40_ver"
+cat > "$r40_ver/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash-2612"
+alias = "ver-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 2 env VIBE_HOME="$r40_ver" bash "$VIBE_RUN" --mode implement --model ver-flash --effort medium --repo "$VR" --timeout 30
+contains "$VB/err" 'is rejected by Mistral 5' 'versioned mistral-5-0-flash-2612 rejects medium effort'
+vibe_same_calls "$before"
+vibe_rc 0 env VIBE_HOME="$r40_ver" bash "$VIBE_RUN" --mode implement --model ver-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'versioned mistral-5-0-flash-2612 accepts high effort'
+
+r40_sonnet="$VB/r40-sonnet"; mkdir -p "$r40_sonnet"
+cat > "$r40_sonnet/config.toml" <<'EOF'
+[[models]]
+name = "claude-sonnet-4-5"
+alias = "claude-sonnet-4-5"
+provider = "mistral"
+max_output_tokens = 210000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r40_sonnet" bash "$VIBE_RUN" --mode implement --model claude-sonnet-4-5 --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r40_badurl="$VB/r40-badurl"; mkdir -p "$r40_badurl"
+cat > "$r40_badurl/config.toml" <<'EOF'
+[[providers]]
+name = "badurl"
+api_base = "https://example.invalid:bad/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badurl"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r40_badurl" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
 # User-configured catalog_model_aliases must fail closed before launch without any partial rows.
 cat_map_override="$VB/cat-map-override"; mkdir -p "$cat_map_override"
 cat > "$cat_map_override/config.toml" <<'EOF'

@@ -194,12 +194,25 @@ tribunal_risk_tier() {
 }
 
 tribunal_vibe_is_mistral_5() {
-  local cand
+  local cand base tail
   for cand in "$@"; do
-    case "$cand" in
-      mistral-5-flash|mistral-5-0-flash|mistral-flash-5-0|mistral-5-nano|mistral-5-0-nano|mistral-nano-5-0)
-        return 0 ;;
-    esac
+    cand="${cand,,}"
+    for base in mistral-5-flash mistral-5-0-flash mistral-flash-5-0 mistral-5-nano mistral-5-0-nano mistral-nano-5-0; do
+      [ "$cand" = "$base" ] && return 0
+      case "$cand" in
+        "$base"-*)
+          tail="${cand#"$base"-}"
+          case "$tail" in
+            [0-9]*)
+              case "$tail" in
+                *[!0-9.-]*) ;;
+                *) return 0 ;;
+              esac
+              ;;
+          esac
+          ;;
+      esac
+    done
   done
   return 1
 }

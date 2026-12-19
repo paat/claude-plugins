@@ -38,7 +38,7 @@ mmo_vibe_project_config() {
 # argv: requested-model home. Exit 0 when the last matching [[models]] row is numerically free.
 # shellcheck disable=SC2016
 read -r -d '' MMO_VIBE_PRICE_PY <<'PY' || true
-import decimal, json, math, os, re, sys, time, urllib.parse
+import decimal, fnmatch, json, math, os, re, sys, time, urllib.parse
 
 def die_unverified(model, config):
     sys.stderr.write(
@@ -742,6 +742,19 @@ configured_providers = {
 raw_providers = doc.get("providers")
 header_name_re = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+").fullmatch
 env_var_re = re.compile(r"[A-Za-z_][A-Za-z0-9_]*").fullmatch
+def valid_api_base(url_str):
+    if not isinstance(url_str, str) or not url_str or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url_str):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url_str)
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return False
+    if port is not None and not (1 <= port <= 65535):
+        return False
+    return True
 def valid_provider(p):
     if not isinstance(p, dict):
         return False
@@ -749,7 +762,7 @@ def valid_provider(p):
     pbase = p.get("api_base")
     if not isinstance(pname, str) or not pname or has_bad_char(pname):
         return False
-    if not isinstance(pbase, str) or not pbase:
+    if not valid_api_base(pbase):
         return False
     if "backend" in p and p["backend"] not in ("mistral", "generic"):
         return False
@@ -846,7 +859,15 @@ for raw_id in (target, chosen["name"], want_catalog):
     if raw_id:
         low_id = raw_id.lower()
         for fam in M5_FAMILIES:
-            if low_id in fam:
+            matched_fam = low_id in fam
+            if not matched_fam:
+                for fm in fam:
+                    if low_id.startswith(fm + "-"):
+                        tail = low_id[len(fm) + 1 :]
+                        if tail and tail[0].isdigit() and all(c.isdigit() or c in ".-" for c in tail):
+                            matched_fam = True
+                            break
+            if matched_fam:
                 for member in fam:
                     if member not in seen_chk:
                         seen_chk.add(member)
@@ -861,12 +882,47 @@ for cat_id in check_ids:
         die_unverified(want, config)
 MINIMUM_CONTEXT_WINDOW = 13334
 DEFAULT_CONTEXT_WINDOW = 262144
+KNOWN_MODEL_WINDOWS = (
+    (("mistral-medium-3.5", "mistral-medium-3-5", "mistral-medium-2604", "mistral-medium-latest", "magistral-medium-latest", "mistral-vibe-cli-latest", "mistral-vibe-cli-with-tools"), 262144),
+    (("mistral-large-4", "mistral-large-4-0"), 1048576),
+    (("mistral-large-2512",), 262144),
+    (("ministral-8b-2512",), None),
+    (("zai-glm-5-3", "zai-glm-5", "zai-glm-latest", "zai-glm-5-4", "zai-glm-5-4-eu", "glm-5-4"), 1048576),
+    (("zai-glm-5-3-flash", "zai-glm-5-3-flash-eu"), 1048576),
+    (("zai-glm-5-3-flash-vibe-free",), 262144),
+    (("deepseek-v4-1-flash-1017",), 1048576),
+    (("claude-haiku-5-5", "claude-haiku-5-5-20[0-9][0-9][0-9][0-9][0-9][0-9]", "claude-haiku-5-5@20[0-9][0-9][0-9][0-9][0-9][0-9]", "*anthropic.claude-haiku-5-5", "*anthropic.claude-haiku-5-5-v[0-9]*", "*anthropic.claude-haiku-5-5-20[0-9][0-9][0-9][0-9][0-9][0-9]-v[0-9]*"), 1000000),
+    (("claude-opus-5-5", "claude-opus-5-5-20[0-9][0-9][0-9][0-9][0-9][0-9]", "claude-opus-5-5@20[0-9][0-9][0-9][0-9][0-9][0-9]", "*anthropic.claude-opus-5-5", "*anthropic.claude-opus-5-5-v[0-9]*", "*anthropic.claude-opus-5-5-20[0-9][0-9][0-9][0-9][0-9][0-9]-v[0-9]*", "claude-sonnet-5-5", "claude-sonnet-5-5-20[0-9][0-9][0-9][0-9][0-9][0-9]", "claude-sonnet-5-5@20[0-9][0-9][0-9][0-9][0-9][0-9]", "*anthropic.claude-sonnet-5-5", "*anthropic.claude-sonnet-5-5-v[0-9]*", "*anthropic.claude-sonnet-5-5-20[0-9][0-9][0-9][0-9][0-9][0-9]-v[0-9]*", "claude-fable-5-1", "claude-fable-5-1-20[0-9][0-9][0-9][0-9][0-9][0-9]", "claude-fable-5-1@20[0-9][0-9][0-9][0-9][0-9][0-9]", "*anthropic.claude-fable-5-1", "*anthropic.claude-fable-5-1-v[0-9]*", "*anthropic.claude-fable-5-1-20[0-9][0-9][0-9][0-9][0-9][0-9]-v[0-9]*"), 1000000),
+    (("claude-fable-5", "claude-fable-5-20[0-9][0-9][0-9][0-9][0-9][0-9]", "claude-fable-5@20[0-9][0-9][0-9][0-9][0-9][0-9]", "*anthropic.claude-fable-5", "*anthropic.claude-fable-5-v[0-9]*", "*anthropic.claude-fable-5-20[0-9][0-9][0-9][0-9][0-9][0-9]-v[0-9]*"), 1000000),
+    (("claude-opus-5", "claude-opus-5-20[0-9][0-9][0-9][0-9][0-9][0-9]", "claude-opus-5@20[0-9][0-9][0-9][0-9][0-9][0-9]", "*anthropic.claude-opus-5", "*anthropic.claude-opus-5-v[0-9]*", "*anthropic.claude-opus-5-20[0-9][0-9][0-9][0-9][0-9][0-9]-v[0-9]*", "claude-sonnet-5", "claude-sonnet-5-20[0-9][0-9][0-9][0-9][0-9][0-9]", "claude-sonnet-5@20[0-9][0-9][0-9][0-9][0-9][0-9]", "*anthropic.claude-sonnet-5", "*anthropic.claude-sonnet-5-v[0-9]*", "*anthropic.claude-sonnet-5-20[0-9][0-9][0-9][0-9][0-9][0-9]-v[0-9]*", "claude-opus-4-8", "claude-opus-4-8-20[0-9][0-9][0-9][0-9][0-9][0-9]", "claude-opus-4-8@20[0-9][0-9][0-9][0-9][0-9][0-9]", "*anthropic.claude-opus-4-8", "*anthropic.claude-opus-4-8-v[0-9]*", "*anthropic.claude-opus-4-8-20[0-9][0-9][0-9][0-9][0-9][0-9]-v[0-9]*", "claude-opus-4-7", "claude-opus-4-7-20[0-9][0-9][0-9][0-9][0-9][0-9]", "claude-opus-4-7@20[0-9][0-9][0-9][0-9][0-9][0-9]", "*anthropic.claude-opus-4-7", "*anthropic.claude-opus-4-7-v[0-9]*", "*anthropic.claude-opus-4-7-20[0-9][0-9][0-9][0-9][0-9][0-9]-v[0-9]*"), 1000000),
+    (("claude-opus-4-6", "claude-opus-4-6-20[0-9][0-9][0-9][0-9][0-9][0-9]", "claude-opus-4-6@20[0-9][0-9][0-9][0-9][0-9][0-9]", "*anthropic.claude-opus-4-6", "*anthropic.claude-opus-4-6-v[0-9]*", "*anthropic.claude-opus-4-6-20[0-9][0-9][0-9][0-9][0-9][0-9]-v[0-9]*", "claude-sonnet-4-6", "claude-sonnet-4-6-20[0-9][0-9][0-9][0-9][0-9][0-9]", "claude-sonnet-4-6@20[0-9][0-9][0-9][0-9][0-9][0-9]", "*anthropic.claude-sonnet-4-6", "*anthropic.claude-sonnet-4-6-v[0-9]*", "*anthropic.claude-sonnet-4-6-20[0-9][0-9][0-9][0-9][0-9][0-9]-v[0-9]*"), 1000000),
+    (("claude-sonnet-4-5", "claude-sonnet-4-5-20[0-9][0-9][0-9][0-9][0-9][0-9]", "claude-sonnet-4-5@20[0-9][0-9][0-9][0-9][0-9][0-9]", "*anthropic.claude-sonnet-4-5", "*anthropic.claude-sonnet-4-5-v[0-9]*", "*anthropic.claude-sonnet-4-5-20[0-9][0-9][0-9][0-9][0-9][0-9]-v[0-9]*", "claude-haiku-4-5", "claude-haiku-4-5-20[0-9][0-9][0-9][0-9][0-9][0-9]", "claude-haiku-4-5@20[0-9][0-9][0-9][0-9][0-9][0-9]", "*anthropic.claude-haiku-4-5", "*anthropic.claude-haiku-4-5-v[0-9]*", "*anthropic.claude-haiku-4-5-20[0-9][0-9][0-9][0-9][0-9][0-9]-v[0-9]*"), 200000),
+    (("gpt-6.3-astra", "gpt-6.3-astra-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]", "gpt-6.2-sol", "gpt-6.2-sol-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]", "gpt-6-astra", "gpt-6-astra-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]", "gpt-6.1-sol", "gpt-6.1-sol-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]"), 1050000),
+    (("gpt-6-sol", "gpt-6-sol-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]", "gpt-6-luna", "gpt-6-luna-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]", "gpt-5.6-sol", "gpt-5.6-sol-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]", "gpt-5.6-terra", "gpt-5.6-terra-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]", "gpt-5.6-luna", "gpt-5.6-luna-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]"), 1050000),
+    (("azure_ai/gpt-5.5", "azure_ai/gpt-5.5-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]"), 1050000),
+    (("gpt-5.5", "gpt-5.5-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]", "gpt-5.4", "gpt-5.4-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]"), 1050000),
+    (("gpt-5.5-pro", "gpt-5.5-pro-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]", "gpt-5.4-pro", "gpt-5.4-pro-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]"), 1050000),
+    (("gpt-5-pro", "gpt-5-pro-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]"), 400000),
+    (("gpt-5.2", "gpt-5.2-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]", "gpt-5.4-mini", "gpt-5.4-mini-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]"), 400000),
+    (("gpt-5.2-pro", "gpt-5.2-pro-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]"), 400000),
+    (("gpt-5", "gpt-5-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]"), 400000),
+    (("gpt-5.6-cyber", "gpt-5.6-cyber-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]", "gpt-5-mini", "gpt-5-mini-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]", "gpt-5-nano", "gpt-5-nano-20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]"), 400000),
+    (("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"), 1048576),
+)
+def known_context_window(name):
+    low = name.lower()
+    for pats, kw in KNOWN_MODEL_WINDOWS:
+        for pat in pats:
+            if fnmatch.fnmatchcase(low, pat):
+                return kw
+    return None
 if "max_context_length" in chosen:
     if chosen["max_context_length"] < MINIMUM_CONTEXT_WINDOW:
         die_unverified(want, config)
     eff_windows = {chosen["max_context_length"]}
 else:
-    fallback_win = 1048576 if chosen["name"].lower() in ("mistral-large-4", "mistral-large-4-0") else DEFAULT_CONTEXT_WINDOW
+    kw = (known_context_window(want_catalog) if want_catalog else None) or known_context_window(chosen["name"])
+    fallback_win = kw if kw is not None else DEFAULT_CONTEXT_WINDOW
     eff_windows = {fallback_win}
     for cat_base in catalog_cat_bases:
         cv = cat_base.get(target, {}).get("max_context_length")

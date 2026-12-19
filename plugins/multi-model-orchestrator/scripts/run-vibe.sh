@@ -112,16 +112,36 @@ case "$model:$effort" in
   mistral-large-4-0:default|mistral-large-4-0:low|mistral-large-4-0:medium|mistral-large-4-0:high) ;;
   mistral-large-4:*|mistral-large-4-0:*) printf 'run-vibe: effort %s is rejected by Mistral Large 4 (model %s); use default, low, medium or high\n' "$effort" "$model" >&2; exit 2 ;;
 esac
+vibe_model_base_matches() {
+  local base="$1" got="$2" tail
+  got="${got,,}"
+  [ "$got" = "$base" ] && return 0
+  case "$got" in
+    "$base"-*)
+      tail="${got#"$base"-}"
+      case "$tail" in
+        [0-9]*)
+          case "$tail" in
+            *[!0-9.-]*) return 1 ;;
+            *) return 0 ;;
+          esac
+          ;;
+      esac
+      ;;
+  esac
+  return 1
+}
 vibe_check_mistral5_effort() {
-  local eff_orig="$1" eff="${1,,}" label="$2" cand
+  local eff_orig="$1" eff="${1,,}" label="$2" cand base
   shift 2
   case "$eff" in low|high|max) return 0 ;; esac
   for cand in "$@"; do
-    case "$cand" in
-      mistral-5-flash|mistral-5-0-flash|mistral-flash-5-0|mistral-5-nano|mistral-5-0-nano|mistral-nano-5-0)
+    for base in mistral-5-flash mistral-5-0-flash mistral-flash-5-0 mistral-5-nano mistral-5-0-nano mistral-nano-5-0; do
+      if vibe_model_base_matches "$base" "$cand"; then
         printf 'run-vibe: effort %s is rejected by Mistral 5 (model %s); use default, low, high or max\n' "$eff_orig" "$label" >&2
-        exit 2 ;;
-    esac
+        exit 2
+      fi
+    done
   done
 }
 # Mistral 5 models list reasoning levels low/high/max only (live vibe catalog 2026-12-18).
@@ -248,18 +268,26 @@ set -e
 # Provider exits must not impersonate runner validation codes.
 rc=$(mmo_provider_rc "$rc")
 
-xj() { jq -r "$1" "$export_file" 2>/dev/null || true; }
-outcome="$(xj '.outcome // empty')"
-served="$(xj '.config.active_model // empty')"
-mmo_outcome_served_model="$served"
-mmo_outcome_tokens="$(xj '.usage.total_tokens // empty')"
+outcome=""
+served=""
+export_model=""
+if jq -s -e 'length == 1 and (.[0] | type == "object")' "$export_file" >/dev/null 2>&1; then
+  outcome="$(jq -rs '.[0].outcome | if type == "string" and (explode | any(. == 0 or . == 10 or . == 13) | not) then . else empty end' "$export_file" 2>/dev/null || true)"
+  served="$(jq -rs '.[0].config.active_model? | if type == "string" and (explode | any(. == 0 or . == 10 or . == 13) | not) then . else empty end' "$export_file" 2>/dev/null || true)"
+  export_model="$(jq -rs '.[0].config.model_name? | if type == "string" and (explode | any(. == 0 or . == 10 or . == 13) | not) then . else empty end' "$export_file" 2>/dev/null || true)"
+fi
+err_msg=""
+if jq -s -e 'length == 1 and (.[0] | type == "object")' "$export_file" >/dev/null 2>&1; then
+  err_msg="$(jq -rs '.[0].error.message? // empty' "$export_file" 2>/dev/null || true)"
+fi
+mmo_outcome_served_model="${export_model:-$served}"
+mmo_outcome_tokens="$(jq -rs 'if length == 1 then (.[0].usage.total_tokens // empty) else empty end' "$export_file" 2>/dev/null || true)"
 # The stream holds every assistant message of the run; the last committed one is the answer.
 : > "$output_file"
 if [ "$outcome" = finished ]; then
   jq -rs '[.[] | select(.type == "message" and .role == "assistant" and .outcome.type == "committed")] | last
     | [.content[]? | select(.type == "text") | .text] | join("")' "$stream_file" > "$output_file" 2>/dev/null || : > "$output_file"
 fi
-err_msg="$(xj '.error.message // empty')"
 {
   printf '%s\n' "$err_msg"
   cat "$runtime_dir/stderr.txt"
@@ -270,6 +298,31 @@ denied="$(grep -c '^Tool call denied: ' "$runtime_dir/stderr.txt" || true)"
 if [ "$rc" -eq 0 ] && [ "$outcome" != finished ]; then
   printf 'run-vibe: vibe exited 0 without a finished run export (outcome: %s)\n' "${outcome:-missing}" >&2
   rc=1
+fi
+if [ "$rc" -eq 0 ]; then
+  vibe_id_ok=1
+  if ! jq -s -e --arg key "$want_key" '
+    length == 1 and (.[0] |
+      type == "object" and
+      .outcome == "finished" and
+      (.config | type == "object") and
+      (.config.active_model | type == "string" and length > 0 and . == $key) and
+      (((.config | has("model_name") | not) or .config.model_name == null) or
+       (.config.model_name | type == "string" and (explode | any(. == 0 or . == 10 or . == 13) | not)))
+    )' "$export_file" >/dev/null 2>&1; then
+    vibe_id_ok=0
+  fi
+  if [ "$vibe_id_ok" -eq 1 ] && [ -n "$export_model" ]; then
+    vibe_id_ok=0
+    if { [ -n "$want_backend" ] && vibe_model_base_matches "${want_backend,,}" "$export_model"; } \
+      || { [ -n "$want_catalog" ] && vibe_model_base_matches "${want_catalog,,}" "$export_model"; }; then
+      vibe_id_ok=1
+    fi
+  fi
+  if [ "$vibe_id_ok" -ne 1 ]; then
+    printf 'run-vibe: vibe served model %s, not the requested %s\n' "${export_model:-${served:-missing}}" "$want_key" >&2
+    rc=7
+  fi
 fi
 if [ "$rc" -eq 1 ] && [ "$outcome" = turn_limit ]; then
   if [ "$mode" = implement ]; then

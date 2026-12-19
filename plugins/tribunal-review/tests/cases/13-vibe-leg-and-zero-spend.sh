@@ -3156,6 +3156,110 @@ EOF
   tr_check "custom Mistral endpoint succeeds when enable_model_catalog=false" jq -e \
     '.provider=="vibe" and .model=="mistral-5-0-flash" and .summary.verdict=="APPROVE"' "$work/r39-cust-cat-off.json"
 
+  # Round-40: versioned Mistral 5 backend effort check, uncached KNOWN_MODELS 200k window (claude-sonnet-4-5), and invalid generic URL port.
+  mkdir -p "$work/r40-ver"
+  cat > "$work/r40-ver/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash-2612"
+alias = "ver-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  select_ver="$(
+    cd "$repo"
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r40-ver" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_VIBE_MODEL=ver-flash TRIBUNAL_PANEL_SIZE=8 \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; printf "EFF %s\n" "${TRIBUNAL_VIBE_EFFORT:-unset}"' _ "$PLUGIN_ROOT"
+  )"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/r40-ver" TRIBUNAL_VIBE_MODEL=ver-flash \
+    TRIBUNAL_VIBE_EFFORT=medium TRIBUNAL_BASE_REF=HEAD~1 > "$work/r40-ver-med.json" 2>/dev/null || true
+  tr_check "versioned mistral-5-0-flash-2612 selects high at T2 and rejects medium effort without launch" bash -c '
+    printf "%s\n" "$1" | sed -n "s/^PANEL //p" | jq -e "any(.[]; .provider==\"vibe\" and .model==\"ver-flash\" and .effort==\"high\")" >/dev/null &&
+    printf "%s\n" "$1" | grep -qx "EFF high" &&
+    jq -e ".provider==\"vibe\" and (.error|contains(\"is rejected by Mistral 5\"))" "$2" >/dev/null &&
+    [ "$3" = "$4" ]' _ "$select_ver" "$work/r40-ver-med.json" "$before" "$(calls_n)"
+
+  for r40_tag in sonnet_210k bad_port; do
+    mkdir -p "$work/r40-$r40_tag"
+    r40_model=mistral-5-flash
+    case "$r40_tag" in
+      sonnet_210k)
+        r40_model=claude-sonnet-4-5
+        cat > "$work/r40-$r40_tag/config.toml" <<'EOF'
+[[models]]
+name = "claude-sonnet-4-5"
+alias = "claude-sonnet-4-5"
+provider = "mistral"
+max_output_tokens = 210000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      bad_port)
+        cat > "$work/r40-$r40_tag/config.toml" <<'EOF'
+[[providers]]
+name = "badurl"
+api_base = "https://example.invalid:bad/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badurl"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+    esac
+    select_r40="$(
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r40-$r40_tag" MISTRAL_API_KEY=fixture \
+        DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+        TRIBUNAL_VIBE_MODEL="$r40_model" \
+        bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do [ -n "$leg" ] && printf "BACKUP %s\n" "$leg"; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+    )"
+    orig_branch="$(git -C "$repo" branch --show-current)"
+    git -C "$repo" checkout -q -b "feature-r40-$r40_tag"
+    pf_r40_act=0
+    (
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r40-$r40_tag" MISTRAL_API_KEY=fixture \
+        TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+        TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 \
+        TRIBUNAL_CODEX=on TRIBUNAL_VIBE=on TRIBUNAL_VIBE_MODEL="$r40_model" \
+        TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+        bash "$PLUGIN_ROOT/scripts/preflight.sh"
+    ) > "$work/pf-r40-act-$r40_tag.json" 2>"$work/pf-r40-act-$r40_tag.err" || pf_r40_act=$?
+    pf_r40_bak=0
+    (
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r40-$r40_tag" MISTRAL_API_KEY=fixture \
+        TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+        TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 TRIBUNAL_BACKUP_LEGS=vibe \
+        TRIBUNAL_CODEX=on TRIBUNAL_VIBE=off TRIBUNAL_VIBE_MODEL="$r40_model" \
+        TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+        bash "$PLUGIN_ROOT/scripts/preflight.sh"
+    ) > "$work/pf-r40-bak-$r40_tag.json" 2>"$work/pf-r40-bak-$r40_tag.err" || pf_r40_bak=$?
+    git -C "$repo" checkout -q "$orig_branch"
+    git -C "$repo" branch -q -D "feature-r40-$r40_tag"
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/r40-$r40_tag" TRIBUNAL_VIBE_MODEL="$r40_model" \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/r40-$r40_tag.json" 2>/dev/null || true
+    tr_check "Round-40 unusable window/endpoint ($r40_tag) blocks select, active/backup preflight quorum, and launch" bash -c '
+      printf "%s\n" "$1" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+      ! printf "%s\n" "$1" | grep -qx "BACKUP vibe" &&
+      [ "$2" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$3" &&
+      [ "$4" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$5" &&
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$6" >/dev/null &&
+      [ "$7" = "$8" ]' _ "$select_r40" "$pf_r40_act" "$work/pf-r40-act-$r40_tag.err" "$pf_r40_bak" "$work/pf-r40-bak-$r40_tag.err" "$work/r40-$r40_tag.json" "$before" "$(calls_n)"
+  done
+
   plugin="$work/plugin"; collection="$work/collection"
   mkdir -p "$plugin/scripts" "$plugin/schemas" "$plugin/.claude-plugin" "$plugin/integrity" "$work/gh"
   cp "$PLUGIN_ROOT/scripts/collect-review-evidence.sh" "$PLUGIN_ROOT/scripts/"collector-*.sh "$plugin/scripts/"
