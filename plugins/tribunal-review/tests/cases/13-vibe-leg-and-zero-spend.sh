@@ -2553,6 +2553,126 @@ EOF
       [ "$7" = "$8" ]' _ "$select_r34" "$pf_r34_act" "$work/pf-r34-act-$r34_tag.err" "$pf_r34_bak" "$work/pf-r34-bak-$r34_tag.err" "$work/r34-$r34_tag.json" "$before" "$(calls_n)"
   done
 
+  # Round-35: invalid headers, top-level auto_compact_threshold=0, [vision_model] without supports_images, negative catalog temperature + higher_plan, and unpinned active_model="".
+  for r35_tag in hdr_slash hdr_dup global_act vision_nosup; do
+    mkdir -p "$work/r35-$r35_tag"
+    case "$r35_tag" in
+      hdr_slash) extra_toml=$'[[providers]]\nname = "p1"\napi_base = "http://127.0.0.1:8080/v1"\nenv_http_headers = {"X/Foo" = "VALUE"}' ;;
+      hdr_dup) extra_toml=$'[[providers]]\nname = "p1"\napi_base = "http://127.0.0.1:8080/v1"\nenv_http_headers = {"X-Tag" = "A", "x-tag" = "B"}' ;;
+      global_act) extra_toml='auto_compact_threshold = 0' ;;
+      vision_nosup) extra_toml=$'[vision_model]\nname = "mistral-5-0-flash"\nprovider = "mistral"\ninput_price = 0\noutput_price = 0\ncached_input_price = 0' ;;
+    esac
+    cat > "$work/r35-$r35_tag/config.toml" <<EOF
+$extra_toml
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+    select_r35="$(
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r35-$r35_tag" MISTRAL_API_KEY=fixture \
+        DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+        bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_MODEL TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do [ -n "$leg" ] && printf "BACKUP %s\n" "$leg"; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+    )"
+    orig_branch="$(git -C "$repo" branch --show-current)"
+    git -C "$repo" checkout -q -b "feature-r35-$r35_tag"
+    pf_r35_act=0
+    (
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r35-$r35_tag" MISTRAL_API_KEY=fixture \
+        TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+        TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 \
+        TRIBUNAL_CODEX=on TRIBUNAL_VIBE=on TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+        TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+        bash "$PLUGIN_ROOT/scripts/preflight.sh"
+    ) > "$work/pf-r35-act-$r35_tag.json" 2>"$work/pf-r35-act-$r35_tag.err" || pf_r35_act=$?
+    pf_r35_bak=0
+    (
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r35-$r35_tag" MISTRAL_API_KEY=fixture \
+        TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+        TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 TRIBUNAL_BACKUP_LEGS=vibe \
+        TRIBUNAL_CODEX=on TRIBUNAL_VIBE=off TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+        TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+        bash "$PLUGIN_ROOT/scripts/preflight.sh"
+    ) > "$work/pf-r35-bak-$r35_tag.json" 2>"$work/pf-r35-bak-$r35_tag.err" || pf_r35_bak=$?
+    git -C "$repo" checkout -q "$orig_branch"
+    git -C "$repo" branch -q -D "feature-r35-$r35_tag"
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/r35-$r35_tag" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/r35-$r35_tag.json" 2>/dev/null || true
+    tr_check "invalid Vibe config ($r35_tag) blocks select, active/backup preflight quorum, and launch" bash -c '
+      printf "%s\n" "$1" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+      ! printf "%s\n" "$1" | grep -qx "BACKUP vibe" &&
+      [ "$2" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$3" &&
+      [ "$4" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$5" &&
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$6" >/dev/null &&
+      [ "$7" = "$8" ]' _ "$select_r35" "$pf_r35_act" "$work/pf-r35-act-$r35_tag.err" "$pf_r35_bak" "$work/pf-r35-bak-$r35_tag.err" "$work/r35-$r35_tag.json" "$before" "$(calls_n)"
+  done
+
+  mkdir -p "$work/r35-negtemp"
+  cat > "$work/r35-negtemp/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cat > "$work/r35-negtemp/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Neg Temp Locked","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"parameters":{"temperature":-0.1,"reasoning":["low","high","max"]}}]}}}
+EOF
+  orig_branch="$(git -C "$repo" branch --show-current)"
+  git -C "$repo" checkout -q -b feature-r35-negtemp
+  pf_negtemp_act=0
+  (
+    cd "$repo"
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r35-negtemp" MISTRAL_API_KEY=fixture \
+      TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+      TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 \
+      TRIBUNAL_CODEX=on TRIBUNAL_VIBE=on TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+      TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+      bash "$PLUGIN_ROOT/scripts/preflight.sh"
+  ) > "$work/pf-negtemp-act.json" 2>"$work/pf-negtemp-act.err" || pf_negtemp_act=$?
+  git -C "$repo" checkout -q "$orig_branch"
+  git -C "$repo" branch -q -D feature-r35-negtemp
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/r35-negtemp" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/r35-negtemp.json" 2>/dev/null || true
+  tr_check "negative catalog temperature keeps higher_plan lock and blocks active preflight and launch" bash -c '
+    [ "$1" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$2" &&
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$3" >/dev/null &&
+    [ "$4" = "$5" ]' _ "$pf_negtemp_act" "$work/pf-negtemp-act.err" "$work/r35-negtemp.json" "$before" "$(calls_n)"
+
+  mkdir -p "$work/r35-unpinned"
+  cat > "$work/r35-unpinned/config.toml" <<'EOF'
+active_model = ""
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/r35-unpinned" TRIBUNAL_VIBE_MODEL=default \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/r35-unpinned-def.json" 2>/dev/null || true
+  tr_check "unpinned active_model=\"\" still refuses default route without launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/r35-unpinned-def.json" "$before" "$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/r35-unpinned" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash \
+    > "$work/r35-unpinned-exp.json" 2>/dev/null || true
+  tr_check "unpinned active_model=\"\" allows explicit zero-priced mistral-5-flash route" jq -e \
+    '.provider=="vibe" and .model=="mistral-5-0-flash" and .summary.verdict=="APPROVE"' "$work/r35-unpinned-exp.json"
+
   plugin="$work/plugin"; collection="$work/collection"
   mkdir -p "$plugin/scripts" "$plugin/schemas" "$plugin/.claude-plugin" "$plugin/integrity" "$work/gh"
   cp "$PLUGIN_ROOT/scripts/collect-review-evidence.sh" "$PLUGIN_ROOT/scripts/"collector-*.sh "$plugin/scripts/"

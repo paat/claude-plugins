@@ -60,10 +60,14 @@ def die_paid(model, inp, out, cached):
         )
     raise SystemExit(1)
 
-def as_num(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+def as_finite_num(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None
     return value
+
+def as_num(value):
+    n = as_finite_num(value)
+    return None if n is None or n < 0 else n
 
 def show(value):
     if isinstance(value, float):
@@ -341,8 +345,12 @@ else:
             die_unverified(want, config)
     if "active_model" in doc:
         am = doc["active_model"]
-        if not isinstance(am, str) or not am.strip() or am in MIGRATED_MODELS:
+        if not isinstance(am, str) or (am != "" and not am.strip()) or am in MIGRATED_MODELS:
             die_unverified(want, config)
+if "auto_compact_threshold" in doc:
+    act = doc["auto_compact_threshold"]
+    if isinstance(act, bool) or not isinstance(act, int) or act < 1:
+        die_unverified(want, config)
 if "default_approval_policy" in doc:
     pol = doc["default_approval_policy"]
     if not isinstance(pol, str) or pol not in ("ask", "accept-edits", "auto-approve"):
@@ -432,7 +440,7 @@ def catalog_entry_base(model):
         temp = params["temperature"]
         if isinstance(temp, (bool, str)) or (isinstance(temp, float) and not math.isfinite(temp)):
             die_unverified(want, config)
-        if as_num(temp) is None:
+        if as_finite_num(temp) is None:
             return None
     reasoning = params.get("reasoning") if isinstance(params, dict) else None
     if reasoning is None:
@@ -611,6 +619,7 @@ chosen = by_key[target]
 # is validated by VibeConfigSchema (ProviderConfig); any malformed entry prevents config load.
 configured_providers = {"mistral", "llamacpp"}
 raw_providers = doc.get("providers")
+header_name_re = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+").fullmatch
 env_var_re = re.compile(r"[A-Za-z_][A-Za-z0-9_]*").fullmatch
 def valid_provider(p):
     if not isinstance(p, dict):
@@ -637,15 +646,15 @@ def valid_provider(p):
         ehh = p["env_http_headers"]
         if not isinstance(ehh, dict):
             return False
+        seen_hdrs = set()
         for k, v in ehh.items():
-            if (
-                not isinstance(k, str)
-                or not k
-                or ":" in k
-                or any(ch.isspace() or ord(ch) < 33 or ord(ch) == 127 for ch in k)
-                or not isinstance(v, str)
-                or env_var_re(v) is None
-            ):
+            if not isinstance(k, str) or header_name_re(k) is None:
+                return False
+            lk = k.lower()
+            if lk in seen_hdrs:
+                return False
+            seen_hdrs.add(lk)
+            if not isinstance(v, str) or env_var_re(v) is None:
                 return False
     if "credential_command" in p:
         cc = p["credential_command"]
@@ -659,6 +668,11 @@ if raw_providers is not None:
         if not valid_provider(p):
             die_unverified(want, config)
         configured_providers.add(p["name"])
+if "vision_model" in doc:
+    vm = doc["vision_model"]
+    row_key(vm)
+    if vm.get("supports_images") is not True or vm.get("provider") not in configured_providers:
+        die_unverified(want, config)
 
 if (
     not isinstance(chosen.get("name"), str)

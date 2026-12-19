@@ -1644,6 +1644,55 @@ before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$bad_prov_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 
+# Round-35: invalid env_http_headers, top-level auto_compact_threshold=0, [vision_model] without supports_images,
+# negative catalog temperature with higher_plan, and unpinned active_model="" rules.
+for r35_kv in \
+  'hdrslash:[[providers]]\nname = "p1"\napi_base = "http://127.0.0.1:8080/v1"\nenv_http_headers = {"X/Foo" = "VALUE"}' \
+  'hdrdup:[[providers]]\nname = "p1"\napi_base = "http://127.0.0.1:8080/v1"\nenv_http_headers = {"X-Tag" = "A", "x-tag" = "B"}' \
+  'globalact:auto_compact_threshold = 0' \
+  'visionnosup:[vision_model]\nname = "mistral-5-0-flash"\nprovider = "mistral"\ninput_price = 0\noutput_price = 0\ncached_input_price = 0'; do
+  r35_tag="${r35_kv%%:*}"; r35_toml="${r35_kv#*:}"
+  r35_home="$VB/r35-$r35_tag"; mkdir -p "$r35_home"
+  printf '%b\n\n[[models]]\nname = "mistral-5-0-flash"\nalias = "mistral-5-flash"\nprovider = "mistral"\ninput_price = 0\noutput_price = 0\ncached_input_price = 0\n' "$r35_toml" > "$r35_home/config.toml"
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r35_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+negtemp_lock="$VB/r35-negtemp-lock"; mkdir -p "$negtemp_lock"
+cat > "$negtemp_lock/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$negtemp_lock/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Locked Neg Temp","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"parameters":{"temperature":-0.1,"reasoning":["low","high","max"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$negtemp_lock" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+unpinned_home="$VB/r35-unpinned"; mkdir -p "$unpinned_home"
+cat > "$unpinned_home/config.toml" <<'EOF'
+active_model = ""
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$unpinned_home" bash "$VIBE_RUN" --mode implement --model default --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+vibe_rc 0 env VIBE_HOME="$unpinned_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'unpinned active_model="" allows explicit zero-priced mistral-5-flash route'
+
 # User-configured catalog_model_aliases must fail closed before launch without any partial rows.
 cat_map_override="$VB/cat-map-override"; mkdir -p "$cat_map_override"
 cat > "$cat_map_override/config.toml" <<'EOF'
