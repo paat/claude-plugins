@@ -13,6 +13,8 @@ This skill is orchestration-only. Provider shell mechanics live in `scripts/` (s
 
 Per-provider defaults, flags, and transport notes: `references/provider-policy.md`. Disabled providers emit `{"provider":"...","status":"disabled"}` and are excluded from quorum. Provider errors degrade the run; if all non-disabled providers fail, verdict must be `NEEDS_WORK` with confidence `0.0`.
 
+Never call a provider CLI directly for a review (e.g. `grok -p "$DIFF"`, `codex exec`, `claude -p`): a raw call has no wall-clock bound, turn cap or read-only allowlist and walks the repo unbounded (raw `grok -p` with an inline diff hung past 300s, issue #802). Use the runner scripts below; each wraps its CLI in `timeout`, passes the prompt by file and emits an error JSON on overrun, so a slow leg degrades the panel instead of hanging it.
+
 Only a runner script can stamp `diff_stat` onto a leg, pinning the range at diff capture. A review-shaped leg without `diff_stat` did not come from a runner: treat it as a provider failure and exclude it from quorum whatever verdict it carries (issue #487).
 
 ## Step 1: Preflight
