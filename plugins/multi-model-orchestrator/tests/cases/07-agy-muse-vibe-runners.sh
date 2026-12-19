@@ -1871,19 +1871,26 @@ before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$agent_paths_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 
-prof_dir_home="$VB/prof-dir-home"; mkdir -p "$prof_dir_home/agents"
+prof_dir_home="$VB/prof-dir-home"; mkdir -p "$prof_dir_home"
 cp "$acct_free/config.toml" "$prof_dir_home/config.toml"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$prof_dir_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'baseline catalog-id succeeds before agents profile'
+mkdir -p "$prof_dir_home/agents"
 printf 'thinking = "medium"\n' > "$prof_dir_home/agents/default.toml"
 before="$(vibe_calls)"
-vibe_rc 77 env VIBE_HOME="$prof_dir_home" bash "$VIBE_RUN" --mode implement --model custom-free --repo "$VR" --timeout 30
+vibe_rc 77 env VIBE_HOME="$prof_dir_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 
 mkdir -p "$VR/.vibe/agents"
 printf 'compaction_model = "mistral-large-4"\n' > "$VR/.vibe/agents/default.toml"
 before="$(vibe_calls)"
-vibe_rc 77 env VIBE_HOME="$acct_free" bash "$VIBE_RUN" --mode implement --model custom-free --repo "$VR" --timeout 30
+vibe_rc 77 env VIBE_HOME="$acct_free" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 rm -rf "$VR/.vibe"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$acct_free" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'removing project .vibe/agents restores catalog-id route'
 
 # Malformed provider or thinking_levels on any row (even unselected or paired with thinking="high") fail closed.
 bad_unsel_prov="$VB/bad-unsel-prov"; mkdir -p "$bad_unsel_prov"
@@ -1971,6 +1978,64 @@ EOF
 before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$good_cat_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
 [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'valid max_context_length/temperature with dropped auto_compact_threshold=0 succeeds'
+
+# Managed config cache (non-empty fresh payload) and utility_models fail closed,
+# while empty fresh payload and expired managed entries remain allowed.
+mc_home="$VB/mc-home"; mkdir -p "$mc_home"
+cp "$acct_free/config.toml" "$mc_home/config.toml"
+cat > "$mc_home/managed_config_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":""}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$mc_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'empty fresh managed_config_cache payload is allowed'
+
+cat > "$mc_home/managed_config_cache.json" <<'EOF'
+{"acct":{"stored_at_timestamp":1,"payload":"compaction_model = \"mistral-large-4-0\"\n"}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$mc_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'expired managed_config_cache entry is ignored'
+
+cat > "$mc_home/managed_config_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":"compaction_model = \"mistral-large-4-0\"\n"}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$mc_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+um_home="$VB/um-home"; mkdir -p "$um_home"
+cat > "$um_home/config.toml" <<'EOF'
+[utility_models]
+title = "mistral-large-4-0"
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$um_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Duplicate catalog IDs in one account overwrite aliases (last-wins), dropping superseded aliases.
+dup_cat_home="$VB/dup-cat-home"; mkdir -p "$dup_cat_home"
+cp "$acct_free/config.toml" "$dup_cat_home/config.toml"
+cat > "$dup_cat_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[
+  {"id":"catalog-id","label":"First","capabilities":{"function_calling":true},"aliases":["old-alias"]},
+  {"id":"catalog-id","label":"Second","capabilities":{"function_calling":true},"aliases":["new-alias"]}
+]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$dup_cat_home" bash "$VIBE_RUN" --mode implement --model old-alias --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$dup_cat_home" bash "$VIBE_RUN" --mode implement --model new-alias --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'duplicate catalog ID accepts latest alias'
 
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 

@@ -98,9 +98,11 @@ else
   CONTEXT_FILE="$TRIBUNAL_REVIEW_INPUT_DIR/context.md"
   WALK_ROOT="$(tribunal_walk_root "$TMPDIR/walk")" \
     || { tribunal_error vibe "cannot prepare a checkout without the repository's untracked .env files"; exit 0; }
-  if [ "$WALK_ROOT" != "$REPO_ROOT" ] && project_cfg="$(mmo_vibe_project_config "$REPO_ROOT")"; then
-    tribunal_disabled vibe "run-vibe: refusing project vibe config $project_cfg (zero-spend guard: a .vibe/config.toml in the repository or an ancestor can set the model or its price)"
-    exit 0
+  if [ "$WALK_ROOT" != "$REPO_ROOT" ]; then
+    if ! mmo_vibe_require_free_route "$VIBE_MODEL" "$REPO_ROOT" 2>"$TMPDIR/price.err"; then
+      tribunal_disabled vibe "$(cat "$TMPDIR/price.err")"
+      exit 0
+    fi
   fi
   if ! route="$(mmo_vibe_require_free_route_info "$VIBE_MODEL" "$WALK_ROOT" 2>"$TMPDIR/price.err")"; then
     tribunal_disabled vibe "$(cat "$TMPDIR/price.err")"
@@ -128,7 +130,7 @@ want_thinking=""
   IFS= read -r want_thinking || true
 } <<< "$route"
 RISK_EFFORT="$(tribunal_risk_effort vibe "$VIBE_MODEL" "$want_alias" "$want_key" "$want_backend" "$want_catalog" 2>&1)" || { tribunal_error vibe "$RISK_EFFORT"; exit 0; }
-VIBE_EFFORT="${TRIBUNAL_VIBE_EFFORT:-$RISK_EFFORT}"
+VIBE_EFFORT="$(tribunal_vibe_effective_effort "" "" "$RISK_EFFORT" "$VIBE_MODEL" "$want_alias" "$want_key" "$want_backend" "$want_catalog")"
 if ! vibe_eff_err="$(tribunal_vibe_check_effort "$VIBE_MODEL" "$want_alias" "$want_key" "$want_backend" "$want_catalog" "$want_thinking" "$VIBE_EFFORT" 1)"; then
   tribunal_error vibe "$vibe_eff_err"
   exit 0

@@ -159,7 +159,49 @@ if repo_dir:
             break
         cur = parent
 MIGRATED_MODELS = {"mistral-large-4-0-3", "devstral-2"}
-FORBIDDEN_KEYS = ("allowed_models", "compaction_model", "catalog_model_aliases", "default_agent", "agent_paths")
+FORBIDDEN_KEYS = ("allowed_models", "compaction_model", "catalog_model_aliases", "default_agent", "agent_paths", "utility_models")
+now_s = int(time.time())
+local_managed = (
+    "/Library/Application Support/MistralVibe/managed_config.toml"
+    if sys.platform == "darwin"
+    else "/etc/mistral-vibe/managed_config.toml"
+)
+if (
+    os.path.lexists(local_managed)
+    and not os.path.islink(local_managed)
+    and not os.path.islink(os.path.dirname(local_managed))
+    and os.path.isfile(local_managed)
+):
+    try:
+        with open(local_managed, encoding="utf-8", errors="replace") as fh:
+            if fh.read().strip():
+                die_unverified(err_want, local_managed)
+    except OSError:
+        die_unverified(err_want, local_managed)
+managed_cache = os.path.join(home, "managed_config_cache.json")
+if os.path.lexists(managed_cache):
+    if os.path.islink(managed_cache) or not os.path.isfile(managed_cache):
+        die_unverified(err_want, managed_cache)
+    try:
+        with open(managed_cache, encoding="utf-8") as fh:
+            mc_data = json.load(fh)
+    except Exception:
+        die_unverified(err_want, managed_cache)
+    if not isinstance(mc_data, dict):
+        die_unverified(err_want, managed_cache)
+    for mc_entry in mc_data.values():
+        if not isinstance(mc_entry, dict):
+            die_unverified(err_want, managed_cache)
+        mc_ts = mc_entry.get("stored_at_timestamp")
+        mc_fresh = (
+            not isinstance(mc_ts, bool)
+            and isinstance(mc_ts, int)
+            and mc_ts > now_s - 604800
+        )
+        if mc_fresh:
+            mc_payload = mc_entry.get("payload")
+            if not isinstance(mc_payload, str) or mc_payload.strip():
+                die_unverified(err_want, managed_cache)
 if requested == "default":
     doc = load_doc(config, "default")
     # get_active_model falls back to the default allowed model when the pin is not listed.
@@ -275,7 +317,6 @@ if catalog_enabled and os.path.isfile(catalog) and not os.path.islink(catalog):
         entries = data.values()
     else:
         die_unverified(want, config)
-    now_s = int(time.time())
     for item in entries:
         payload = item.get("payload") if isinstance(item, dict) else None
         listed = payload.get("models") if isinstance(payload, dict) else None
@@ -290,6 +331,7 @@ if catalog_enabled and os.path.isfile(catalog) and not os.path.islink(catalog):
         if not is_fresh:
             continue
         view_cat_base = {}
+        view_aliases = {}
         for model in listed:
             if not isinstance(model, dict):
                 continue
@@ -300,8 +342,11 @@ if catalog_enabled and os.path.isfile(catalog) and not os.path.islink(catalog):
             if cbase is None:
                 continue
             aliases = model.get("aliases") if isinstance(model.get("aliases"), list) else []
-            catalog_models.append((mid, aliases))
+            if aliases:
+                view_aliases[mid] = aliases
             view_cat_base[mid] = cbase
+        for mid in view_cat_base:
+            catalog_models.append((mid, view_aliases.get(mid, [])))
         catalog_cat_bases.append(view_cat_base)
 if not catalog_cat_bases:
     catalog_cat_bases = [{}]
