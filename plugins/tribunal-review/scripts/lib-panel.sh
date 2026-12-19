@@ -90,22 +90,35 @@ tribunal_vibe_auth_available() {
 # runs in a subshell so the caller keeps its own environment.
 tribunal_vibe_available() {
   command -v vibe >/dev/null 2>&1 || { printf 'Vibe CLI (vibe) not on PATH\n'; return 1; }
-  local model repo_dir note
+  local model repo_dir route v_alias="" v_key="" v_backend="" v_catalog="" v_thinking="" err_note
   model="${1:-$(tribunal_vibe_model)}"
   if [ "$#" -ge 2 ]; then
     repo_dir="$2"
   else
     repo_dir="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   fi
-  note="$(
+  route="$(
     tribunal_vibe_scrub_env
     tribunal_vibe_normalize_home
     if ! auth_note="$(tribunal_vibe_auth_available)"; then
       printf '%s\n' "$auth_note"
       exit 1
     fi
-    mmo_vibe_require_free_route "$model" "$repo_dir" 2>&1
-  )" || { printf '%s\n' "$note"; return 1; }
+    mmo_vibe_require_free_route_info "$model" "$repo_dir" 2>&1
+  )" || { printf '%s\n' "$route"; return 1; }
+  {
+    IFS= read -r v_alias || true
+    IFS= read -r v_key || true
+    IFS= read -r v_backend || true
+    IFS= read -r v_catalog || true
+    IFS= read -r v_thinking || true
+  } <<< "$route"
+  if [ -n "${TRIBUNAL_VIBE_EFFORT:-}" ] && [ "${TRIBUNAL_VIBE_EFFORT}" != "-" ]; then
+    if ! err_note="$(tribunal_vibe_check_effort "$model" "$v_alias" "$v_key" "$v_backend" "$v_catalog" "$v_thinking" "$TRIBUNAL_VIBE_EFFORT" 0)"; then
+      printf '%s\n' "$err_note"
+      return 1
+    fi
+  fi
 }
 
 # Per-environment APPROVE floor (issue #519). Unset/empty ⇒ 2; otherwise an
@@ -163,6 +176,37 @@ tribunal_vibe_is_mistral_5() {
     esac
   done
   return 1
+}
+
+# Validate an explicit or inherited Vibe thinking effort against a resolved route.
+# Pass standalone=1 to also check inherited want_thinking when effort is empty.
+tribunal_vibe_check_effort() {
+  local model="$1" want_alias="$2" want_key="$3" want_backend="$4" want_catalog="$5" want_thinking="$6" effort="${7:-}" standalone="${8:-0}"
+  case "$effort" in
+    ''|low|medium|high) ;;
+    *)
+      printf 'invalid TRIBUNAL_VIBE_EFFORT: %s (want low, medium, or high)\n' "$effort"
+      return 1
+      ;;
+  esac
+  local eff_check="$effort"
+  if [ -z "$eff_check" ] && [ "$standalone" = 1 ]; then
+    eff_check="$want_thinking"
+  fi
+  case "${eff_check,,}" in
+    ''|low|high|max) return 0 ;;
+    *)
+      if tribunal_vibe_is_mistral_5 "$model" "$want_alias" "$want_key" "$want_backend" "$want_catalog"; then
+        if [ -n "$effort" ]; then
+          printf 'invalid TRIBUNAL_VIBE_EFFORT: %s is rejected by Mistral 5 (model %s); want low or high\n' "$effort" "$model"
+        else
+          printf 'inherited Vibe thinking=%s is rejected by Mistral 5 (model %s); pass TRIBUNAL_VIBE_EFFORT=low|high or update thinking in config.toml\n' "$eff_check" "$model"
+        fi
+        return 1
+      fi
+      return 0
+      ;;
+  esac
 }
 
 # Standalone reviewer effort for the risk tier; empty when TRIBUNAL_RISK is unset

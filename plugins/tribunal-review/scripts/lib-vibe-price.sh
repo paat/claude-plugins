@@ -202,7 +202,7 @@ def catalog_entry_base(model):
     if reasoning is None:
         return {"thinking": "off", "thinking_levels": list(DEFAULT_THINKING_LEVELS)}
     if not isinstance(reasoning, list):
-        return None
+        die_unverified(want, config)
     cat_levels = []
     seen = set()
     for v in reasoning:
@@ -233,10 +233,8 @@ if catalog_enabled and os.path.isfile(catalog) and not os.path.islink(catalog):
         die_unverified(want, config)
     if isinstance(data, list):
         entries = data
-        is_account_map = False
     elif isinstance(data, dict):
         entries = data.values()
-        is_account_map = True
     else:
         die_unverified(want, config)
     now_s = int(time.time())
@@ -251,24 +249,22 @@ if catalog_enabled and os.path.isfile(catalog) and not os.path.islink(catalog):
             and isinstance(stored_at, int)
             and stored_at > now_s - 2592000
         )
-        if is_account_map and not is_fresh:
+        if not is_fresh:
             continue
         view_cat_base = {}
         for model in listed:
             if not isinstance(model, dict):
                 continue
             mid = model.get("id")
+            if not isinstance(mid, str) or not mid:
+                continue
+            cbase = catalog_entry_base(model)
+            if cbase is None:
+                continue
             aliases = model.get("aliases") if isinstance(model.get("aliases"), list) else []
-            if isinstance(mid, str):
-                catalog_models.append((mid, aliases))
-                if is_account_map:
-                    cbase = catalog_entry_base(model)
-                    if cbase is not None:
-                        view_cat_base[mid] = cbase
-        if is_account_map:
-            catalog_cat_bases.append(view_cat_base)
-    if not is_account_map:
-        catalog_cat_bases = [{}]
+            catalog_models.append((mid, aliases))
+            view_cat_base[mid] = cbase
+        catalog_cat_bases.append(view_cat_base)
 if not catalog_cat_bases:
     catalog_cat_bases = [{}]
 

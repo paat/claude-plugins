@@ -129,23 +129,10 @@ want_thinking=""
 } <<< "$route"
 RISK_EFFORT="$(tribunal_risk_effort vibe "$VIBE_MODEL" "$want_alias" "$want_key" "$want_backend" "$want_catalog" 2>&1)" || { tribunal_error vibe "$RISK_EFFORT"; exit 0; }
 VIBE_EFFORT="${TRIBUNAL_VIBE_EFFORT:-$RISK_EFFORT}"
-case "$VIBE_EFFORT" in
-  ''|low|medium|high) ;;
-  *) tribunal_error vibe "invalid TRIBUNAL_VIBE_EFFORT: $VIBE_EFFORT (want low, medium, or high)"; exit 0 ;;
-esac
-eff_check="${VIBE_EFFORT:-$want_thinking}"
-case "${eff_check,,}" in
-  ''|low|high|max) ;;
-  *)
-    if tribunal_vibe_is_mistral_5 "$VIBE_MODEL" "$want_alias" "$want_key" "$want_backend" "$want_catalog"; then
-      if [ -n "$VIBE_EFFORT" ]; then
-        tribunal_error vibe "invalid TRIBUNAL_VIBE_EFFORT: $VIBE_EFFORT is rejected by Mistral 5 (model $VIBE_MODEL); want low or high"
-      else
-        tribunal_error vibe "inherited Vibe thinking=${eff_check} is rejected by Mistral 5 (model $VIBE_MODEL); pass TRIBUNAL_VIBE_EFFORT=low|high or update thinking in config.toml"
-      fi
-      exit 0
-    fi ;;
-esac
+if ! vibe_eff_err="$(tribunal_vibe_check_effort "$VIBE_MODEL" "$want_alias" "$want_key" "$want_backend" "$want_catalog" "$want_thinking" "$VIBE_EFFORT" 1)"; then
+  tribunal_error vibe "$vibe_eff_err"
+  exit 0
+fi
 
 if [ "$MODE" != smoke ]; then
   tribunal_prepare_diff "$DIFF_FILE" || { tribunal_error vibe "cannot diff against $BASE_REF"; exit 0; }

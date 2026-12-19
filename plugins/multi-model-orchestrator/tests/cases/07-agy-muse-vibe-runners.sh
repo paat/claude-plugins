@@ -338,7 +338,7 @@ cached_input_price = 0
 EOF
 cat_fresh_ts="$(date +%s)"
 cat > "$VB/cathome/model_catalog_cache.json" <<EOF
-{"acct":{"stored_at_timestamp":$cat_fresh_ts,"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
+{"acct":{"stored_at_timestamp":$cat_fresh_ts,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"aliases":["mistral-5-flash"],"parameters":{"reasoning":["low","high","max"]}}]}}}
 EOF
 for cat_req in default mistral-5-flash; do
   cat_n="$(find "$VB/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
@@ -615,9 +615,10 @@ input_price = 0
 output_price = 0
 cached_input_price = 0
 EOF
-cat > "$cat_home/model_catalog_cache.json" <<'EOF'
+cat_list_ts="$(date +%s)"
+cat > "$cat_home/model_catalog_cache.json" <<EOF
 [
-  {"payload": {"models": [{"id": "catalog-id", "aliases": ["catalog-alias"]}]}}
+  {"stored_at_timestamp": $cat_list_ts, "payload": {"models": [{"id": "catalog-id", "label": "Catalog ID", "capabilities": {"function_calling": true}, "aliases": ["catalog-alias"]}]}}
 ]
 EOF
 before="$(vibe_calls)"
@@ -1098,7 +1099,7 @@ cached_input_price = 0
 EOF
 acct_ts="$(date +%s)"
 cat > "$acct_free/model_catalog_cache.json" <<EOF
-{"acct-1": {"stored_at_timestamp": $acct_ts, "payload": {"models": [{"id": "catalog-id", "aliases": ["acct-alias"]}]}}}
+{"acct-1": {"stored_at_timestamp": $acct_ts, "payload": {"models": [{"id": "catalog-id", "label": "Catalog ID", "capabilities": {"function_calling": true}, "aliases": ["acct-alias"]}]}}}
 EOF
 before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$acct_free" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
@@ -1116,7 +1117,7 @@ output_price = 1.5
 cached_input_price = 0
 EOF
 cat > "$acct_paid/model_catalog_cache.json" <<EOF
-{"acct-1": {"stored_at_timestamp": $acct_ts, "payload": {"models": [{"id": "paid-id", "aliases": ["paid-acct-alias"]}]}}}
+{"acct-1": {"stored_at_timestamp": $acct_ts, "payload": {"models": [{"id": "paid-id", "label": "Paid ID", "capabilities": {"function_calling": true}, "aliases": ["paid-acct-alias"]}]}}}
 EOF
 before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$acct_paid" bash "$VIBE_RUN" --mode implement --model paid-acct-alias --repo "$VR" --timeout 30
@@ -1151,8 +1152,8 @@ cached_input_price = 0
 EOF
 cat > "$acct_conflict/model_catalog_cache.json" <<EOF
 {
-  "acct-1": {"stored_at_timestamp": $acct_ts, "payload": {"models": [{"id": "id-a", "aliases": ["shared-alias"]}]}},
-  "acct-2": {"stored_at_timestamp": $acct_ts, "payload": {"models": [{"id": "id-b", "aliases": ["shared-alias"]}]}}
+  "acct-1": {"stored_at_timestamp": $acct_ts, "payload": {"models": [{"id": "id-a", "label": "ID A", "capabilities": {"function_calling": true}, "aliases": ["shared-alias"]}]}},
+  "acct-2": {"stored_at_timestamp": $acct_ts, "payload": {"models": [{"id": "id-b", "label": "ID B", "capabilities": {"function_calling": true}, "aliases": ["shared-alias"]}]}}
 }
 EOF
 before="$(vibe_calls)"
@@ -1359,8 +1360,8 @@ EOF
 ambig_ts="$(date +%s)"
 cat > "$ambig_backend_home/model_catalog_cache.json" <<EOF
 {
-  "acct-1":{"stored_at_timestamp":$ambig_ts,"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["shared-backend"]}]}},
-  "acct-2":{"stored_at_timestamp":$ambig_ts,"payload":{"models":[{"id":"mistral-5-0-nano","aliases":["shared-backend"]}]}}
+  "acct-1":{"stored_at_timestamp":$ambig_ts,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"aliases":["shared-backend"]}]}},
+  "acct-2":{"stored_at_timestamp":$ambig_ts,"payload":{"models":[{"id":"mistral-5-0-nano","label":"Mistral 5 Nano","capabilities":{"function_calling":true},"aliases":["shared-backend"]}]}}
 }
 EOF
 before="$(vibe_calls)"
@@ -1646,7 +1647,7 @@ vibe_same_calls "$before"
 
 # Migrated model ids (mistral-large-4-0-3, devstral-2) must fail closed in every position independently.
 for mig_id in mistral-large-4-0-3 devstral-2; do
-  # Position 1: active_model points to migrated id (while target row uses valid alias only).
+  # Position 1: active_model points to migrated id resolving via fresh catalog alias to zero-priced mistral-large-4-0.
   mig_pin_home="$(mktemp -d "$VB/migpin.XXXXXX")"
   cat > "$mig_pin_home/config.toml" <<EOF
 active_model = "$mig_id"
@@ -1655,9 +1656,12 @@ active_model = "$mig_id"
 name = "mistral-large-4-0"
 alias = "mistral-large-4-0"
 provider = "mistral"
-input_price = 0.7
-output_price = 2.1
-cached_input_price = 0.07
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cat > "$mig_pin_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-large-4-0","label":"Mistral Large 4","capabilities":{"function_calling":true},"aliases":["$mig_id"],"parameters":{"reasoning":["low","medium","high"]}}]}}}
 EOF
   before="$(vibe_calls)"
   vibe_rc 77 env VIBE_HOME="$mig_pin_home" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
@@ -1772,6 +1776,42 @@ cat > "$ctrl_reason_home/model_catalog_cache.json" <<EOF
 EOF
 before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$ctrl_reason_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Ineligible catalog entries (function_calling=false or non-null requires) must not authorize aliases.
+for inelig_json in \
+  '{"id":"catalog-id","label":"No Tools","capabilities":{"function_calling":false},"aliases":["acct-alias"]}' \
+  '{"id":"catalog-id","label":"Gated","capabilities":{"function_calling":true},"requires":{"plan":"unknown"},"aliases":["acct-alias"]}'
+do
+  inelig_home="$(mktemp -d "$VB/inelig.XXXXXX")"
+  cp "$acct_free/config.toml" "$inelig_home/config.toml"
+  cat > "$inelig_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[$inelig_json]}}}
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$inelig_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+# Non-list parameters.reasoning, non-string elements, and stale/malformed legacy list caches fail closed.
+for bad_reason in '42' 'false' '{}' '"high\n"' '[123]'; do
+  br_home="$(mktemp -d "$VB/badreason.XXXXXX")"
+  cp "$cat_reason_ok/config.toml" "$br_home/config.toml"
+  cat > "$br_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":$bad_reason}}]}}}
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$br_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+legacy_bad_home="$VB/legacy-bad-home"; mkdir -p "$legacy_bad_home"
+cp "$cat_reason_ok/config.toml" "$legacy_bad_home/config.toml"
+cat > "$legacy_bad_home/model_catalog_cache.json" <<EOF
+[{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":42}}]}}]
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$legacy_bad_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
