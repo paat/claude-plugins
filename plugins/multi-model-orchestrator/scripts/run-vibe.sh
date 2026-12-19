@@ -150,7 +150,7 @@ if ! [[ "$ver" =~ ^[^0-9]*([0-9]+)\. ]] || [ "${BASH_REMATCH[1]}" -lt 3 ]; then
   printf 'run-vibe: needs Mistral Vibe 3 or newer; found %s\n' "${ver:-none}" >&2
   exit 127
 fi
-vibe_route="$(mmo_vibe_require_free_route_info "$model" "$repo_dir")" || exit 77
+vibe_route="$(mmo_vibe_require_free_route_info "$model" "$repo_dir" "$effort")" || exit 77
 want_alias=""
 want_key=""
 want_backend=""

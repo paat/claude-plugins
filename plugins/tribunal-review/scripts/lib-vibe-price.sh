@@ -158,6 +158,7 @@ name_ok = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*").fullmatch
 requested, home = sys.argv[1], sys.argv[2]
 emit_route = len(sys.argv) > 3 and sys.argv[3] == "--print-route"
 repo_dir = sys.argv[4] if len(sys.argv) > 4 else ""
+explicit_effort = sys.argv[5] if len(sys.argv) > 5 else ""
 env_file = os.path.join(home, ".env")
 if dotenv_blocks(env_file):
     die_unverified(requested, env_file)
@@ -631,12 +632,16 @@ for cat_base in catalog_cat_bases:
             die_unverified(want, config)
 
 local_thinking = resolve_thinking(chosen)
-view_thinkings = {resolve_thinking({**cat_base.get(target, {}), **chosen}) for cat_base in catalog_cat_bases}
+cat_thinkings = {resolve_thinking({**cat_base.get(target, {}), **chosen}) for cat_base in catalog_cat_bases}
+if len(cat_thinkings) > 1:
+    die_unverified(want, config)
+view_thinkings = set(cat_thinkings)
 if local_thinking:
     view_thinkings.add(local_thinking)
-if len(view_thinkings) > 1:
-    die_unverified(want, config)
-want_thinking = next(iter(view_thinkings))
+if not explicit_effort or explicit_effort in ("default", "-"):
+    if len(view_thinkings) > 1:
+        die_unverified(want, config)
+want_thinking = next(iter(view_thinkings)) if len(view_thinkings) == 1 else next(iter(cat_thinkings))
 if emit_route:
     sys.stdout.write(
         want + "\n" + target + "\n" + chosen["name"] + "\n" + want_catalog + "\n" + want_thinking + "\n"
@@ -644,7 +649,7 @@ if emit_route:
 PY
 
 _mmo_vibe_check_free_route() {
-  local requested="$1" repo_dir="$2" emit_flag="${3:-}" home config project
+  local requested="$1" repo_dir="$2" emit_flag="${3:-}" explicit_effort="${4:-}" home config project
   home="${VIBE_HOME:-${HOME}/.vibe}"
   config="$home/config.toml"
   if [ -n "$repo_dir" ] && project="$(mmo_vibe_project_config "$repo_dir")"; then
@@ -657,18 +662,19 @@ _mmo_vibe_check_free_route() {
       "$requested" "$config" >&2
     return 1
   fi
-  python3 -I -c "$MMO_VIBE_PRICE_PY" "$requested" "$home" "$emit_flag" "$repo_dir" || return 1
+  python3 -I -c "$MMO_VIBE_PRICE_PY" "$requested" "$home" "$emit_flag" "$repo_dir" "$explicit_effort" || return 1
 }
 
 # Resolve the effective model and refuse unless the last matching [[models]] row is explicitly free.
 # repo_dir is the repository root: a project .vibe/config.toml there or in any ancestor
 # (other than the user config) can override the model, so it refuses before launch.
+# Optional 3rd arg explicit_effort bypasses local-vs-catalog default thinking disagreement checks.
 # Prints the reason and returns 1 when the route must not launch.
 mmo_vibe_require_free_route() {
-  _mmo_vibe_check_free_route "$1" "${2:-}" ""
+  _mmo_vibe_check_free_route "$1" "${2:-}" "" "${3:-}"
 }
 
 # Same zero-spend gate, plus prints up to 5 verified lines (want_alias, want_key, want_backend, want_catalog, want_thinking).
 mmo_vibe_require_free_route_info() {
-  _mmo_vibe_check_free_route "$1" "${2:-}" "--print-route"
+  _mmo_vibe_check_free_route "$1" "${2:-}" "--print-route" "${3:-}"
 }

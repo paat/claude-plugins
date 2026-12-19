@@ -119,11 +119,12 @@ else
   tribunal_vibe_scrub_env
   tribunal_vibe_normalize_home
   vibe_model="$(tribunal_vibe_model)"
+  vibe_eff_hint="$(tribunal_vibe_effort_hint)"
   if ! command -v vibe >/dev/null 2>&1; then
     add_provider vibe failed "Vibe CLI (vibe) not on PATH"
   elif ! vibe_note="$(tribunal_vibe_auth_available)"; then
     add_provider vibe failed "$vibe_note"
-  elif ! vibe_route="$(mmo_vibe_require_free_route_info "$vibe_model" "$(tribunal_repo_root)" 2>&1)"; then
+  elif ! vibe_route="$(mmo_vibe_require_free_route_info "$vibe_model" "$(tribunal_repo_root)" "$vibe_eff_hint" 2>&1)"; then
     add_provider vibe failed "$vibe_route"
   else
     v_alias=""; v_key=""; v_backend=""; v_catalog=""; v_thinking=""

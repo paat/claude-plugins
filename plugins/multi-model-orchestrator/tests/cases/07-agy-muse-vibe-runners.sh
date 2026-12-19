@@ -1562,6 +1562,30 @@ before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$cat_reason_keep" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 
+# Disagreement between local thinking_levels=["low","max"] and fresh catalog reasoning=["low","high","max"]
+# only blocks omitted-effort default inheritance; explicit --effort low succeeds without launching twice on error.
+cat_reason_explicit="$VB/cat-reason-explicit"; mkdir -p "$cat_reason_explicit"
+cat > "$cat_reason_explicit/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+thinking_levels = ["low", "max"]
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$cat_reason_explicit/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$cat_reason_explicit" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+vibe_rc 0 env VIBE_HOME="$cat_reason_explicit" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --effort low --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'run-vibe allows explicit --effort low when local and catalog default thinking disagree'
+exact_line "$VB/calls/call.${before}.args" '--thinking' 'run-vibe passes --thinking on explicit effort'
+exact_line "$VB/calls/call.${before}.args" 'low' 'run-vibe passes --thinking low on explicit effort'
+
 # Fresh catalog high with no local thinking/thinking_levels succeeds without specifying --effort.
 cat_reason_ok="$VB/cat-reason-ok"; mkdir -p "$cat_reason_ok"
 cat > "$cat_reason_ok/config.toml" <<'EOF'

@@ -368,6 +368,23 @@ EOF
     grep -qxF -- --model "$2" && grep -qxF -- mistral-5-0-flash "$2" &&
     grep -qxF -- --thinking "$2" && grep -qxF -- high "$2"' _ "$work/cat-default-ok.json" "$work/args"
 
+  # Finding 2: export.json active_model/model_name check must not strip trailing newlines or coerce non-strings.
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_EXPORT_CONFIG='{"active_model":"mistral-5-flash\n","model_name":"mistral-5-0-flash"}' \
+    > "$work/newline-active.json" 2>/dev/null || true
+  tr_check "trailing newline in export active_model is rejected as model_family" jq -e \
+    '.provider=="vibe" and (.error|contains("phase=model_family"))' "$work/newline-active.json"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_EXPORT_CONFIG='{"active_model":"mistral-5-flash","model_name":"mistral-5-0-flash\n"}' \
+    > "$work/newline-modelname.json" 2>/dev/null || true
+  tr_check "trailing newline in export model_name is rejected as model_family" jq -e \
+    '.provider=="vibe" and (.error|contains("phase=model_family"))' "$work/newline-modelname.json"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_EXPORT_CONFIG='{"active_model":123,"model_name":"mistral-5-0-flash"}' \
+    > "$work/nonstring-active.json" 2>/dev/null || true
+  tr_check "non-string export active_model is rejected as model_family" jq -e \
+    '.provider=="vibe" and (.error|contains("phase=model_family"))' "$work/nonstring-active.json"
+
   mkdir -p "$work/mutcat"
   cat > "$work/mutcat/config.toml" <<'EOF'
 [[models]]
@@ -2217,6 +2234,68 @@ EOF
   tr_check "select_panel automatically selects T2 large-4 medium overridden to mistral-5-nano with effort=high" bash -c '
     printf "%s\n" "$1" | sed -n "s/^PANEL //p" | jq -e "any(.[]; .provider==\"vibe\" and .model==\"mistral-5-nano\" and .effort==\"high\")" >/dev/null &&
     printf "%s\n" "$1" | grep -qx "EFF high"' _ "$select_out"
+
+  # Finding 1: local thinking_levels=["low","max"] + fresh catalog reasoning=["low","high","max"] must allow explicit efforts.
+  local_cat_ts="$(date +%s)"
+  mkdir -p "$work/repro-explicit"
+  cat > "$work/repro-explicit/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+thinking_levels = ["low", "max"]
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cat > "$work/repro-explicit/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$local_cat_ts,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+  select_out="$(
+    cd "$repo"
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/repro-explicit" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_VIBE_MODEL=mistral-5-0-flash TRIBUNAL_VIBE_EFFORT=low TRIBUNAL_PANEL_SIZE=8 \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"' _ "$PLUGIN_ROOT"
+  )"
+  tr_check "select_panel keeps vibe when explicit effort overrides local/catalog default disagreement" bash -c '
+    printf "%s\n" "$1" | sed -n "s/^PANEL //p" | jq -e "any(.[]; .provider==\"vibe\" and .model==\"mistral-5-0-flash\" and .effort==\"low\")" >/dev/null' _ "$select_out"
+  orig_branch="$(git -C "$repo" branch --show-current)"
+  git -C "$repo" checkout -q -b feature-repro-explicit
+  pf_exp_rc=0
+  (
+    cd "$repo"
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/repro-explicit" MISTRAL_API_KEY=fixture \
+      TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+      TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 \
+      TRIBUNAL_CODEX=on TRIBUNAL_VIBE=on TRIBUNAL_VIBE_MODEL=mistral-5-0-flash TRIBUNAL_VIBE_EFFORT=low \
+      TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+      bash "$PLUGIN_ROOT/scripts/preflight.sh"
+  ) > "$work/pf-repro-explicit.json" 2>"$work/pf-repro-explicit.err" || pf_exp_rc=$?
+  git -C "$repo" checkout -q "$orig_branch"
+  git -C "$repo" branch -q -D feature-repro-explicit
+  tr_check "preflight marks vibe usable with explicit effort despite local/catalog default disagreement" bash -c '
+    [ "$1" -eq 0 ] &&
+    jq -e ".status==\"ok\" and any(.providers[]; .name==\"vibe\" and .status==\"usable\")" "$2" >/dev/null' _ "$pf_exp_rc" "$work/pf-repro-explicit.json"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/repro-explicit" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+    TRIBUNAL_VIBE_EFFORT=low TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-0-flash FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash \
+    > "$work/repro-explicit-ok.json" 2>/dev/null || true
+  tr_check "run-vibe-review launches explicit effort when local and catalog defaults disagree" bash -c '
+    jq -e ".provider==\"vibe\" and .summary.verdict==\"APPROVE\"" "$1" >/dev/null &&
+    grep -qxF -- --thinking "$2" && grep -qxF -- low "$2"' _ "$work/repro-explicit-ok.json" "$work/args"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/repro-explicit" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/repro-omitted-bad.json" 2>/dev/null || true
+  tr_check "run-vibe-review refuses omitted effort when local and catalog defaults disagree" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/repro-omitted-bad.json" "$before" "$(calls_n)"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/repro-explicit" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+    TRIBUNAL_PANEL_SELECTED=1 TRIBUNAL_RISK=T2 TRIBUNAL_BASE_REF=HEAD~1 > "$work/repro-panel-omitted-bad.json" 2>/dev/null || true
+  tr_check "run-vibe-review treats TRIBUNAL_PANEL_SELECTED=1 without TRIBUNAL_VIBE_EFFORT as omitted effort" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/repro-panel-omitted-bad.json" "$before" "$(calls_n)"
 
   plugin="$work/plugin"; collection="$work/collection"
   mkdir -p "$plugin/scripts" "$plugin/schemas" "$plugin/.claude-plugin" "$plugin/integrity" "$work/gh"

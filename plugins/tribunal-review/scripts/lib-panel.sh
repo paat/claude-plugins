@@ -85,12 +85,31 @@ tribunal_vibe_auth_available() {
   return 1
 }
 
+# Non-empty when an explicit effort, panel row effort, or standalone risk tier overrides Vibe's inherited default.
+tribunal_vibe_effort_hint() {
+  if [ -n "${TRIBUNAL_VIBE_EFFORT+x}" ]; then
+    if [ -n "$TRIBUNAL_VIBE_EFFORT" ] && [ "$TRIBUNAL_VIBE_EFFORT" != "-" ]; then
+      printf '%s\n' "$TRIBUNAL_VIBE_EFFORT"
+    fi
+    return 0
+  fi
+  if [ "$#" -ge 1 ]; then
+    if [ -n "$1" ] && [ "$1" != "-" ]; then
+      printf '%s\n' "$1"
+    fi
+    return 0
+  fi
+  if [ "${TRIBUNAL_PANEL_SELECTED:-0}" != 1 ]; then
+    tribunal_risk_tier 2>/dev/null || true
+  fi
+}
+
 # Installed, authenticated, and a verified zero-price user route. Paid or
 # unverified Vibe never counts toward panel seats or backup quorum. The scrub
 # runs in a subshell so the caller keeps its own environment.
 tribunal_vibe_available() {
   command -v vibe >/dev/null 2>&1 || { printf 'Vibe CLI (vibe) not on PATH\n'; return 1; }
-  local model repo_dir row_eff effective_tier row_model route v_alias="" v_key="" v_backend="" v_catalog="" v_thinking="" err_note eff
+  local model repo_dir row_eff effective_tier row_model route v_alias="" v_key="" v_backend="" v_catalog="" v_thinking="" err_note eff eff_hint
   model="${1:-$(tribunal_vibe_model)}"
   if [ "$#" -ge 2 ]; then
     repo_dir="$2"
@@ -100,6 +119,11 @@ tribunal_vibe_available() {
   row_eff="${3:-}"
   effective_tier="${4:-}"
   row_model="${5:-}"
+  if [ "$#" -ge 3 ]; then
+    eff_hint="$(tribunal_vibe_effort_hint "$row_eff")"
+  else
+    eff_hint="$(tribunal_vibe_effort_hint)"
+  fi
   route="$(
     tribunal_vibe_scrub_env
     tribunal_vibe_normalize_home
@@ -107,7 +131,7 @@ tribunal_vibe_available() {
       printf '%s\n' "$auth_note"
       exit 1
     fi
-    mmo_vibe_require_free_route_info "$model" "$repo_dir" 2>&1
+    mmo_vibe_require_free_route_info "$model" "$repo_dir" "$eff_hint" 2>&1
   )" || { printf '%s\n' "$route"; return 1; }
   {
     IFS= read -r v_alias || true
@@ -256,7 +280,7 @@ tribunal_risk_effort() {
         if [ "$#" -ge 6 ]; then
           v_alias="${3:-}"; v_key="${4:-}"; v_backend="${5:-}"; v_catalog="${6:-}"
         else
-          route="$(tribunal_vibe_normalize_home; mmo_vibe_require_free_route_info "$model" "" 2>/dev/null || true)"
+          route="$(tribunal_vibe_normalize_home; mmo_vibe_require_free_route_info "$model" "" "$tier" 2>/dev/null || true)"
           { IFS= read -r v_alias || true; IFS= read -r v_key || true; IFS= read -r v_backend || true; IFS= read -r v_catalog || true; } <<< "$route"
         fi
         if tribunal_vibe_is_mistral_5 "$model" "$v_alias" "$v_key" "$v_backend" "$v_catalog"; then
@@ -548,12 +572,13 @@ tribunal_select_panel() {
           export "$model_var=$row_model"
         fi
         if [ "$p" = vibe ]; then
-          local vibe_route="" v_alias="" v_key="" v_backend="" v_catalog="" vibe_eff=""
+          local vibe_route="" v_alias="" v_key="" v_backend="" v_catalog="" vibe_eff="" row_eff_hint=""
           if [ -z "${!effort_var+x}" ] && [ "$effective_tier" = T2 ] && [ -n "${!model_var:-}" ] && [ "${!model_var}" != "$row_model" ]; then
+            row_eff_hint="$(tribunal_vibe_effort_hint "$row_effort")"
             vibe_route="$(
               tribunal_vibe_scrub_env
               tribunal_vibe_normalize_home
-              mmo_vibe_require_free_route_info "${!model_var}" "$(git rev-parse --show-toplevel 2>/dev/null || true)" 2>/dev/null || true
+              mmo_vibe_require_free_route_info "${!model_var}" "$(git rev-parse --show-toplevel 2>/dev/null || true)" "$row_eff_hint" 2>/dev/null || true
             )"
             { IFS= read -r v_alias || true; IFS= read -r v_key || true; IFS= read -r v_backend || true; IFS= read -r v_catalog || true; } <<< "$vibe_route"
           fi

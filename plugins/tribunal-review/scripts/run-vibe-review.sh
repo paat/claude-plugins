@@ -53,6 +53,7 @@ if [ -n "${TRIBUNAL_VIBE_EFFORT:-}" ]; then
     *) tribunal_error vibe "invalid TRIBUNAL_VIBE_EFFORT: $TRIBUNAL_VIBE_EFFORT (want low, medium, or high)"; exit 0 ;;
   esac
 fi
+VIBE_EFF_HINT="$(tribunal_vibe_effort_hint)"
 TIMEOUT="${TRIBUNAL_VIBE_TIMEOUT_SECONDS:-600}"
 MAX_TURNS="${TRIBUNAL_VIBE_MAX_TURNS:-50}"
 case "$TIMEOUT" in ''|*[!0-9]*) TIMEOUT=600 ;; esac
@@ -99,19 +100,19 @@ else
   WALK_ROOT="$(tribunal_walk_root "$TMPDIR/walk")" \
     || { tribunal_error vibe "cannot prepare a checkout without the repository's untracked .env files"; exit 0; }
   if [ "$WALK_ROOT" != "$REPO_ROOT" ]; then
-    if ! mmo_vibe_require_free_route "$VIBE_MODEL" "$REPO_ROOT" 2>"$TMPDIR/price.err"; then
+    if ! mmo_vibe_require_free_route "$VIBE_MODEL" "$REPO_ROOT" "$VIBE_EFF_HINT" 2>"$TMPDIR/price.err"; then
       tribunal_disabled vibe "$(cat "$TMPDIR/price.err")"
       exit 0
     fi
   fi
-  if ! route="$(mmo_vibe_require_free_route_info "$VIBE_MODEL" "$WALK_ROOT" 2>"$TMPDIR/price.err")"; then
+  if ! route="$(mmo_vibe_require_free_route_info "$VIBE_MODEL" "$WALK_ROOT" "$VIBE_EFF_HINT" 2>"$TMPDIR/price.err")"; then
     tribunal_disabled vibe "$(cat "$TMPDIR/price.err")"
     exit 0
   fi
 fi
 
 if [ "$MODE" = smoke ]; then
-  if ! route="$(mmo_vibe_require_free_route_info "$VIBE_MODEL" "$WALK_ROOT" 2>"$TMPDIR/price.err")"; then
+  if ! route="$(mmo_vibe_require_free_route_info "$VIBE_MODEL" "$WALK_ROOT" "$VIBE_EFF_HINT" 2>"$TMPDIR/price.err")"; then
     tribunal_disabled vibe "$(cat "$TMPDIR/price.err")"
     exit 0
   fi
@@ -214,10 +215,16 @@ if [ "$rc" -ne 0 ] || [ -z "$terminal" ] || [ "$outcome" != finished ]; then
   exit 0
 fi
 model_ok=1
-if [ -z "$export_active" ] || { [ "$export_active" != "$want_alias" ] && [ "$export_active" != "$want_key" ]; }; then
+if ! jq -e --arg alias "$want_alias" --arg key "$want_key" \
+  '(.config.active_model | type) == "string" and (.config.active_model | length) > 0 and (.config.active_model == $alias or .config.active_model == $key)' \
+  "$EXPORT_PARENT/export.json" >/dev/null 2>&1; then
   model_ok=0
 fi
-if [ -n "$export_model" ] && ! vibe_model_matches "$want_backend" "$export_model" \
+if ! jq -e '((.config | has("model_name") | not) or (.config.model_name == null)) or (((.config.model_name | type) == "string") and (.config.model_name | (contains("\n") or contains("\r")) | not))' \
+  "$EXPORT_PARENT/export.json" >/dev/null 2>&1; then
+  model_ok=0
+fi
+if [ "$model_ok" -eq 1 ] && [ -n "$export_model" ] && ! vibe_model_matches "$want_backend" "$export_model" \
   && ! vibe_model_matches "$want_catalog" "$export_model"; then
   model_ok=0
 fi
