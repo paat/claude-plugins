@@ -220,7 +220,7 @@ if ! jq -e --arg alias "$want_alias" --arg key "$want_key" \
   "$EXPORT_PARENT/export.json" >/dev/null 2>&1; then
   model_ok=0
 fi
-if ! jq -e '((.config | has("model_name") | not) or (.config.model_name == null)) or (((.config.model_name | type) == "string") and (.config.model_name | (contains("\n") or contains("\r")) | not))' \
+if ! jq -e '((.config | has("model_name") | not) or (.config.model_name == null)) or (((.config.model_name | type) == "string") and (.config.model_name | explode | any(. == 0 or . == 10 or . == 13) | not))' \
   "$EXPORT_PARENT/export.json" >/dev/null 2>&1; then
   model_ok=0
 fi

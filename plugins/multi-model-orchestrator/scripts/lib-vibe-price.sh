@@ -631,6 +631,9 @@ for cat_base in catalog_cat_bases:
         if chk_id and cat_base.get(chk_id, {}).get("locked"):
             die_unverified(want, config)
 
+raw_cat_thinkings = {resolve_thinking(cat_base.get(target, {})) for cat_base in catalog_cat_bases}
+if len(raw_cat_thinkings) > 1:
+    die_unverified(want, config)
 local_thinking = resolve_thinking(chosen)
 cat_thinkings = {resolve_thinking({**cat_base.get(target, {}), **chosen}) for cat_base in catalog_cat_bases}
 if len(cat_thinkings) > 1:

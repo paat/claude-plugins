@@ -380,6 +380,16 @@ EOF
   tr_check "trailing newline in export model_name is rejected as model_family" jq -e \
     '.provider=="vibe" and (.error|contains("phase=model_family"))' "$work/newline-modelname.json"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_EXPORT_CONFIG='{"active_model":"mistral-5-flash","model_name":"mistral-5-0-\u0000flash"}' \
+    > "$work/nul-modelname.json" 2>/dev/null || true
+  tr_check "embedded NUL in export model_name is rejected as model_family" jq -e \
+    '.provider=="vibe" and (.error|contains("phase=model_family"))' "$work/nul-modelname.json"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_EXPORT_CONFIG='{"active_model":"mistral-5-\u0000flash","model_name":"mistral-5-0-flash"}' \
+    > "$work/nul-active.json" 2>/dev/null || true
+  tr_check "embedded NUL in export active_model is rejected as model_family" jq -e \
+    '.provider=="vibe" and (.error|contains("phase=model_family"))' "$work/nul-active.json"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
     TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_EXPORT_CONFIG='{"active_model":123,"model_name":"mistral-5-0-flash"}' \
     > "$work/nonstring-active.json" 2>/dev/null || true
   tr_check "non-string export active_model is rejected as model_family" jq -e \
@@ -2296,6 +2306,28 @@ EOF
   tr_check "run-vibe-review treats TRIBUNAL_PANEL_SELECTED=1 without TRIBUNAL_VIBE_EFFORT as omitted effort" bash -c '
     jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
     [ "$2" = "$3" ]' _ "$work/repro-panel-omitted-bad.json" "$before" "$(calls_n)"
+
+  # Round-30 Finding 1: cross-account catalog conflict must fail closed even when local thinking = "low" and effort is explicit.
+  mkdir -p "$work/xacctlocal"
+  cat > "$work/xacctlocal/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cp "$work/xacctmerge/model_catalog_cache.json" "$work/xacctlocal/model_catalog_cache.json"
+  xloc_rc=0; env VIBE_HOME="$work/xacctlocal" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route mistral-5-0-flash "" low' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || xloc_rc=$?
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/xacctlocal" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+    TRIBUNAL_VIBE_EFFORT=low TRIBUNAL_BASE_REF=HEAD~1 > "$work/xacctlocal.json" 2>/dev/null || true
+  tr_check "cross-account catalog conflict with local thinking=low and explicit effort still refuses launch" bash -c '
+    [ "$1" -ne 0 ] &&
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$2" >/dev/null &&
+    [ "$3" = "$4" ]' _ "$xloc_rc" "$work/xacctlocal.json" "$before" "$(calls_n)"
 
   plugin="$work/plugin"; collection="$work/collection"
   mkdir -p "$plugin/scripts" "$plugin/schemas" "$plugin/.claude-plugin" "$plugin/integrity" "$work/gh"

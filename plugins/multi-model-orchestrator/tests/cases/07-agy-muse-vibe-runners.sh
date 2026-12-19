@@ -1479,6 +1479,25 @@ before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$xacct_merge" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 
+# Cross-account reasoning defaults that disagree still fail closed even when local config sets thinking = "low" or passes --effort low.
+xacct_local="$VB/xacct-local"; mkdir -p "$xacct_local"
+cat > "$xacct_local/config.toml" <<'EOF'
+active_model = "mistral-5-0-flash"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+thinking = "low"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cp "$xacct_merge/model_catalog_cache.json" "$xacct_local/model_catalog_cache.json"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$xacct_local" bash "$VIBE_RUN" --mode implement --effort low --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
 # User-configured catalog_model_aliases must fail closed before launch without any partial rows.
 cat_map_override="$VB/cat-map-override"; mkdir -p "$cat_map_override"
 cat > "$cat_map_override/config.toml" <<'EOF'
