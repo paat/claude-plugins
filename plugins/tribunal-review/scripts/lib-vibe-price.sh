@@ -61,7 +61,7 @@ def die_paid(model, inp, out, cached):
     raise SystemExit(1)
 
 def as_num(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
         return None
     return value
 
@@ -607,23 +607,58 @@ elif isinstance(catalog_id, str) and catalog_id in by_key:
 else:
     die_unverified(want, config)
 chosen = by_key[target]
-# vibe 3.2.1 DEFAULT_PROVIDERS are mistral and llamacpp. A [[providers]] entry counts
-# only with a non-empty string name and api_base. Anything else is dropped by vibe
-# and falls back to the priced built-in, so it is unverified.
+# vibe 3.2.1 DEFAULT_PROVIDERS are mistral and llamacpp. Every [[providers]] entry
+# is validated by VibeConfigSchema (ProviderConfig); any malformed entry prevents config load.
 configured_providers = {"mistral", "llamacpp"}
 raw_providers = doc.get("providers")
+env_var_re = re.compile(r"[A-Za-z_][A-Za-z0-9_]*").fullmatch
+def valid_provider(p):
+    if not isinstance(p, dict):
+        return False
+    pname = p.get("name")
+    pbase = p.get("api_base")
+    if not isinstance(pname, str) or not pname or has_bad_char(pname):
+        return False
+    if not isinstance(pbase, str) or not pbase:
+        return False
+    if "backend" in p and p["backend"] not in ("mistral", "generic"):
+        return False
+    for sf in ("api_key_env_var", "api_style", "reasoning_field_name", "project_id", "region", "browser_auth_base_url", "browser_auth_api_base_url"):
+        if sf in p and not isinstance(p[sf], str):
+            return False
+    for bf in ("browser_auth_allow_origin_rewrite", "preserve_api_base", "emits_finish_reason", "tool_result_images"):
+        if bf in p and not isinstance(p[bf], bool):
+            return False
+    if "extra_headers" in p:
+        eh = p["extra_headers"]
+        if not isinstance(eh, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in eh.items()):
+            return False
+    if "env_http_headers" in p:
+        ehh = p["env_http_headers"]
+        if not isinstance(ehh, dict):
+            return False
+        for k, v in ehh.items():
+            if (
+                not isinstance(k, str)
+                or not k
+                or ":" in k
+                or any(ch.isspace() or ord(ch) < 33 or ord(ch) == 127 for ch in k)
+                or not isinstance(v, str)
+                or env_var_re(v) is None
+            ):
+                return False
+    if "credential_command" in p:
+        cc = p["credential_command"]
+        if not isinstance(cc, list) or not all(isinstance(x, str) for x in cc):
+            return False
+    return True
 if raw_providers is not None:
     if not isinstance(raw_providers, list):
         die_unverified(want, config)
     for p in raw_providers:
-        if (
-            isinstance(p, dict)
-            and isinstance(p.get("name"), str)
-            and p["name"]
-            and isinstance(p.get("api_base"), str)
-            and p["api_base"]
-        ):
-            configured_providers.add(p["name"])
+        if not valid_provider(p):
+            die_unverified(want, config)
+        configured_providers.add(p["name"])
 
 if (
     not isinstance(chosen.get("name"), str)

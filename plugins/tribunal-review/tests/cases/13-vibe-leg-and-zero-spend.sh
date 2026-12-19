@@ -2490,6 +2490,69 @@ EOF
       [ "$7" = "$8" ]' _ "$select_bad" "$pf_act_rc" "$work/pf-badact-$bad_tag.err" "$pf_bak_rc" "$work/pf-badbak-$bad_tag.err" "$work/badcfg-$bad_tag.json" "$before" "$(calls_n)"
   done
 
+  # Round-34: negative price on unselected row and invalid [[providers]] backend (openai) block active and backup quorum.
+  for r34_case in 'neg_inp:unsel-neg-inp' 'neg_out:unsel-neg-out' 'neg_cached:unsel-neg-cached' 'bad_backend:invalid-backend'; do
+    r34_tag="${r34_case%%:*}"; r34_name="${r34_case#*:}"
+    mkdir -p "$work/r34-$r34_tag"
+    case "$r34_tag" in
+      neg_inp) extra_toml=$'[[models]]\nname = "unsel"\nprovider = "mistral"\ninput_price = -1\noutput_price = 0\ncached_input_price = 0' ;;
+      neg_out) extra_toml=$'[[models]]\nname = "unsel"\nprovider = "mistral"\ninput_price = 0\noutput_price = -1\ncached_input_price = 0' ;;
+      neg_cached) extra_toml=$'[[models]]\nname = "unsel"\nprovider = "mistral"\ninput_price = 0\noutput_price = 0\ncached_input_price = -1' ;;
+      bad_backend) extra_toml=$'[[providers]]\nname = "badprov"\napi_base = "http://127.0.0.1:8080/v1"\nbackend = "openai"' ;;
+    esac
+    cat > "$work/r34-$r34_tag/config.toml" <<EOF
+$extra_toml
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+    select_r34="$(
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r34-$r34_tag" MISTRAL_API_KEY=fixture \
+        DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+        bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_MODEL TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do [ -n "$leg" ] && printf "BACKUP %s\n" "$leg"; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+    )"
+    orig_branch="$(git -C "$repo" branch --show-current)"
+    git -C "$repo" checkout -q -b "feature-r34-$r34_tag"
+    pf_r34_act=0
+    (
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r34-$r34_tag" MISTRAL_API_KEY=fixture \
+        TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+        TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 \
+        TRIBUNAL_CODEX=on TRIBUNAL_VIBE=on TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+        TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+        bash "$PLUGIN_ROOT/scripts/preflight.sh"
+    ) > "$work/pf-r34-act-$r34_tag.json" 2>"$work/pf-r34-act-$r34_tag.err" || pf_r34_act=$?
+    pf_r34_bak=0
+    (
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r34-$r34_tag" MISTRAL_API_KEY=fixture \
+        TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+        TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 TRIBUNAL_BACKUP_LEGS=vibe \
+        TRIBUNAL_CODEX=on TRIBUNAL_VIBE=off TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+        TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+        bash "$PLUGIN_ROOT/scripts/preflight.sh"
+    ) > "$work/pf-r34-bak-$r34_tag.json" 2>"$work/pf-r34-bak-$r34_tag.err" || pf_r34_bak=$?
+    git -C "$repo" checkout -q "$orig_branch"
+    git -C "$repo" branch -q -D "feature-r34-$r34_tag"
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/r34-$r34_tag" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/r34-$r34_tag.json" 2>/dev/null || true
+    tr_check "invalid Vibe config ($r34_name) blocks select, active/backup preflight quorum, and launch" bash -c '
+      printf "%s\n" "$1" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+      ! printf "%s\n" "$1" | grep -qx "BACKUP vibe" &&
+      [ "$2" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$3" &&
+      [ "$4" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$5" &&
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$6" >/dev/null &&
+      [ "$7" = "$8" ]' _ "$select_r34" "$pf_r34_act" "$work/pf-r34-act-$r34_tag.err" "$pf_r34_bak" "$work/pf-r34-bak-$r34_tag.err" "$work/r34-$r34_tag.json" "$before" "$(calls_n)"
+  done
+
   plugin="$work/plugin"; collection="$work/collection"
   mkdir -p "$plugin/scripts" "$plugin/schemas" "$plugin/.claude-plugin" "$plugin/integrity" "$work/gh"
   cp "$PLUGIN_ROOT/scripts/collect-review-evidence.sh" "$PLUGIN_ROOT/scripts/"collector-*.sh "$plugin/scripts/"

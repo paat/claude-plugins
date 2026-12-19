@@ -1603,6 +1603,47 @@ EOF
   vibe_same_calls "$before"
 done
 
+# Negative prices on an unselected row and invalid [[providers]] backend (openai) fail closed.
+for neg_f in input_price output_price cached_input_price; do
+  neg_home="$VB/neg-$neg_f"; mkdir -p "$neg_home"
+  cat > "$neg_home/config.toml" <<EOF
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "other-free"
+alias = "other-free"
+provider = "mistral"
+$neg_f = -1
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$neg_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+bad_prov_home="$VB/bad-prov-backend"; mkdir -p "$bad_prov_home"
+cat > "$bad_prov_home/config.toml" <<'EOF'
+[[providers]]
+name = "custom-openai"
+api_base = "http://127.0.0.1:8080/v1"
+backend = "openai"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$bad_prov_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
 # User-configured catalog_model_aliases must fail closed before launch without any partial rows.
 cat_map_override="$VB/cat-map-override"; mkdir -p "$cat_map_override"
 cat > "$cat_map_override/config.toml" <<'EOF'
