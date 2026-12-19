@@ -347,9 +347,40 @@ else:
         am = doc["active_model"]
         if not isinstance(am, str) or (am != "" and not am.strip()) or am in MIGRATED_MODELS:
             die_unverified(want, config)
-if "auto_compact_threshold" in doc:
-    act = doc["auto_compact_threshold"]
-    if isinstance(act, bool) or not isinstance(act, int) or act < 1:
+GLOBAL_INT_BOUNDS = (
+    ("auto_compact_threshold", 1, None),
+    ("approval_timeout_seconds", 0, None),
+    ("vibe_bot_local_tool_max_bytes", 1, 65536),
+    ("worktree_limit", 0, 100),
+    ("max_subagents", 1, None),
+    ("max_concurrent_subagents", 1, None),
+    ("max_goal_token_budget", 1, None),
+    ("agent_max_output_tokens", 0, None),
+    ("compaction_max_output_tokens", 0, None),
+    ("compaction_reasoning_limit_tokens", 0, None),
+    ("output_limit_retries", 0, None),
+)
+for gk, gmin, gmax in GLOBAL_INT_BOUNDS:
+    if gk in doc:
+        gv = doc[gk]
+        if isinstance(gv, bool) or not isinstance(gv, int) or gv < gmin or (gmax is not None and gv > gmax):
+            die_unverified(want, config)
+if "api_stream_idle_timeout" in doc and as_num(doc["api_stream_idle_timeout"]) is None:
+    die_unverified(want, config)
+for gt in ("api_timeout", "api_retry_max_elapsed_time", "api_connect_timeout", "api_write_timeout", "api_pool_timeout"):
+    if gt in doc and as_finite_num(doc[gt]) is None:
+        die_unverified(want, config)
+if "log_level" in doc:
+    gl = doc["log_level"]
+    if not isinstance(gl, str) or gl.strip().upper() not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+        die_unverified(want, config)
+for td in ("enabled_tools", "disabled_tools"):
+    if td in doc:
+        tl = doc[td]
+        if not isinstance(tl, list) or any(not isinstance(x, str) or not x.strip() for x in tl):
+            die_unverified(want, config)
+for gb in ("show_subagent_status_list", "enable_subagents"):
+    if gb in doc and not isinstance(doc[gb], bool):
         die_unverified(want, config)
 if "default_approval_policy" in doc:
     pol = doc["default_approval_policy"]
@@ -410,12 +441,15 @@ def catalog_entry_base(model):
             return None
     if "recommended" in model and strict_bool_or_die(model["recommended"]) is None:
         return None
+    cat_mcl = None
     if "max_context_length" in model and model["max_context_length"] is not None:
         mcl = model["max_context_length"]
         if isinstance(mcl, (bool, float, str)):
             die_unverified(want, config)
         if not isinstance(mcl, int) or mcl < 1:
             return None
+        if mcl >= 13334:
+            cat_mcl = mcl
     caps = model.get("capabilities")
     if not isinstance(caps, dict) or "function_calling" not in caps:
         return None
@@ -444,7 +478,7 @@ def catalog_entry_base(model):
             return None
     reasoning = params.get("reasoning") if isinstance(params, dict) else None
     if reasoning is None:
-        return {"thinking": "off", "thinking_levels": list(DEFAULT_THINKING_LEVELS), "locked": locked}
+        return {"thinking": "off", "thinking_levels": list(DEFAULT_THINKING_LEVELS), "locked": locked, "max_context_length": cat_mcl}
     if not isinstance(reasoning, list):
         die_unverified(want, config)
     cat_levels = []
@@ -461,7 +495,7 @@ def catalog_entry_base(model):
     if not cat_levels:
         cat_levels = ["off"]
     cat_thinking = "high" if "high" in cat_levels else cat_levels[-1]
-    return {"thinking": cat_thinking, "thinking_levels": cat_levels, "locked": locked}
+    return {"thinking": cat_thinking, "thinking_levels": cat_levels, "locked": locked, "max_context_length": cat_mcl}
 
 # Missing catalog is fine. Vibe's keyed_json_cache only accepts an account-keyed JSON object
 # (vibe 3.2.1+: {"<account>": {"payload": {"models": [...]}}}); non-object roots are unverified.
@@ -723,6 +757,28 @@ for cat_base in catalog_cat_bases:
 
 for cat_id in check_ids:
     if len({resolve_thinking(cat_base.get(cat_id, {})) for cat_base in catalog_cat_bases}) > 1:
+        die_unverified(want, config)
+MINIMUM_CONTEXT_WINDOW = 13334
+DEFAULT_CONTEXT_WINDOW = 262144
+if "max_context_length" in chosen:
+    if chosen["max_context_length"] < MINIMUM_CONTEXT_WINDOW:
+        die_unverified(want, config)
+    eff_windows = {chosen["max_context_length"]}
+else:
+    eff_windows = set()
+    fallback_win = 1048576 if chosen["name"].lower() in ("mistral-large-4", "mistral-large-4-0") else DEFAULT_CONTEXT_WINDOW
+    for cat_base in catalog_cat_bases:
+        cw = None
+        for cid in (target, want_catalog, chosen["name"]):
+            if cid:
+                cv = cat_base.get(cid, {}).get("max_context_length")
+                if isinstance(cv, int) and cv >= MINIMUM_CONTEXT_WINDOW:
+                    cw = cv
+                    break
+        eff_windows.add(cw if cw is not None else fallback_win)
+if "max_output_tokens" in chosen:
+    mot = chosen["max_output_tokens"]
+    if any(mot >= w for w in eff_windows):
         die_unverified(want, config)
 local_thinking = resolve_thinking(chosen)
 cat_thinkings = {resolve_thinking({**cat_base.get(target, {}), **chosen}) for cat_base in catalog_cat_bases}

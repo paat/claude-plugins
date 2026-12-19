@@ -2673,6 +2673,104 @@ EOF
   tr_check "unpinned active_model=\"\" allows explicit zero-priced mistral-5-flash route" jq -e \
     '.provider=="vibe" and .model=="mistral-5-0-flash" and .summary.verdict=="APPROVE"' "$work/r35-unpinned-exp.json"
 
+  # Round-36: invalid global bounds (max_subagents=0, agent_max_output_tokens=-1) and unusable context windows block select, active/backup preflight quorum, and launch.
+  for r36_tag in subagents0 agent_out_neg ctx_8192 ctx_eq_out; do
+    mkdir -p "$work/r36-$r36_tag"
+    case "$r36_tag" in
+      subagents0)
+        cat > "$work/r36-$r36_tag/config.toml" <<'EOF'
+max_subagents = 0
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      agent_out_neg)
+        cat > "$work/r36-$r36_tag/config.toml" <<'EOF'
+agent_max_output_tokens = -1
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      ctx_8192)
+        cat > "$work/r36-$r36_tag/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+max_context_length = 8192
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      ctx_eq_out)
+        cat > "$work/r36-$r36_tag/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+max_context_length = 16000
+max_output_tokens = 16000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+    esac
+    select_r36="$(
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r36-$r36_tag" MISTRAL_API_KEY=fixture \
+        DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+        bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_MODEL TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do [ -n "$leg" ] && printf "BACKUP %s\n" "$leg"; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+    )"
+    orig_branch="$(git -C "$repo" branch --show-current)"
+    git -C "$repo" checkout -q -b "feature-r36-$r36_tag"
+    pf_r36_act=0
+    (
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r36-$r36_tag" MISTRAL_API_KEY=fixture \
+        TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+        TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 \
+        TRIBUNAL_CODEX=on TRIBUNAL_VIBE=on TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+        TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+        bash "$PLUGIN_ROOT/scripts/preflight.sh"
+    ) > "$work/pf-r36-act-$r36_tag.json" 2>"$work/pf-r36-act-$r36_tag.err" || pf_r36_act=$?
+    pf_r36_bak=0
+    (
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r36-$r36_tag" MISTRAL_API_KEY=fixture \
+        TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+        TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 TRIBUNAL_BACKUP_LEGS=vibe \
+        TRIBUNAL_CODEX=on TRIBUNAL_VIBE=off TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+        TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+        bash "$PLUGIN_ROOT/scripts/preflight.sh"
+    ) > "$work/pf-r36-bak-$r36_tag.json" 2>"$work/pf-r36-bak-$r36_tag.err" || pf_r36_bak=$?
+    git -C "$repo" checkout -q "$orig_branch"
+    git -C "$repo" branch -q -D "feature-r36-$r36_tag"
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/r36-$r36_tag" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/r36-$r36_tag.json" 2>/dev/null || true
+    tr_check "invalid Vibe config/window ($r36_tag) blocks select, active/backup preflight quorum, and launch" bash -c '
+      printf "%s\n" "$1" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+      ! printf "%s\n" "$1" | grep -qx "BACKUP vibe" &&
+      [ "$2" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$3" &&
+      [ "$4" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$5" &&
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$6" >/dev/null &&
+      [ "$7" = "$8" ]' _ "$select_r36" "$pf_r36_act" "$work/pf-r36-act-$r36_tag.err" "$pf_r36_bak" "$work/pf-r36-bak-$r36_tag.err" "$work/r36-$r36_tag.json" "$before" "$(calls_n)"
+  done
+
   plugin="$work/plugin"; collection="$work/collection"
   mkdir -p "$plugin/scripts" "$plugin/schemas" "$plugin/.claude-plugin" "$plugin/integrity" "$work/gh"
   cp "$PLUGIN_ROOT/scripts/collect-review-evidence.sh" "$PLUGIN_ROOT/scripts/"collector-*.sh "$plugin/scripts/"

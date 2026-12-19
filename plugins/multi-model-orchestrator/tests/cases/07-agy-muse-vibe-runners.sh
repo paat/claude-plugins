@@ -1693,6 +1693,65 @@ vibe_same_calls "$before"
 vibe_rc 0 env VIBE_HOME="$unpinned_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
 [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'unpinned active_model="" allows explicit zero-priced mistral-5-flash route'
 
+# Round-36: invalid global bounds (max_subagents=0, agent_max_output_tokens=-1) and unusable context/output limits fail closed.
+for r36_kv in \
+  'subagents0:max_subagents = 0' \
+  'agentout:-:agent_max_output_tokens = -1'; do
+  r36_tag="${r36_kv%%:*}"; r36_line="${r36_kv##*:}"
+  r36_home="$VB/r36-$r36_tag"; mkdir -p "$r36_home"
+  cat > "$r36_home/config.toml" <<EOF
+$r36_line
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r36_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+for r36_win_kv in \
+  'ctx8192:max_context_length = 8192' \
+  $'ctxeq:max_context_length = 16000\nmax_output_tokens = 16000' \
+  'defeq:max_output_tokens = 262144'; do
+  r36_wtag="${r36_win_kv%%:*}"; r36_wline="${r36_win_kv#*:}"
+  r36_whome="$VB/r36w-$r36_wtag"; mkdir -p "$r36_whome"
+  cat > "$r36_whome/config.toml" <<EOF
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+$r36_wline
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r36_whome" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+r36_ok="$VB/r36w-ok"; mkdir -p "$r36_ok"
+cat > "$r36_ok/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+max_context_length = 16000
+max_output_tokens = 8000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$r36_ok" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'usable max_context_length=16000 and max_output_tokens=8000 succeeds'
+
 # User-configured catalog_model_aliases must fail closed before launch without any partial rows.
 cat_map_override="$VB/cat-map-override"; mkdir -p "$cat_map_override"
 cat > "$cat_map_override/config.toml" <<'EOF'
