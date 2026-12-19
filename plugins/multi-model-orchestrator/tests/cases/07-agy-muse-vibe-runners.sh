@@ -1800,6 +1800,70 @@ for r37_tkv in \
   vibe_same_calls "$before"
 done
 
+# Round-38: outside_workdir="always", max_images=0 / 4294967296, and generic api_style="openai-chat" fail closed.
+for r38_tag in outside_always maximg0 maximg_over generic_chat; do
+  r38_home="$VB/r38-$r38_tag"; mkdir -p "$r38_home"
+  case "$r38_tag" in
+    outside_always)
+      cat > "$r38_home/config.toml" <<'EOF'
+outside_workdir = "always"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+      ;;
+    maximg0)
+      cat > "$r38_home/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+max_images = 0
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+      ;;
+    maximg_over)
+      cat > "$r38_home/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+max_images = 4294967296
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+      ;;
+    generic_chat)
+      cat > "$r38_home/config.toml" <<'EOF'
+[[providers]]
+name = "custom-gen"
+api_base = "http://127.0.0.1:8080/v1"
+backend = "generic"
+api_style = "openai-chat"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "custom-gen"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+      ;;
+  esac
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r38_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
 # User-configured catalog_model_aliases must fail closed before launch without any partial rows.
 cat_map_override="$VB/cat-map-override"; mkdir -p "$cat_map_override"
 cat > "$cat_map_override/config.toml" <<'EOF'

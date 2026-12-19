@@ -2880,6 +2880,107 @@ EOF
       [ "$7" = "$8" ]' _ "$select_r37" "$pf_r37_act" "$work/pf-r37-act-$r37_tag.err" "$pf_r37_bak" "$work/pf-r37-bak-$r37_tag.err" "$work/r37-$r37_tag.json" "$before" "$(calls_n)"
   done
 
+  # Round-38: outside_workdir="always", max_images=0 / 4294967296, and generic api_style="openai-chat" block select, active/backup preflight quorum, and launch.
+  for r38_tag in outside_always maximg0 maximg_over generic_chat; do
+    mkdir -p "$work/r38-$r38_tag"
+    case "$r38_tag" in
+      outside_always)
+        cat > "$work/r38-$r38_tag/config.toml" <<'EOF'
+outside_workdir = "always"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      maximg0)
+        cat > "$work/r38-$r38_tag/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+max_images = 0
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      maximg_over)
+        cat > "$work/r38-$r38_tag/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+max_images = 4294967296
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      generic_chat)
+        cat > "$work/r38-$r38_tag/config.toml" <<'EOF'
+[[providers]]
+name = "custom-gen"
+api_base = "http://127.0.0.1:8080/v1"
+backend = "generic"
+api_style = "openai-chat"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "custom-gen"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+    esac
+    select_r38="$(
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r38-$r38_tag" MISTRAL_API_KEY=fixture \
+        DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+        bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_MODEL TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do [ -n "$leg" ] && printf "BACKUP %s\n" "$leg"; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+    )"
+    orig_branch="$(git -C "$repo" branch --show-current)"
+    git -C "$repo" checkout -q -b "feature-r38-$r38_tag"
+    pf_r38_act=0
+    (
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r38-$r38_tag" MISTRAL_API_KEY=fixture \
+        TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+        TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 \
+        TRIBUNAL_CODEX=on TRIBUNAL_VIBE=on TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+        TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+        bash "$PLUGIN_ROOT/scripts/preflight.sh"
+    ) > "$work/pf-r38-act-$r38_tag.json" 2>"$work/pf-r38-act-$r38_tag.err" || pf_r38_act=$?
+    pf_r38_bak=0
+    (
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r38-$r38_tag" MISTRAL_API_KEY=fixture \
+        TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+        TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 TRIBUNAL_BACKUP_LEGS=vibe \
+        TRIBUNAL_CODEX=on TRIBUNAL_VIBE=off TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+        TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+        bash "$PLUGIN_ROOT/scripts/preflight.sh"
+    ) > "$work/pf-r38-bak-$r38_tag.json" 2>"$work/pf-r38-bak-$r38_tag.err" || pf_r38_bak=$?
+    git -C "$repo" checkout -q "$orig_branch"
+    git -C "$repo" branch -q -D "feature-r38-$r38_tag"
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/r38-$r38_tag" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/r38-$r38_tag.json" 2>/dev/null || true
+    tr_check "Round-38 invalid Vibe config/adapter ($r38_tag) blocks select, active/backup preflight quorum, and launch" bash -c '
+      printf "%s\n" "$1" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+      ! printf "%s\n" "$1" | grep -qx "BACKUP vibe" &&
+      [ "$2" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$3" &&
+      [ "$4" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$5" &&
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$6" >/dev/null &&
+      [ "$7" = "$8" ]' _ "$select_r38" "$pf_r38_act" "$work/pf-r38-act-$r38_tag.err" "$pf_r38_bak" "$work/pf-r38-bak-$r38_tag.err" "$work/r38-$r38_tag.json" "$before" "$(calls_n)"
+  done
+
   plugin="$work/plugin"; collection="$work/collection"
   mkdir -p "$plugin/scripts" "$plugin/schemas" "$plugin/.claude-plugin" "$plugin/integrity" "$work/gh"
   cp "$PLUGIN_ROOT/scripts/collect-review-evidence.sh" "$PLUGIN_ROOT/scripts/"collector-*.sh "$plugin/scripts/"

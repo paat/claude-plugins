@@ -352,6 +352,7 @@ GLOBAL_INT_BOUNDS = (
     ("approval_timeout_seconds", 0, None),
     ("vibe_bot_local_tool_max_bytes", 1, 65536),
     ("worktree_limit", 0, 100),
+    ("max_resident_sessions", 0, None),
     ("max_subagents", 1, None),
     ("max_concurrent_subagents", 1, None),
     ("max_goal_token_budget", 1, None),
@@ -373,6 +374,10 @@ for gt in ("api_timeout", "api_retry_max_elapsed_time", "api_connect_timeout", "
 if "log_level" in doc:
     gl = doc["log_level"]
     if not isinstance(gl, str) or gl.strip().upper() not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+        die_unverified(want, config)
+if "outside_workdir" in doc:
+    ow = doc["outside_workdir"]
+    if not isinstance(ow, str) or ow not in ("ask", "deny"):
         die_unverified(want, config)
 for td in ("enabled_tools", "disabled_tools"):
     if td in doc:
@@ -646,6 +651,10 @@ def validate_row_fields(row):
             iv = row[int_pos_field]
             if isinstance(iv, bool) or not isinstance(iv, int) or iv < 1:
                 die_unverified(want, config)
+    if "max_images" in row:
+        mi = row["max_images"]
+        if isinstance(mi, bool) or not isinstance(mi, int) or mi < 1 or mi > 4294967295:
+            die_unverified(want, config)
     if "supports_images" in row and not isinstance(row["supports_images"], bool):
         die_unverified(want, config)
     for p_field in ("input_price", "output_price", "cached_input_price"):
@@ -691,9 +700,12 @@ elif isinstance(catalog_id, str) and catalog_id in by_key:
 else:
     die_unverified(want, config)
 chosen = by_key[target]
-# vibe 3.2.1 DEFAULT_PROVIDERS are mistral and llamacpp. Every [[providers]] entry
+# vibe DEFAULT_PROVIDERS are mistral and llamacpp. Every [[providers]] entry
 # is validated by VibeConfigSchema (ProviderConfig); any malformed entry prevents config load.
-configured_providers = {"mistral", "llamacpp"}
+GENERIC_API_STYLES = ("openai", "reasoning", "openai-responses", "anthropic", "vertex-anthropic", "bedrock-anthropic")
+def adapter_supported(p_backend, p_style):
+    return p_backend == "mistral" or (p_backend == "generic" and p_style in GENERIC_API_STYLES)
+configured_providers = {"mistral": ("mistral", "openai"), "llamacpp": ("generic", "openai")}
 raw_providers = doc.get("providers")
 header_name_re = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+").fullmatch
 env_var_re = re.compile(r"[A-Za-z_][A-Za-z0-9_]*").fullmatch
@@ -743,11 +755,14 @@ if raw_providers is not None:
     for p in raw_providers:
         if not valid_provider(p):
             die_unverified(want, config)
-        configured_providers.add(p["name"])
+        configured_providers[p["name"]] = (p.get("backend", "generic"), p.get("api_style", "openai"))
 if "vision_model" in doc:
     vm = doc["vision_model"]
     row_key(vm)
-    if vm.get("supports_images") is not True or vm.get("provider") not in configured_providers:
+    vm_prov = vm.get("provider")
+    if vm.get("supports_images") is not True or vm_prov not in configured_providers:
+        die_unverified(want, config)
+    if not adapter_supported(*configured_providers[vm_prov]):
         die_unverified(want, config)
 
 if (
@@ -758,6 +773,7 @@ if (
     or has_bad_char(want)
     or not isinstance(chosen.get("provider"), str)
     or chosen["provider"] not in configured_providers
+    or not adapter_supported(*configured_providers[chosen["provider"]])
 ):
     die_unverified(want, config)
 prices = []
