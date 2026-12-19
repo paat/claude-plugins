@@ -3000,8 +3000,68 @@ before="$(vibe_calls)"
 vibe_rc 2 env VIBE_HOME="$r41_m5_home" bash "$VIBE_RUN" --mode implement --model ns-m5 --effort medium --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 before="$(vibe_calls)"
-vibe_rc 0 env VIBE_HOME="$r41_m5_home" bash "$VIBE_RUN" --mode implement --model ns-m5 --effort high --repo "$VR" --timeout 30
-[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'namespaced mistral-5-flash alias accepts high effort'
+vibe_rc 0 env VIBE_HOME="$r41_m5_home" STUB_VIBE_MODEL_NAME="mistralai/mistral-5-flash" bash "$VIBE_RUN" --mode implement --model ns-m5 --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'namespaced mistral-5-flash alias accepts high effort and matches populated model_name'
+
+# Round-42: invalid bracketed host and non-ASCII static extra_headers fail closed, while valid IPv6 and ASCII headers pass.
+r42_brk_home="$VB/r42-bad-bracket"; mkdir -p "$r42_brk_home"
+cat > "$r42_brk_home/config.toml" <<'EOF'
+[[providers]]
+name = "badbrk"
+api_base = "https://[v1.foo]/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badbrk"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r42_brk_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r42_hdr_home="$VB/r42-bad-hdr"; mkdir -p "$r42_hdr_home"
+cat > "$r42_hdr_home/config.toml" <<'EOF'
+[[providers]]
+name = "badhdr"
+api_base = "https://example.invalid/v1"
+backend = "generic"
+extra_headers = { "X-Project" = "München" }
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badhdr"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r42_hdr_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r42_ok_home="$VB/r42-ipv6-ok"; mkdir -p "$r42_ok_home"
+cat > "$r42_ok_home/config.toml" <<'EOF'
+[[providers]]
+name = "ipv6gen"
+api_base = "http://[::1]:8080/v1"
+backend = "generic"
+extra_headers = { "X-Project" = "Munchen" }
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "ipv6gen"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$r42_ok_home" STUB_VIBE_MODEL_NAME="mistral-5-0-flash" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'valid bracketed IPv6 host and ASCII extra_headers pass gate'
 
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 

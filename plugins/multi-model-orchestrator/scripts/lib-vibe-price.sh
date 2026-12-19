@@ -756,7 +756,21 @@ def valid_api_base(url_str):
         return False
     if port is not None and not (1 <= port <= 65535):
         return False
-    if ipv4_style_re(host):
+    authority = parts.netloc.rsplit("@", 1)[-1]
+    if "[" in authority or "]" in authority:
+        if not authority.startswith("["):
+            return False
+        end = authority.find("]")
+        if end <= 1:
+            return False
+        rest = authority[end + 1:]
+        if rest and not rest.startswith(":"):
+            return False
+        try:
+            ipaddress.IPv6Address(authority[1:end])
+        except ValueError:
+            return False
+    elif ipv4_style_re(host):
         try:
             ipaddress.IPv4Address(host)
         except ValueError:
@@ -765,6 +779,11 @@ def valid_api_base(url_str):
         try:
             ipaddress.IPv6Address(host)
         except ValueError:
+            return False
+    elif not host.isascii():
+        try:
+            host.encode("idna")
+        except UnicodeError:
             return False
     return True
 def valid_provider(p):
@@ -786,8 +805,18 @@ def valid_provider(p):
             return False
     if "extra_headers" in p:
         eh = p["extra_headers"]
-        if not isinstance(eh, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in eh.items()):
+        if not isinstance(eh, dict):
             return False
+        for k, v in eh.items():
+            if not isinstance(k, str) or header_name_re(k) is None:
+                return False
+            if not isinstance(v, str) or any((ord(ch) < 32 and ch != "\t") or ord(ch) == 127 for ch in v):
+                return False
+            try:
+                k.encode("ascii")
+                v.encode("ascii")
+            except UnicodeEncodeError:
+                return False
     if "env_http_headers" in p:
         ehh = p["env_http_headers"]
         if not isinstance(ehh, dict):

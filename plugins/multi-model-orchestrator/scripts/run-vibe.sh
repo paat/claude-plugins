@@ -114,7 +114,6 @@ case "$model:$effort" in
 esac
 vibe_model_base_matches() {
   local base="$1" got="$2" tail
-  got="${got##*/}"
   got="${got,,}"
   [ "$got" = "$base" ] && return 0
   case "$got" in
@@ -137,6 +136,7 @@ vibe_check_mistral5_effort() {
   shift 2
   case "$eff" in low|high|max) return 0 ;; esac
   for cand in "$@"; do
+    cand="${cand##*/}"
     for base in mistral-5-flash mistral-5-0-flash mistral-flash-5-0 mistral-5-nano mistral-5-0-nano mistral-nano-5-0; do
       if vibe_model_base_matches "$base" "$cand"; then
         printf 'run-vibe: effort %s is rejected by Mistral 5 (model %s); use default, low, high or max\n' "$eff_orig" "$label" >&2
