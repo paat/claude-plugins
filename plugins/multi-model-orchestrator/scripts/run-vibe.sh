@@ -7,8 +7,7 @@
 # loads no project .vibe/ config or hooks. They have no shell and no search: the reviewer
 # is handed the diff and reads files by path. A non-implement leg that changed the
 # repository exits 7.
-# Untrusted advise and review embed root AGENTS.md (whole file, or at most 4096 bytes
-# with the partial last line dropped); implement stays trusted and loads it itself.
+# Untrusted advise and review embed root AGENTS.md (not a symlink; first 4096 bytes); implement stays trusted and loads it itself.
 #
 # Unset passes neither --model nor --thinking, so the installed CLI selects both.
 # Mistral Large 4 (mistral-large-4-0 in the vibe 3.1.3 catalog, or mistral-large-4) takes only
@@ -217,25 +216,15 @@ fi
 cat > "$request_file"
 [ -s "$request_file" ] || { printf 'run-vibe: empty prompt\n' >&2; exit 2; }
 
-# head -c can split a multibyte UTF-8 character. Drop that partial last line, then
-# say the file was capped, so vibe does not reject the prompt as invalid UTF-8.
-vibe_capped_agents_md() {
-  local file="$1" size
-  size="$(wc -c < "$file" | tr -d ' ')"
-  if [ "$size" -gt 4096 ]; then
-    head -c 4096 "$file" | sed '$d'
-    printf '%s\n' '(AGENTS.md truncated at 4096 bytes)'
-  else
-    cat "$file"
-  fi
-}
-
+# Untrusted legs embed root AGENTS.md: vibe ignores it there. A symlink could point
+# outside the checkout. jq turns a character split by the cap into U+FFFD, because
+# vibe rejects a prompt file that is not valid UTF-8.
 vibe_untrusted_agents_md() {
   local file="$1/AGENTS.md"
-  [ -f "$file" ] || return 0
+  [ -f "$file" ] && [ ! -L "$file" ] || return 0
   printf '\n## Project conventions (from AGENTS.md)\n'
-  vibe_capped_agents_md "$file"
-  printf '\n'
+  head -c 4096 "$file" | jq -Rrs .
+  [ "$(wc -c < "$file")" -le 4096 ] || printf '%s\n' '(AGENTS.md truncated at 4096 bytes)'
 }
 
 case "$mode" in

@@ -318,8 +318,8 @@ printf 'x\n' | "${vibe_env[@]}" \
 awk -F '\t' 'NR == 2 {exit !($5 == "vibe" && $9 == 0 && $11 == 2401)} END {if (NR != 2) exit 1}' "$VB/outcomes-null.tsv" \
   || fail "vibe 3.2.7 null export still records usage.total_tokens: $(cat "$VB/outcomes-null.tsv")"
 
-# Untrusted advise/review embed root AGENTS.md. Past 4096 bytes, a multibyte
-# character on the cut is dropped with the partial line. Implement stays trusted.
+# Untrusted advise/review embed root AGENTS.md (not a symlink; first 4096 bytes).
+# A multibyte character split by the cap becomes U+FFFD. Implement stays trusted.
 {
   printf '%s\n' 'VIBE_AGENTS_HEAD_MARKER'
   head -c $((4095 - 24)) /dev/zero | tr '\0' 'A'
@@ -352,6 +352,17 @@ printf 'x\n' | "${vibe_env[@]}" bash "$VIBE_RUN" --mode implement --repo "$VR" -
 exact_line "$VB/calls/call.${vibe_agents_n}.args" '--trust' 'vibe implement keeps --trust when AGENTS.md exists'
 absent "$VB/calls/call.${vibe_agents_n}.prompt" '## Project conventions (from AGENTS.md)' \
   'vibe implement does not embed AGENTS.md'
+# T-001: a symlink to a file outside the checkout must not be embedded.
+printf '%s\n' 'OUTSIDE_SECRET_MARKER' > "$VB/outside-secret.txt"
+rm -f "$VR/AGENTS.md"
+ln -s "$VB/outside-secret.txt" "$VR/AGENTS.md"
+vibe_agents_n="$(find "$VB/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
+printf 'x\n' | "${vibe_env[@]}" bash "$VIBE_RUN" --mode review --repo "$VR" --base HEAD --timeout 30 >/dev/null 2>"$VB/err" \
+  || fail "run-vibe review with symlinked AGENTS.md succeeds: $(cat "$VB/err")"
+absent "$VB/calls/call.${vibe_agents_n}.prompt" 'OUTSIDE_SECRET_MARKER' \
+  'vibe review does not embed a symlinked AGENTS.md outside the repo'
+absent "$VB/calls/call.${vibe_agents_n}.prompt" '## Project conventions (from AGENTS.md)' \
+  'vibe review omits project conventions when AGENTS.md is a symlink'
 git -C "$VR" reset -q --hard HEAD~1
 printf 'two\n' > "$VR/f.txt"
 
