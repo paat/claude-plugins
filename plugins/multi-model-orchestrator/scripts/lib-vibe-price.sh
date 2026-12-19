@@ -159,7 +159,18 @@ if repo_dir:
             break
         cur = parent
 MIGRATED_MODELS = {"mistral-large-4-0-3", "devstral-2"}
-FORBIDDEN_KEYS = ("allowed_models", "compaction_model", "catalog_model_aliases", "default_agent", "agent_paths", "utility_models")
+FORBIDDEN_KEYS = (
+    "allowed_models",
+    "compaction_model",
+    "catalog_model_aliases",
+    "default_agent",
+    "agent_paths",
+    "utility_models",
+    "vibe_base_url",
+)
+# Offline pre-launch gate: validates local files, project overrides, agent profiles,
+# local MDM managed_config.toml, and cached managed_config_cache.json. Vibe has no CLI/config
+# option to disable startup fetches of remote org policies, which are bounded by --max-price 0.
 now_s = int(time.time())
 local_managed = (
     "/Library/Application Support/MistralVibe/managed_config.toml"
@@ -222,6 +233,10 @@ else:
     for key in FORBIDDEN_KEYS:
         if key in doc:
             die_unverified(want, config)
+    if "active_model" in doc:
+        am = doc["active_model"]
+        if not isinstance(am, str) or not am.strip() or am in MIGRATED_MODELS:
+            die_unverified(want, config)
 for flag_key in ("enable_model_catalog", "experimental_enable_model_catalog"):
     if flag_key in doc and not isinstance(doc[flag_key], bool):
         die_unverified(want, config)
@@ -270,7 +285,12 @@ def catalog_entry_base(model):
             return None
     if model.get("provider") not in (None, "mistral"):
         return None
-    if model.get("requires") is not None:
+    req = model.get("requires")
+    if req is None:
+        locked = False
+    elif isinstance(req, dict) and req.get("kind") == "higher_plan":
+        locked = True
+    else:
         return None
     if "parameters" in model and not isinstance(model["parameters"], dict):
         return None
@@ -280,7 +300,7 @@ def catalog_entry_base(model):
             return None
     reasoning = params.get("reasoning") if isinstance(params, dict) else None
     if reasoning is None:
-        return {"thinking": "off", "thinking_levels": list(DEFAULT_THINKING_LEVELS)}
+        return {"thinking": "off", "thinking_levels": list(DEFAULT_THINKING_LEVELS), "locked": locked}
     if not isinstance(reasoning, list):
         die_unverified(want, config)
     cat_levels = []
@@ -297,12 +317,11 @@ def catalog_entry_base(model):
     if not cat_levels:
         cat_levels = ["off"]
     cat_thinking = "high" if "high" in cat_levels else cat_levels[-1]
-    return {"thinking": cat_thinking, "thinking_levels": cat_levels}
+    return {"thinking": cat_thinking, "thinking_levels": cat_levels, "locked": locked}
 
-# Missing catalog is fine. A readable file must be a JSON list (legacy fixtures) or an
-# account-keyed object (vibe 3.2.1: {"<account>": {"payload": {"models": [...]}}}).
-# Any other JSON root is unverified. Per-account reasoning defaults are tracked separately
-# so conflicting account caches fail closed instead of masking an unsupported effort.
+# Missing catalog is fine. Vibe's keyed_json_cache only accepts an account-keyed JSON object
+# (vibe 3.2.1+: {"<account>": {"payload": {"models": [...]}}}); non-object roots are unverified.
+# Per-account reasoning defaults are tracked separately so conflicting caches fail closed.
 catalog_models = []
 catalog_cat_bases = []
 if catalog_enabled and os.path.isfile(catalog) and not os.path.islink(catalog):
@@ -311,12 +330,9 @@ if catalog_enabled and os.path.isfile(catalog) and not os.path.islink(catalog):
             data = json.load(fh)
     except Exception:
         die_unverified(want, config)
-    if isinstance(data, list):
-        entries = data
-    elif isinstance(data, dict):
-        entries = data.values()
-    else:
+    if not isinstance(data, dict):
         die_unverified(want, config)
+    entries = data.values()
     for item in entries:
         payload = item.get("payload") if isinstance(item, dict) else None
         listed = payload.get("models") if isinstance(payload, dict) else None
@@ -478,6 +494,10 @@ if prices[0] != 0 or prices[1] != 0 or prices[2] != 0:
 want_catalog = lookup_catalog(chosen["name"]) or ""
 if has_bad_char(want_catalog):
     die_unverified(want, config)
+for cat_base in catalog_cat_bases:
+    for chk_id in (target, chosen["name"], want_catalog):
+        if chk_id and cat_base.get(chk_id, {}).get("locked"):
+            die_unverified(want, config)
 
 local_thinking = resolve_thinking(chosen)
 view_thinkings = {resolve_thinking({**cat_base.get(target, {}), **chosen}) for cat_base in catalog_cat_bases}

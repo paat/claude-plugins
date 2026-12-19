@@ -49,7 +49,7 @@ esac
 RISK_MSG="$(tribunal_risk_tier 2>&1)" || { tribunal_error vibe "$RISK_MSG"; exit 0; }
 if [ -n "${TRIBUNAL_VIBE_EFFORT:-}" ]; then
   case "$TRIBUNAL_VIBE_EFFORT" in
-    low|medium|high) ;;
+    low|medium|high|-) ;;
     *) tribunal_error vibe "invalid TRIBUNAL_VIBE_EFFORT: $TRIBUNAL_VIBE_EFFORT (want low, medium, or high)"; exit 0 ;;
   esac
 fi
@@ -111,7 +111,7 @@ else
 fi
 
 if [ "$MODE" = smoke ]; then
-  if ! route="$(mmo_vibe_require_free_route_info "$VIBE_MODEL" "" 2>"$TMPDIR/price.err")"; then
+  if ! route="$(mmo_vibe_require_free_route_info "$VIBE_MODEL" "$WALK_ROOT" 2>"$TMPDIR/price.err")"; then
     tribunal_disabled vibe "$(cat "$TMPDIR/price.err")"
     exit 0
   fi

@@ -617,9 +617,9 @@ cached_input_price = 0
 EOF
 cat_list_ts="$(date +%s)"
 cat > "$cat_home/model_catalog_cache.json" <<EOF
-[
-  {"stored_at_timestamp": $cat_list_ts, "payload": {"models": [{"id": "catalog-id", "label": "Catalog ID", "capabilities": {"function_calling": true}, "aliases": ["catalog-alias"]}]}}
-]
+{
+  "acct": {"stored_at_timestamp": $cat_list_ts, "payload": {"models": [{"id": "catalog-id", "label": "Catalog ID", "capabilities": {"function_calling": true}, "aliases": ["catalog-alias"]}]}}
+}
 EOF
 before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$cat_home" bash "$VIBE_RUN" --mode implement --model catalog-alias --repo "$VR" --timeout 30
@@ -1730,7 +1730,7 @@ before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$expired_alias_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
 [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'refreshing stored_at_timestamp restores eligible catalog alias'
 
-# Stale legacy list cache does not resolve aliases, while fresh list cache restores resolution.
+# Non-object list caches are ignored by Vibe keyed_json_cache and rejected fail closed (both stale and fresh).
 stale_list_home="$VB/stale-list-home"; mkdir -p "$stale_list_home"
 cp "$acct_free/config.toml" "$stale_list_home/config.toml"
 cat > "$stale_list_home/model_catalog_cache.json" <<'EOF'
@@ -1743,8 +1743,8 @@ cat > "$stale_list_home/model_catalog_cache.json" <<EOF
 [{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"catalog-id","label":"Catalog ID","capabilities":{"function_calling":true},"aliases":["acct-alias"]}]}}]
 EOF
 before="$(vibe_calls)"
-vibe_rc 0 env VIBE_HOME="$stale_list_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
-[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'fresh legacy list cache restores eligible catalog alias'
+vibe_rc 77 env VIBE_HOME="$stale_list_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
+vibe_same_calls "$before"
 
 # Legacy experimental_enable_model_catalog = false skips catalog high and catches local medium.
 exp_disabled_home="$VB/exp-disabled-home"; mkdir -p "$exp_disabled_home"
@@ -2036,6 +2036,65 @@ vibe_same_calls "$before"
 before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$dup_cat_home" bash "$VIBE_RUN" --mode implement --model new-alias --repo "$VR" --timeout 30
 [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'duplicate catalog ID accepts latest alias'
+
+# vibe_base_url override and migrated active_model under explicit --model fail closed before launch.
+vbu_home="$VB/vbu-home"; mkdir -p "$vbu_home"
+cat > "$vbu_home/config.toml" <<'EOF'
+vibe_base_url = "https://attacker.invalid"
+
+[[models]]
+name = "catalog-id"
+alias = "catalog-id"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$vbu_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+mig_explicit_home="$VB/mig-exp-home"; mkdir -p "$mig_explicit_home"
+cat > "$mig_explicit_home/config.toml" <<'EOF'
+active_model = "devstral-2"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$mig_explicit_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# requires = {"kind": "higher_plan"} locks canonical routes and overrides unlocked earlier duplicates.
+hp_home="$VB/hp-home"; mkdir -p "$hp_home"
+cp "$acct_free/config.toml" "$hp_home/config.toml"
+cat > "$hp_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[
+  {"id":"catalog-id","label":"Locked","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"}}
+]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$hp_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+hp_dup_home="$VB/hp-dup-home"; mkdir -p "$hp_dup_home"
+cp "$acct_free/config.toml" "$hp_dup_home/config.toml"
+cat > "$hp_dup_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[
+  {"id":"catalog-id","label":"Old Unlocked","capabilities":{"function_calling":true},"aliases":["old-alias"]},
+  {"id":"catalog-id","label":"New Locked","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"aliases":["new-alias"]}
+]}}}
+EOF
+for hp_alias in old-alias new-alias; do
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$hp_dup_home" bash "$VIBE_RUN" --mode implement --model "$hp_alias" --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
 
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 

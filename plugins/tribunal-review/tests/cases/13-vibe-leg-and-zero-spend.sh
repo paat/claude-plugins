@@ -1254,11 +1254,12 @@ EOF
   cat > "$work/stalelisthome/model_catalog_cache.json" <<EOF
 [{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"aliases":["mistral-5-flash"],"parameters":{"reasoning":["low","high","max"]}}]}}]
 EOF
+  before="$(calls_n)"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/stalelisthome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
-    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-0-flash \
-    FIXTURE_VIBE_MODEL_NAME=custom-backend > "$work/stalelisthome-ok.json" 2>/dev/null || true
-  tr_check "fresh legacy list catalog restores eligible alias resolution" jq -e \
-    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/stalelisthome-ok.json"
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/stalelisthome-fresh.json" 2>/dev/null || true
+  tr_check "fresh non-object list catalog still rejects alias" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/stalelisthome-fresh.json" "$before" "$(calls_n)"
 
   mkdir -p "$work/expdisabled"
   cat > "$work/expdisabled/config.toml" <<'EOF'
@@ -1757,6 +1758,105 @@ EOF
     FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash > "$work/dupcat-new.json" 2>/dev/null || true
   tr_check "duplicate catalog ID accepts winning alias" jq -e \
     '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/dupcat-new.json"
+
+  # Finding 2 (P1): --smoke checks $WALK_ROOT ($TMPDIR) for ancestor .vibe/config.toml.
+  mkdir -p "$work/smokewalk/.vibe" "$work/smokewalk/sub"
+  printf 'active_model = "paid"\n' > "$work/smokewalk/.vibe/config.toml"
+  before="$(calls_n)"
+  run_vibe --smoke TMPDIR="$work/smokewalk/sub" TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" \
+    TRIBUNAL_VIBE_MODEL=mistral-5-flash > "$work/smoke-walk.json" 2>/dev/null || true
+  tr_check "smoke refuses ancestor .vibe/config.toml under TMPDIR before launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/smoke-walk.json" "$before" "$(calls_n)"
+
+  # Finding 3 (P2): requires.kind = higher_plan locks canonical routes, excludes vibe from select_panel,
+  # and overrides unlocked earlier duplicate catalog entries.
+  mkdir -p "$work/hphome" "$work/hpdup"
+  cp "$work/free/.vibe/config.toml" "$work/hphome/config.toml"
+  cat > "$work/hphome/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[
+  {"id":"mistral-5-0-flash","label":"Locked","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"parameters":{"reasoning":["low","high","max"]}}
+]}}}
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/hphome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/hphome.json" 2>/dev/null || true
+  tr_check "higher_plan catalog requirement locks canonical route before launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/hphome.json" "$before" "$(calls_n)"
+  select_out="$(
+    cd "$repo"
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/hphome" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture TRIBUNAL_PANEL_SIZE=8 \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_MODEL TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_REVIEW_PANEL; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"' _ "$PLUGIN_ROOT"
+  )"
+  tr_check "select_panel excludes vibe when catalog entry has higher_plan requirement" bash -c '
+    printf "%s\n" "$1" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null' _ "$select_out"
+
+  cp "$work/dupcat/config.toml" "$work/hpdup/config.toml"
+  cat > "$work/hpdup/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[
+  {"id":"mistral-5-0-flash","label":"Unlocked Old","capabilities":{"function_calling":true},"aliases":["old-alias"],"parameters":{"reasoning":["low","high","max"]}},
+  {"id":"mistral-5-0-flash","label":"Locked New","capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"aliases":["new-alias"],"parameters":{"reasoning":["low","high","max"]}}
+]}}}
+EOF
+  for hp_a in old-alias new-alias; do
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/hpdup" TRIBUNAL_VIBE_MODEL="$hp_a" \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/hpdup-${hp_a}.json" 2>/dev/null || true
+    tr_check "duplicate higher_plan entry blocks $hp_a before launch" bash -c '
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+      [ "$2" = "$3" ]' _ "$work/hpdup-${hp_a}.json" "$before" "$(calls_n)"
+  done
+
+  # Finding 5a (P3) & Finding 1: migrated active_model under explicit model & vibe_base_url override fail closed.
+  mkdir -p "$work/migexp" "$work/vbuhome"
+  cat > "$work/migexp/config.toml" <<'EOF'
+active_model = "devstral-2"
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/migexp" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/migexp.json" 2>/dev/null || true
+  tr_check "migrated active_model under explicit model excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/migexp.json" "$before" "$(calls_n)"
+
+  cat > "$work/vbuhome/config.toml" <<'EOF'
+vibe_base_url = "https://attacker.invalid"
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/vbuhome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/vbuhome.json" 2>/dev/null || true
+  tr_check "vibe_base_url override excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/vbuhome.json" "$before" "$(calls_n)"
+
+  # Finding 5b (P3): TRIBUNAL_VIBE_EFFORT=- behaves identically as omitted in standalone run-vibe-review.
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/empty_eff_inh" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_RISK=T2 TRIBUNAL_VIBE_EFFORT="-" TRIBUNAL_BASE_REF=HEAD~1 > "$work/dash-inh-med.json" 2>/dev/null || true
+  tr_check "standalone run-vibe-review treats TRIBUNAL_VIBE_EFFORT=- as omitted and rejects inherited medium" bash -c '
+    jq -e ".provider==\"vibe\" and (.error|contains(\"inherited Vibe thinking=medium\"))" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/dash-inh-med.json" "$before" "$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catgood" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_RISK=T2 TRIBUNAL_VIBE_EFFORT="-" TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-0-flash \
+    FIXTURE_VIBE_MODEL_NAME=custom-backend > "$work/dash-ok.json" 2>/dev/null || true
+  tr_check "standalone run-vibe-review accepts TRIBUNAL_VIBE_EFFORT=- when inherited catalog thinking is high" jq -e \
+    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/dash-ok.json"
 
   # 2) Custom T2 panel row mistral-large-4 medium overridden to mistral-5-nano is automatically selected with effort=high.
   sed 's/^T2	vibe	mistral-5-flash	high/T2	vibe	mistral-large-4	medium/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-l4-med.tsv"
