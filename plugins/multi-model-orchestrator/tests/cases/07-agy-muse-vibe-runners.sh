@@ -1838,5 +1838,139 @@ before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$legacy_bad_home" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --repo "$VR" --timeout 30
 vibe_same_calls "$before"
 
+# Agent profiles (default_agent, agent_paths, $VIBE_HOME/agents/*.toml, <repo>/.vibe/agents/*.toml) fail closed before launch.
+prof_key_home="$VB/prof-key-home"; mkdir -p "$prof_key_home"
+cat > "$prof_key_home/config.toml" <<'EOF'
+default_agent = "custom"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$prof_key_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+agent_paths_home="$VB/agent-paths-home"; mkdir -p "$agent_paths_home"
+cat > "$agent_paths_home/config.toml" <<'EOF'
+agent_paths = ["/tmp/custom-agents"]
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$agent_paths_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+prof_dir_home="$VB/prof-dir-home"; mkdir -p "$prof_dir_home/agents"
+cp "$acct_free/config.toml" "$prof_dir_home/config.toml"
+printf 'thinking = "medium"\n' > "$prof_dir_home/agents/default.toml"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$prof_dir_home" bash "$VIBE_RUN" --mode implement --model custom-free --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+mkdir -p "$VR/.vibe/agents"
+printf 'compaction_model = "mistral-large-4"\n' > "$VR/.vibe/agents/default.toml"
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$acct_free" bash "$VIBE_RUN" --mode implement --model custom-free --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+rm -rf "$VR/.vibe"
+
+# Malformed provider or thinking_levels on any row (even unselected or paired with thinking="high") fail closed.
+bad_unsel_prov="$VB/bad-unsel-prov"; mkdir -p "$bad_unsel_prov"
+cat > "$bad_unsel_prov/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-0-nano"
+alias = "other-free"
+provider = 123
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$bad_unsel_prov" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+bad_sel_levels="$VB/bad-sel-levels"; mkdir -p "$bad_sel_levels"
+cat > "$bad_sel_levels/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+thinking = "high"
+thinking_levels = 123
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$bad_sel_levels" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+bad_unsel_levels="$VB/bad-unsel-levels"; mkdir -p "$bad_unsel_levels"
+cat > "$bad_unsel_levels/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-5-0-nano"
+alias = "other-free"
+provider = "mistral"
+thinking_levels = 123
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$bad_unsel_levels" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+# Catalog entries rejected by Vibe schema (max_context_length=0, parameters.temperature=[]) must not authorize aliases,
+# whereas valid max_context_length + parameters.temperature + dropped invalid auto_compact_threshold=0 succeed.
+for bad_cat_json in \
+  '{"id":"catalog-id","label":"Zero Ctx","max_context_length":0,"capabilities":{"function_calling":true},"aliases":["acct-alias"]}' \
+  '{"id":"catalog-id","label":"Bad Temp","capabilities":{"function_calling":true},"parameters":{"temperature":[]},"aliases":["acct-alias"]}'
+do
+  bcat_home="$(mktemp -d "$VB/badcat.XXXXXX")"
+  cp "$acct_free/config.toml" "$bcat_home/config.toml"
+  cat > "$bcat_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[$bad_cat_json]}}}
+EOF
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$bcat_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
+good_cat_home="$VB/good-cat-home"; mkdir -p "$good_cat_home"
+cp "$acct_free/config.toml" "$good_cat_home/config.toml"
+cat > "$good_cat_home/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_now,"payload":{"models":[{"id":"catalog-id","label":"Valid","max_context_length":128000,"capabilities":{"function_calling":true},"parameters":{"temperature":0.2,"auto_compact_threshold":0},"aliases":["acct-alias"]}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$good_cat_home" bash "$VIBE_RUN" --mode implement --model acct-alias --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'valid max_context_length/temperature with dropped auto_compact_threshold=0 succeeds'
+
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 

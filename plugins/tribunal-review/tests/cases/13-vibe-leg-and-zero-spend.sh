@@ -1487,6 +1487,168 @@ EOF
   git -C "$repo" checkout -q "$orig_branch"
   git -C "$repo" branch -q -D feature-vibe-preflight
 
+  # Agent profiles (default_agent, agent_paths, $VIBE_HOME/agents/*.toml, <repo>/.vibe/agents/*.toml) fail closed before launch.
+  mkdir -p "$work/profkey" "$work/profpaths" "$work/profdir/agents"
+  cat > "$work/profkey/config.toml" <<'EOF'
+default_agent = "custom"
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/profkey" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/profkey.json" 2>/dev/null || true
+  tr_check "default_agent profile setting excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/profkey.json" "$before" "$(calls_n)"
+
+  cat > "$work/profpaths/config.toml" <<'EOF'
+agent_paths = ["/tmp/custom-agents"]
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/profpaths" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/profpaths.json" 2>/dev/null || true
+  tr_check "agent_paths setting excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/profpaths.json" "$before" "$(calls_n)"
+
+  free_vibe_config "$work/profdir/config.toml"
+  printf 'thinking = "medium"\n' > "$work/profdir/agents/default.toml"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/profdir" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/profdir.json" 2>/dev/null || true
+  tr_check "user agents/*.toml profile excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/profdir.json" "$before" "$(calls_n)"
+
+  mkdir -p "$repo/.vibe/agents"
+  printf 'compaction_model = "mistral-large-4"\n' > "$repo/.vibe/agents/default.toml"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/profrepo.json" 2>/dev/null || true
+  tr_check "project .vibe/agents/*.toml profile excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/profrepo.json" "$before" "$(calls_n)"
+  rm -rf "$repo/.vibe"
+
+  # Malformed provider or thinking_levels across all rows fail closed before launch.
+  mkdir -p "$work/badunselprov" "$work/badselflvls"
+  cat > "$work/badunselprov/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+[[models]]
+name = "mistral-5-0-nano"
+alias = "other-free"
+provider = 123
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/badunselprov" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/badunselprov.json" 2>/dev/null || true
+  tr_check "unselected row with non-string provider excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/badunselprov.json" "$before" "$(calls_n)"
+
+  cat > "$work/badselflvls/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+thinking = "high"
+thinking_levels = 123
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/badselflvls" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/badselflvls.json" 2>/dev/null || true
+  tr_check "selected row with thinking=high and bad thinking_levels excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/badselflvls.json" "$before" "$(calls_n)"
+
+  # Catalog entries discarded by Vibe schema (max_context_length=0, parameters.temperature=[]) do not authorize aliases.
+  for cat_case in 'zero_ctx:{"id":"mistral-5-0-flash","label":"Zero Ctx","max_context_length":0,"capabilities":{"function_calling":true},"aliases":["mistral-5-flash"]}' \
+    'bad_temp:{"id":"mistral-5-0-flash","label":"Bad Temp","capabilities":{"function_calling":true},"parameters":{"temperature":[]},"aliases":["mistral-5-flash"]}'; do
+    cname="${cat_case%%:*}"; cjson="${cat_case#*:}"
+    mkdir -p "$work/catrej_${cname}"
+    cp "$work/catcustomhome/config.toml" "$work/catrej_${cname}/config.toml"
+    cat > "$work/catrej_${cname}/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[$cjson]}}}
+EOF
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catrej_${cname}" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/catrej_${cname}.json" 2>/dev/null || true
+    tr_check "invalid catalog entry ($cname) does not authorize alias" bash -c '
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+      [ "$2" = "$3" ]' _ "$work/catrej_${cname}.json" "$before" "$(calls_n)"
+  done
+
+  mkdir -p "$work/catgood"
+  cp "$work/catcustomhome/config.toml" "$work/catgood/config.toml"
+  cat > "$work/catgood/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Valid","max_context_length":128000,"capabilities":{"function_calling":true},"parameters":{"temperature":0.2,"auto_compact_threshold":0,"reasoning":["low","high","max"]},"aliases":["mistral-5-flash"]}]}}}
+EOF
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catgood" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-0-flash \
+    FIXTURE_VIBE_MODEL_NAME=custom-backend > "$work/catgood.json" 2>/dev/null || true
+  tr_check "valid catalog entry with auto_compact_threshold=0 authorizes alias" jq -e \
+    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/catgood.json"
+
+  # Panel selection vs execution effort parity:
+  # 1) Explicitly empty TRIBUNAL_VIBE_EFFORT="" omits --thinking at execution, so inherited thinking=medium excludes vibe automatically.
+  select_out="$(
+    cd "$repo"
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/inhthinking" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_VIBE_MODEL=mistral-5-0-flash TRIBUNAL_VIBE_EFFORT="" \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS TRIBUNAL_PANEL_SIZE TRIBUNAL_REVIEW_PANEL; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do [ -n "$leg" ] && printf "BACKUP %s\n" "$leg"; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+  )"
+  tr_check "select_panel excludes vibe when TRIBUNAL_VIBE_EFFORT is explicitly empty and inherited thinking=medium" bash -c '
+    printf "%s\n" "$1" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+    ! printf "%s\n" "$1" | grep -qx "BACKUP vibe"' _ "$select_out"
+
+  # 2) Custom T2 panel row mistral-large-4 medium overridden to mistral-5-nano is automatically selected with effort=high.
+  sed 's/^T2	vibe	mistral-5-flash	high/T2	vibe	mistral-large-4	medium/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-l4-med.tsv"
+  mkdir -p "$work/nanomed"
+  cat > "$work/nanomed/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-nano"
+alias = "mistral-5-nano"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  select_out="$(
+    cd "$repo"
+    env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/nanomed" MISTRAL_API_KEY=fixture \
+      DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+      TRIBUNAL_REVIEW_PANEL="$work/panel-l4-med.tsv" TRIBUNAL_VIBE_MODEL=mistral-5-nano TRIBUNAL_PANEL_SIZE=8 \
+      bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; printf "EFF %s\n" "${TRIBUNAL_VIBE_EFFORT:-unset}"' _ "$PLUGIN_ROOT"
+  )"
+  tr_check "select_panel automatically selects T2 large-4 medium overridden to mistral-5-nano with effort=high" bash -c '
+    printf "%s\n" "$1" | sed -n "s/^PANEL //p" | jq -e "any(.[]; .provider==\"vibe\" and .model==\"mistral-5-nano\" and .effort==\"high\")" >/dev/null &&
+    printf "%s\n" "$1" | grep -qx "EFF high"' _ "$select_out"
+
   plugin="$work/plugin"; collection="$work/collection"
   mkdir -p "$plugin/scripts" "$plugin/schemas" "$plugin/.claude-plugin" "$plugin/integrity" "$work/gh"
   cp "$PLUGIN_ROOT/scripts/collect-review-evidence.sh" "$PLUGIN_ROOT/scripts/"collector-*.sh "$plugin/scripts/"

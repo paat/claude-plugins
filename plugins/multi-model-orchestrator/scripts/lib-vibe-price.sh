@@ -38,7 +38,7 @@ mmo_vibe_project_config() {
 # argv: requested-model home. Exit 0 when the last matching [[models]] row is numerically free.
 # shellcheck disable=SC2016
 read -r -d '' MMO_VIBE_PRICE_PY <<'PY' || true
-import json, os, re, sys, time
+import json, math, os, re, sys, time
 
 def die_unverified(model, config):
     sys.stderr.write(
@@ -61,7 +61,7 @@ def die_paid(model, inp, out, cached):
     raise SystemExit(1)
 
 def as_num(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None
     return value
 
@@ -116,36 +116,55 @@ def load_doc(path, model):
         die_unverified(model, path)
     return doc
 
+def check_toml_dir(path, err_want, allow_dotfiles=False):
+    if not os.path.lexists(path):
+        return
+    if os.path.islink(path) or not os.path.isdir(path):
+        die_unverified(err_want, path)
+    try:
+        entries = os.listdir(path)
+    except OSError:
+        die_unverified(err_want, path)
+    for name in entries:
+        full = os.path.join(path, name)
+        if os.path.islink(full) or (
+            name.endswith(".toml") and (allow_dotfiles or not name.startswith("."))
+        ):
+            die_unverified(err_want, full)
+
 name_ok = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*").fullmatch
 requested, home = sys.argv[1], sys.argv[2]
 emit_route = len(sys.argv) > 3 and sys.argv[3] == "--print-route"
+repo_dir = sys.argv[4] if len(sys.argv) > 4 else ""
 env_file = os.path.join(home, ".env")
 if dotenv_blocks(env_file):
     die_unverified(requested, env_file)
 config = os.path.join(home, "config.toml")
 catalog = os.path.join(home, "model_catalog_cache.json")
+err_want = "default" if requested == "default" else requested
 if not trusted(config, False):
-    die_unverified("default" if requested == "default" else requested, config)
-config_d = os.path.join(home, "config.d")
-if os.path.lexists(config_d):
-    err_want = "default" if requested == "default" else requested
-    if os.path.islink(config_d) or not os.path.isdir(config_d):
-        die_unverified(err_want, config_d)
-    try:
-        entries_d = os.listdir(config_d)
-    except OSError:
-        die_unverified(err_want, config_d)
-    for name_d in entries_d:
-        if (not name_d.startswith(".") and name_d.endswith(".toml")) or os.path.islink(
-            os.path.join(config_d, name_d)
-        ):
-            die_unverified(err_want, os.path.join(config_d, name_d))
+    die_unverified(err_want, config)
+check_toml_dir(os.path.join(home, "config.d"), err_want, allow_dotfiles=False)
+check_toml_dir(os.path.join(home, "agents"), err_want, allow_dotfiles=True)
+if repo_dir:
+    user_agents = os.path.join(home, "agents")
+    user_agents_real = os.path.realpath(user_agents) if os.path.lexists(user_agents) else os.path.abspath(user_agents)
+    cur = os.path.realpath(repo_dir)
+    while True:
+        proj_agents = os.path.join(cur, ".vibe", "agents")
+        if os.path.lexists(proj_agents) and os.path.realpath(proj_agents) != user_agents_real:
+            check_toml_dir(proj_agents, err_want, allow_dotfiles=True)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
 MIGRATED_MODELS = {"mistral-large-4-0-3", "devstral-2"}
+FORBIDDEN_KEYS = ("allowed_models", "compaction_model", "catalog_model_aliases", "default_agent", "agent_paths")
 if requested == "default":
     doc = load_doc(config, "default")
     # get_active_model falls back to the default allowed model when the pin is not listed.
-    # compaction_model can redirect compaction calls; user catalog_model_aliases alters alias merging.
-    for key in ("allowed_models", "compaction_model", "catalog_model_aliases"):
+    # compaction_model can redirect compaction calls; catalog_model_aliases/agents alter model resolution.
+    for key in FORBIDDEN_KEYS:
         if key in doc:
             die_unverified("default", config)
     want = doc.get("active_model")
@@ -158,7 +177,7 @@ else:
     if name_ok(want) is None or want in MIGRATED_MODELS:
         die_unverified(requested, config)
     doc = load_doc(config, want)
-    for key in ("allowed_models", "compaction_model", "catalog_model_aliases"):
+    for key in FORBIDDEN_KEYS:
         if key in doc:
             die_unverified(want, config)
 for flag_key in ("enable_model_catalog", "experimental_enable_model_catalog"):
@@ -192,9 +211,21 @@ def catalog_entry_base(model):
         raw_aliases = model["aliases"]
         if not isinstance(raw_aliases, list) or any(not isinstance(a, str) for a in raw_aliases):
             return None
+    for opt_s in ("description", "publisher", "group"):
+        if opt_s in model and model[opt_s] is not None and not isinstance(model[opt_s], str):
+            return None
+    if "recommended" in model and not isinstance(model["recommended"], bool):
+        return None
+    if "max_context_length" in model and model["max_context_length"] is not None:
+        mcl = model["max_context_length"]
+        if isinstance(mcl, bool) or not isinstance(mcl, int) or mcl < 1:
+            return None
     caps = model.get("capabilities")
     if not isinstance(caps, dict) or caps.get("function_calling") is not True:
         return None
+    for cap_k in ("completion_chat", "vision"):
+        if cap_k in caps and not isinstance(caps[cap_k], bool):
+            return None
     if model.get("provider") not in (None, "mistral"):
         return None
     if model.get("requires") is not None:
@@ -202,6 +233,9 @@ def catalog_entry_base(model):
     if "parameters" in model and not isinstance(model["parameters"], dict):
         return None
     params = model.get("parameters")
+    if isinstance(params, dict) and "temperature" in params and params["temperature"] is not None:
+        if as_num(params["temperature"]) is None:
+            return None
     reasoning = params.get("reasoning") if isinstance(params, dict) else None
     if reasoning is None:
         return {"thinking": "off", "thinking_levels": list(DEFAULT_THINKING_LEVELS)}
@@ -288,15 +322,56 @@ configured = doc.get("models")
 if configured is not None and not isinstance(configured, list):
     die_unverified(want, config)
 
+def resolve_thinking(merged):
+    explicit = None
+    if "thinking" in merged:
+        raw_thinking = merged["thinking"]
+        if not isinstance(raw_thinking, str) or not raw_thinking.strip() or has_bad_char(raw_thinking):
+            die_unverified(want, config)
+        explicit = std_level(raw_thinking)
+    levels_default = ""
+    if "thinking_levels" in merged:
+        raw_levels = merged["thinking_levels"]
+        if not isinstance(raw_levels, list):
+            die_unverified(want, config)
+        levels = []
+        seen_lvls = set()
+        for lvl in raw_levels:
+            if not isinstance(lvl, str) or not lvl.strip() or has_bad_char(lvl):
+                die_unverified(want, config)
+            norm = std_level(lvl)
+            if norm not in seen_lvls:
+                seen_lvls.add(norm)
+                levels.append(norm)
+        if not levels:
+            levels = ["off"]
+        if seen_lvls != DEFAULT_THINKING_LEVELS:
+            levels_default = "high" if "high" in levels else levels[-1]
+    return explicit if explicit is not None else levels_default
+
 def row_key(row):
     if not isinstance(row, dict) or not ({"name", "provider"} <= row.keys()):
         die_unverified(want, config)
     row_name = row.get("name")
-    if not isinstance(row_name, str) or not row_name.strip() or row_name in MIGRATED_MODELS:
+    if (
+        not isinstance(row_name, str)
+        or not row_name.strip()
+        or has_bad_char(row_name)
+        or row_name in MIGRATED_MODELS
+    ):
         die_unverified(want, config)
+    row_provider = row.get("provider")
+    if not isinstance(row_provider, str) or not row_provider.strip() or has_bad_char(row_provider):
+        die_unverified(want, config)
+    resolve_thinking(row)
     if "alias" in row:
         alias = row.get("alias")
-        if not isinstance(alias, str) or not alias.strip() or alias in MIGRATED_MODELS:
+        if (
+            not isinstance(alias, str)
+            or not alias.strip()
+            or has_bad_char(alias)
+            or alias in MIGRATED_MODELS
+        ):
             die_unverified(want, config)
         return alias
     return row_name
@@ -359,32 +434,6 @@ want_catalog = lookup_catalog(chosen["name"]) or ""
 if has_bad_char(want_catalog):
     die_unverified(want, config)
 
-def resolve_thinking(merged):
-    if "thinking" in merged:
-        raw_thinking = merged["thinking"]
-        if not isinstance(raw_thinking, str) or not raw_thinking.strip() or has_bad_char(raw_thinking):
-            die_unverified(want, config)
-        return std_level(raw_thinking)
-    if "thinking_levels" in merged:
-        raw_levels = merged["thinking_levels"]
-        if not isinstance(raw_levels, list):
-            die_unverified(want, config)
-        levels = []
-        seen_lvls = set()
-        for lvl in raw_levels:
-            if not isinstance(lvl, str) or not lvl.strip() or has_bad_char(lvl):
-                die_unverified(want, config)
-            norm = std_level(lvl)
-            if norm not in seen_lvls:
-                seen_lvls.add(norm)
-                levels.append(norm)
-        if not levels:
-            levels = ["off"]
-        if seen_lvls != DEFAULT_THINKING_LEVELS:
-            return "high" if "high" in levels else levels[-1]
-        return ""
-    return ""
-
 local_thinking = resolve_thinking(chosen)
 view_thinkings = {resolve_thinking({**cat_base.get(target, {}), **chosen}) for cat_base in catalog_cat_bases}
 if local_thinking:
@@ -412,7 +461,7 @@ _mmo_vibe_check_free_route() {
       "$requested" "$config" >&2
     return 1
   fi
-  python3 -I -c "$MMO_VIBE_PRICE_PY" "$requested" "$home" "$emit_flag" || return 1
+  python3 -I -c "$MMO_VIBE_PRICE_PY" "$requested" "$home" "$emit_flag" "$repo_dir" || return 1
 }
 
 # Resolve the effective model and refuse unless the last matching [[models]] row is explicitly free.
