@@ -1864,6 +1864,145 @@ EOF
   vibe_same_calls "$before"
 done
 
+# Round-39: custom Mistral endpoints require enable_model_catalog=false, other-account 1M catalog cannot authorize 300k output,
+# vertex/bedrock adapter prerequisites, max_resident_sessions=-1, and vision_model adapter errors fail closed.
+r39_cust_on="$VB/r39-cust-cat-on"; mkdir -p "$r39_cust_on"
+cat > "$r39_cust_on/config.toml" <<'EOF'
+[[providers]]
+name = "mistral"
+api_base = "http://127.0.0.1:8080/v1"
+backend = "mistral"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r39_cust_on" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r39_cust_off="$VB/r39-cust-cat-off"; mkdir -p "$r39_cust_off"
+cat > "$r39_cust_off/config.toml" <<'EOF'
+enable_model_catalog = false
+
+[[providers]]
+name = "mistral"
+api_base = "http://127.0.0.1:8080/v1"
+backend = "mistral"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$r39_cust_off" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'custom Mistral endpoint succeeds when enable_model_catalog=false'
+
+r39_other_1m="$VB/r39-other-1m"; mkdir -p "$r39_other_1m"
+cat > "$r39_other_1m/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+max_output_tokens = 300000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+cat > "$r39_other_1m/model_catalog_cache.json" <<EOF
+{"other-acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"1M Cat","max_context_length":1048576,"capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r39_other_1m" bash "$VIBE_RUN" --mode implement --model mistral-5-0-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+for r39_tag in vertex_noproj bedrock_nopath resident_neg vision_chat; do
+  r39_home="$VB/r39-$r39_tag"; mkdir -p "$r39_home"
+  case "$r39_tag" in
+    vertex_noproj)
+      cat > "$r39_home/config.toml" <<'EOF'
+[[providers]]
+name = "vtx"
+api_base = "https://us-central1-aiplatform.googleapis.com"
+backend = "generic"
+api_style = "vertex-anthropic"
+region = "us-central1"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "vtx"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+      ;;
+    bedrock_nopath)
+      cat > "$r39_home/config.toml" <<'EOF'
+[[providers]]
+name = "bdr"
+api_base = "https://bedrock-runtime.us-east-1.amazonaws.com"
+backend = "generic"
+api_style = "bedrock-anthropic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "bdr"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+      ;;
+    resident_neg)
+      cat > "$r39_home/config.toml" <<'EOF'
+max_resident_sessions = -1
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+      ;;
+    vision_chat)
+      cat > "$r39_home/config.toml" <<'EOF'
+[[providers]]
+name = "badvis"
+api_base = "http://127.0.0.1:8080/v1"
+backend = "generic"
+api_style = "openai-chat"
+
+[vision_model]
+name = "vis-m"
+provider = "badvis"
+supports_images = true
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+      ;;
+  esac
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$r39_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+done
+
 # User-configured catalog_model_aliases must fail closed before launch without any partial rows.
 cat_map_override="$VB/cat-map-override"; mkdir -p "$cat_map_override"
 cat > "$cat_map_override/config.toml" <<'EOF'

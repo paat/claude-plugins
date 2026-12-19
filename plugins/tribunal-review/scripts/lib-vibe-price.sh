@@ -38,7 +38,7 @@ mmo_vibe_project_config() {
 # argv: requested-model home. Exit 0 when the last matching [[models]] row is numerically free.
 # shellcheck disable=SC2016
 read -r -d '' MMO_VIBE_PRICE_PY <<'PY' || true
-import decimal, json, math, os, re, sys, time
+import decimal, json, math, os, re, sys, time, urllib.parse
 
 def die_unverified(model, config):
     sys.stderr.write(
@@ -703,9 +703,42 @@ chosen = by_key[target]
 # vibe DEFAULT_PROVIDERS are mistral and llamacpp. Every [[providers]] entry
 # is validated by VibeConfigSchema (ProviderConfig); any malformed entry prevents config load.
 GENERIC_API_STYLES = ("openai", "reasoning", "openai-responses", "anthropic", "vertex-anthropic", "bedrock-anthropic")
-def adapter_supported(p_backend, p_style):
-    return p_backend == "mistral" or (p_backend == "generic" and p_style in GENERIC_API_STYLES)
-configured_providers = {"mistral": ("mistral", "openai"), "llamacpp": ("generic", "openai")}
+PUBLIC_MISTRAL_HOSTS = ("api.mistral.ai", "api.eu.mistral.ai", "api.us.mistral.ai")
+BEDROCK_REGIONAL_HOST_RE = re.compile(r"^bedrock-runtime(?:-fips)?\.([a-z0-9-]+)\.amazonaws\.com$").fullmatch
+def is_public_mistral_api(api_base):
+    try:
+        parts = urllib.parse.urlsplit(api_base.strip())
+    except ValueError:
+        return False
+    netloc = parts.netloc.lower().removesuffix(":443")
+    return parts.scheme == "https" and netloc in PUBLIC_MISTRAL_HOSTS
+def adapter_supported(p_backend, p_style, p_base, p_proj, p_reg):
+    if p_backend == "mistral":
+        return True
+    if p_backend != "generic" or p_style not in GENERIC_API_STYLES:
+        return False
+    if p_style == "vertex-anthropic":
+        return bool(p_proj) and bool(p_reg)
+    if p_style == "bedrock-anthropic":
+        try:
+            parts = urllib.parse.urlsplit(p_base.rstrip("/"))
+        except ValueError:
+            return False
+        host = parts.hostname or ""
+        m = BEDROCK_REGIONAL_HOST_RE(host)
+        host_region = m.group(1) if m else None
+        if m and parts.path != "/anthropic":
+            return False
+        if p_reg:
+            if host_region is not None and host_region != p_reg:
+                return False
+            return True
+        return host_region is not None
+    return True
+configured_providers = {
+    "mistral": ("mistral", "openai", "https://api.mistral.ai/v1", "", ""),
+    "llamacpp": ("generic", "openai", "http://127.0.0.1:8080/v1", "", ""),
+}
 raw_providers = doc.get("providers")
 header_name_re = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+").fullmatch
 env_var_re = re.compile(r"[A-Za-z_][A-Za-z0-9_]*").fullmatch
@@ -755,7 +788,17 @@ if raw_providers is not None:
     for p in raw_providers:
         if not valid_provider(p):
             die_unverified(want, config)
-        configured_providers[p["name"]] = (p.get("backend", "generic"), p.get("api_style", "openai"))
+        configured_providers[p["name"]] = (
+            p.get("backend", "generic"),
+            p.get("api_style", "openai"),
+            p["api_base"],
+            p.get("project_id", ""),
+            p.get("region", ""),
+        )
+if catalog_enabled:
+    for p_backend, _ps, p_base, _pp, _pr in configured_providers.values():
+        if p_backend == "mistral" and not is_public_mistral_api(p_base):
+            die_unverified(want, config)
 if "vision_model" in doc:
     vm = doc["vision_model"]
     row_key(vm)
@@ -823,16 +866,14 @@ if "max_context_length" in chosen:
         die_unverified(want, config)
     eff_windows = {chosen["max_context_length"]}
 else:
-    eff_windows = set()
     fallback_win = 1048576 if chosen["name"].lower() in ("mistral-large-4", "mistral-large-4-0") else DEFAULT_CONTEXT_WINDOW
+    eff_windows = {fallback_win}
     for cat_base in catalog_cat_bases:
         cv = cat_base.get(target, {}).get("max_context_length")
         if cv is not None:
             if cv < MINIMUM_CONTEXT_WINDOW:
                 die_unverified(want, config)
             eff_windows.add(cv)
-        else:
-            eff_windows.add(fallback_win)
 if "max_output_tokens" in chosen:
     mot = chosen["max_output_tokens"]
     if any(mot >= w for w in eff_windows):

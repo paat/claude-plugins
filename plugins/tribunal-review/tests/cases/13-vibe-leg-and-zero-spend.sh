@@ -2981,6 +2981,181 @@ EOF
       [ "$7" = "$8" ]' _ "$select_r38" "$pf_r38_act" "$work/pf-r38-act-$r38_tag.err" "$pf_r38_bak" "$work/pf-r38-bak-$r38_tag.err" "$work/r38-$r38_tag.json" "$before" "$(calls_n)"
   done
 
+  # Round-39: custom Mistral endpoint catalog states, uncached fallback on 1M other-acct cache,
+  # vertex/bedrock adapter prerequisites, max_resident_sessions=-1, and vision_model adapter errors.
+  for r39_tag in cust_cat_on other_1m_300k vertex_noproj bedrock_nopath resident_neg vision_chat; do
+    mkdir -p "$work/r39-$r39_tag"
+    r39_model=mistral-5-flash
+    case "$r39_tag" in
+      cust_cat_on)
+        cat > "$work/r39-$r39_tag/config.toml" <<'EOF'
+[[providers]]
+name = "mistral"
+api_base = "http://127.0.0.1:8080/v1"
+backend = "mistral"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      other_1m_300k)
+        r39_model=mistral-5-0-flash
+        cat > "$work/r39-$r39_tag/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+max_output_tokens = 300000
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        cat > "$work/r39-$r39_tag/model_catalog_cache.json" <<EOF
+{"other-acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"1M Cat","max_context_length":1048576,"capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+        ;;
+      vertex_noproj)
+        cat > "$work/r39-$r39_tag/config.toml" <<'EOF'
+[[providers]]
+name = "vtx"
+api_base = "https://us-central1-aiplatform.googleapis.com"
+backend = "generic"
+api_style = "vertex-anthropic"
+region = "us-central1"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "vtx"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      bedrock_nopath)
+        cat > "$work/r39-$r39_tag/config.toml" <<'EOF'
+[[providers]]
+name = "bdr"
+api_base = "https://bedrock-runtime.us-east-1.amazonaws.com"
+backend = "generic"
+api_style = "bedrock-anthropic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "bdr"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      resident_neg)
+        cat > "$work/r39-$r39_tag/config.toml" <<'EOF'
+max_resident_sessions = -1
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      vision_chat)
+        cat > "$work/r39-$r39_tag/config.toml" <<'EOF'
+[[providers]]
+name = "badvis"
+api_base = "http://127.0.0.1:8080/v1"
+backend = "generic"
+api_style = "openai-chat"
+
+[vision_model]
+name = "vis-m"
+provider = "badvis"
+supports_images = true
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+    esac
+    select_r39="$(
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r39-$r39_tag" MISTRAL_API_KEY=fixture \
+        DEEPSEEK_API_KEY=fixture XAI_API_KEY=fixture GEMINI_API_KEY=fixture \
+        TRIBUNAL_VIBE_MODEL="$r39_model" \
+        bash -c '. "$1/scripts/lib.sh"; unset TRIBUNAL_VIBE TRIBUNAL_VIBE_MODEL TRIBUNAL_VIBE_EFFORT TRIBUNAL_CODEX TRIBUNAL_CLAUDE TRIBUNAL_GROK TRIBUNAL_MUSE TRIBUNAL_DEEPSEEK TRIBUNAL_GEMINI TRIBUNAL_QWEN TRIBUNAL_PANEL_SELECTED TRIBUNAL_BACKUP_LEGS; tribunal_select_panel; printf "PANEL %s\n" "$TRIBUNAL_SELECTED_PANEL_JSON"; while IFS= read -r leg; do [ -n "$leg" ] && printf "BACKUP %s\n" "$leg"; done <<< "$TRIBUNAL_SELECTED_BACKUPS"' _ "$PLUGIN_ROOT"
+    )"
+    orig_branch="$(git -C "$repo" branch --show-current)"
+    git -C "$repo" checkout -q -b "feature-r39-$r39_tag"
+    pf_r39_act=0
+    (
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r39-$r39_tag" MISTRAL_API_KEY=fixture \
+        TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+        TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 \
+        TRIBUNAL_CODEX=on TRIBUNAL_VIBE=on TRIBUNAL_VIBE_MODEL="$r39_model" \
+        TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+        bash "$PLUGIN_ROOT/scripts/preflight.sh"
+    ) > "$work/pf-r39-act-$r39_tag.json" 2>"$work/pf-r39-act-$r39_tag.err" || pf_r39_act=$?
+    pf_r39_bak=0
+    (
+      cd "$repo"
+      env PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/r39-$r39_tag" MISTRAL_API_KEY=fixture \
+        TRIBUNAL_BASE_BRANCH="$orig_branch" TRIBUNAL_BASE_REF=HEAD~1 \
+        TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 TRIBUNAL_BACKUP_LEGS=vibe \
+        TRIBUNAL_CODEX=on TRIBUNAL_VIBE=off TRIBUNAL_VIBE_MODEL="$r39_model" \
+        TRIBUNAL_GEMINI=off TRIBUNAL_DEEPSEEK=off TRIBUNAL_QWEN=off TRIBUNAL_GROK=off TRIBUNAL_MUSE=off TRIBUNAL_CLAUDE=off \
+        bash "$PLUGIN_ROOT/scripts/preflight.sh"
+    ) > "$work/pf-r39-bak-$r39_tag.json" 2>"$work/pf-r39-bak-$r39_tag.err" || pf_r39_bak=$?
+    git -C "$repo" checkout -q "$orig_branch"
+    git -C "$repo" branch -q -D "feature-r39-$r39_tag"
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/r39-$r39_tag" TRIBUNAL_VIBE_MODEL="$r39_model" \
+      TRIBUNAL_BASE_REF=HEAD~1 > "$work/r39-$r39_tag.json" 2>/dev/null || true
+    tr_check "Round-39 invalid Vibe probe/window/adapter ($r39_tag) blocks select, active/backup preflight quorum, and launch" bash -c '
+      printf "%s\n" "$1" | sed -n "s/^PANEL //p" | jq -e "all(.[]; .provider != \"vibe\")" >/dev/null &&
+      ! printf "%s\n" "$1" | grep -qx "BACKUP vibe" &&
+      [ "$2" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$3" &&
+      [ "$4" -ne 0 ] && grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$5" &&
+      jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$6" >/dev/null &&
+      [ "$7" = "$8" ]' _ "$select_r39" "$pf_r39_act" "$work/pf-r39-act-$r39_tag.err" "$pf_r39_bak" "$work/pf-r39-bak-$r39_tag.err" "$work/r39-$r39_tag.json" "$before" "$(calls_n)"
+  done
+
+  mkdir -p "$work/r39-cust-cat-off"
+  cat > "$work/r39-cust-cat-off/config.toml" <<'EOF'
+enable_model_catalog = false
+
+[[providers]]
+name = "mistral"
+api_base = "http://127.0.0.1:8080/v1"
+backend = "mistral"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/r39-cust-cat-off" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_RISK=T2 TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-flash FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash \
+    > "$work/r39-cust-cat-off.json" 2>/dev/null || true
+  tr_check "custom Mistral endpoint succeeds when enable_model_catalog=false" jq -e \
+    '.provider=="vibe" and .model=="mistral-5-0-flash" and .summary.verdict=="APPROVE"' "$work/r39-cust-cat-off.json"
+
   plugin="$work/plugin"; collection="$work/collection"
   mkdir -p "$plugin/scripts" "$plugin/schemas" "$plugin/.claude-plugin" "$plugin/integrity" "$work/gh"
   cp "$PLUGIN_ROOT/scripts/collect-review-evidence.sh" "$PLUGIN_ROOT/scripts/"collector-*.sh "$plugin/scripts/"
