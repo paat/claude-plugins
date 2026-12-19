@@ -306,6 +306,65 @@ exact_line "$VB/calls/call.3.args" 'read_file' 'vibe advise enables read_file on
 [ "$(grep -Fx -A1 -- '--max-price' "$VB/calls/call.3.args" | sed -n 2p)" = '0' ] \
   || fail 'vibe advise caps price at 0 immediately after --max-price'
 absent "$VB/calls/call.3.args" '--auto-approve' 'vibe advise does not auto-approve'
+absent "$VB/calls/call.2.prompt" '## Project conventions (from AGENTS.md)' 'vibe review omits AGENTS.md when the repo has none'
+absent "$VB/calls/call.3.prompt" '## Project conventions (from AGENTS.md)' 'vibe advise omits AGENTS.md when the repo has none'
+
+# vibe 3.2.7 nulls stop_reason, cost, duration_seconds, and turns; outcome and usage still count.
+printf 'x\n' | "${vibe_env[@]}" \
+  STUB_VIBE_RAW_EXPORT='{"outcome":"finished","stop_reason":null,"cost":null,"duration_seconds":null,"turns":null,"error":null,"usage":{"input_tokens":2000,"output_tokens":400,"cached_input_tokens":1,"total_tokens":2401},"config":{"active_model":"mistral-large-4-0"}}' \
+  MMO_OUTCOMES_FILE="$VB/outcomes-null.tsv" \
+  bash "$VIBE_RUN" --mode advise --repo "$VR" --timeout 30 >/dev/null 2>"$VB/err" \
+  || fail "run-vibe succeeds when vibe 3.2.7 nulls stop_reason, cost, duration_seconds, and turns: $(cat "$VB/err")"
+awk -F '\t' 'NR == 2 {exit !($5 == "vibe" && $9 == 0 && $11 == 2401)} END {if (NR != 2) exit 1}' "$VB/outcomes-null.tsv" \
+  || fail "vibe 3.2.7 null export still records usage.total_tokens: $(cat "$VB/outcomes-null.tsv")"
+
+# Untrusted advise/review embed root AGENTS.md (not a symlink; first 4096 bytes).
+# A multibyte character split by the cap becomes U+FFFD. Implement stays trusted.
+{
+  printf '%s\n' 'VIBE_AGENTS_HEAD_MARKER'
+  head -c $((4095 - 24)) /dev/zero | tr '\0' 'A'
+  printf 'ä%s\n' 'VIBE_AGENTS_TAIL_MARKER and more text'
+} > "$VR/AGENTS.md"
+git -C "$VR" add -- AGENTS.md
+git -C "$VR" -c user.email=t@t -c user.name=t commit -qm agents
+for vibe_agents_mode in review advise; do
+  vibe_agents_n="$(find "$VB/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
+  vibe_agents_args=(--mode "$vibe_agents_mode" --repo "$VR" --timeout 30)
+  [ "$vibe_agents_mode" != review ] || vibe_agents_args+=(--base HEAD)
+  printf 'x\n' | "${vibe_env[@]}" bash "$VIBE_RUN" "${vibe_agents_args[@]}" >/dev/null 2>"$VB/err" \
+    || fail "run-vibe $vibe_agents_mode with AGENTS.md succeeds: $(cat "$VB/err")"
+  contains "$VB/calls/call.${vibe_agents_n}.prompt" '## Project conventions (from AGENTS.md)' \
+    "vibe $vibe_agents_mode prompt names project conventions"
+  iconv -f UTF-8 -t UTF-8 "$VB/calls/call.${vibe_agents_n}.prompt" >/dev/null \
+    || fail "vibe $vibe_agents_mode prompt is valid UTF-8"
+  contains "$VB/calls/call.${vibe_agents_n}.prompt" 'VIBE_AGENTS_HEAD_MARKER' \
+    "vibe $vibe_agents_mode keeps the AGENTS.md head marker"
+  contains "$VB/calls/call.${vibe_agents_n}.prompt" '(AGENTS.md truncated at 4096 bytes)' \
+    "vibe $vibe_agents_mode notes AGENTS.md truncation"
+  absent "$VB/calls/call.${vibe_agents_n}.prompt" 'VIBE_AGENTS_TAIL_MARKER' \
+    "vibe $vibe_agents_mode does not embed AGENTS.md past the cap"
+  absent "$VB/calls/call.${vibe_agents_n}.args" '--trust' \
+    "vibe $vibe_agents_mode stays untrusted when AGENTS.md is embedded"
+done
+vibe_agents_n="$(find "$VB/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
+printf 'x\n' | "${vibe_env[@]}" bash "$VIBE_RUN" --mode implement --repo "$VR" --timeout 30 >/dev/null 2>"$VB/err" \
+  || fail "run-vibe implement with AGENTS.md succeeds: $(cat "$VB/err")"
+exact_line "$VB/calls/call.${vibe_agents_n}.args" '--trust' 'vibe implement keeps --trust when AGENTS.md exists'
+absent "$VB/calls/call.${vibe_agents_n}.prompt" '## Project conventions (from AGENTS.md)' \
+  'vibe implement does not embed AGENTS.md'
+# T-001: a symlink to a file outside the checkout must not be embedded.
+printf '%s\n' 'OUTSIDE_SECRET_MARKER' > "$VB/outside-secret.txt"
+rm -f "$VR/AGENTS.md"
+ln -s "$VB/outside-secret.txt" "$VR/AGENTS.md"
+vibe_agents_n="$(find "$VB/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
+printf 'x\n' | "${vibe_env[@]}" bash "$VIBE_RUN" --mode review --repo "$VR" --base HEAD --timeout 30 >/dev/null 2>"$VB/err" \
+  || fail "run-vibe review with symlinked AGENTS.md succeeds: $(cat "$VB/err")"
+absent "$VB/calls/call.${vibe_agents_n}.prompt" 'OUTSIDE_SECRET_MARKER' \
+  'vibe review does not embed a symlinked AGENTS.md outside the repo'
+absent "$VB/calls/call.${vibe_agents_n}.prompt" '## Project conventions (from AGENTS.md)' \
+  'vibe review omits project conventions when AGENTS.md is a symlink'
+git -C "$VR" reset -q --hard HEAD~1
+printf 'two\n' > "$VR/f.txt"
 
 vibe_rc() { local want="$1"; shift; local r=0; printf 'x\n' | "${vibe_env[@]}" "$@" >"$VB/out" 2>"$VB/err" || r=$?; [ "$r" -eq "$want" ] || fail "run-vibe want $want got $r: $* -- $(cat "$VB/err")"; }
 # Mistral Large 4 (also the default model) answers off/xhigh/max with an API 400 (mistral-vibe#1439).
