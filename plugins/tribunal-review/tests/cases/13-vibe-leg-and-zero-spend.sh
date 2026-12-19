@@ -277,8 +277,9 @@ input_price = 0
 output_price = 0
 cached_input_price = 0
 EOF
-  cat > "$work/shadowhome/model_catalog_cache.json" <<'EOF'
-{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]},{"id":"mistral-5-0-nano","aliases":["mistral-5-nano"]}]}}}
+  cat_fresh_now="$(date +%s)"
+  cat > "$work/shadowhome/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_fresh_now,"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]},{"id":"mistral-5-0-nano","aliases":["mistral-5-nano"]}]}}}
 EOF
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/shadowhome" TRIBUNAL_BASE_REF=HEAD~1 \
     FIXTURE_VIBE_SERVED=mistral-5-flash FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash \
@@ -303,8 +304,8 @@ input_price = 0
 output_price = 0
 cached_input_price = 0
 EOF
-  cat > "$work/catcustomhome/model_catalog_cache.json" <<'EOF'
-{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
+  cat > "$work/catcustomhome/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_fresh_now,"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
 EOF
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catcustomhome" TRIBUNAL_BASE_REF=HEAD~1 \
     FIXTURE_VIBE_SERVED=mistral-5-flash FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash \
@@ -332,8 +333,8 @@ input_price = 0
 output_price = 0
 cached_input_price = 0
 EOF
-  cat > "$work/catdefaulthome/model_catalog_cache.json" <<'EOF'
-{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
+  cat > "$work/catdefaulthome/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_fresh_now,"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
 EOF
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catdefaulthome" TRIBUNAL_VIBE_MODEL=default \
     TRIBUNAL_RISK=T2 TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-0-flash FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash \
@@ -361,13 +362,13 @@ input_price = 1
 output_price = 2
 cached_input_price = 0
 EOF
-  cat > "$work/mutcat/model_catalog_cache.json" <<'EOF'
-{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
+  cat > "$work/mutcat/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_fresh_now,"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
 EOF
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/mutcat" TRIBUNAL_BASE_REF=HEAD~1 \
     FIXTURE_VIBE_SERVED=mistral-5-1-flash FIXTURE_VIBE_MODEL_NAME=mistral-5-1-flash \
     FIXTURE_VIBE_REWRITE_TARGET="$work/mutcat/model_catalog_cache.json" \
-    FIXTURE_VIBE_REWRITE_CATALOG='{"acct":{"payload":{"models":[{"id":"mistral-5-1-flash","aliases":["mistral-5-flash"]}]}}}' \
+    FIXTURE_VIBE_REWRITE_CATALOG="{\"acct\":{\"stored_at_timestamp\":$cat_fresh_now,\"payload\":{\"models\":[{\"id\":\"mistral-5-1-flash\",\"aliases\":[\"mistral-5-flash\"]}]}}}" \
     > "$work/mutcat-mismatch.json" 2>/dev/null || true
   tr_check "mid-run catalog refresh cannot swap the post-launch verification target" jq -e \
     '.provider=="vibe" and (.error|contains("not the requested")) and (.error|contains("phase=model_family"))' \
@@ -384,8 +385,8 @@ input_price = 0
 output_price = 0
 cached_input_price = 0
 EOF
-  cat > "$work/defaulthome/model_catalog_cache.json" <<'EOF'
-{"acct":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
+  cat > "$work/defaulthome/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_fresh_now,"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
 EOF
   info_ok="$(
     env VIBE_HOME="$work/catcustomhome" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route_info mistral-5-flash ""' _ "$PLUGIN_ROOT"
@@ -470,8 +471,8 @@ input_price = 0
 output_price = 0
 cached_input_price = 0
 EOF
-  cat > "$work/badcathome/model_catalog_cache.json" <<'EOF'
-{"acct":{"payload":{"models":[{"id":"bad\u2028id","aliases":["good-backend"]}]}}}
+  cat > "$work/badcathome/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$cat_fresh_now,"payload":{"models":[{"id":"bad\u2028id","aliases":["good-backend"]}]}}}
 EOF
   bad_cat_pre_rc=0
   env VIBE_HOME="$work/badcathome" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route mistral-5-flash ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || bad_cat_pre_rc=$?
@@ -734,10 +735,10 @@ input_price = 0
 output_price = 0
 cached_input_price = 0
 EOF
-  cat > "$work/ambigbackend/model_catalog_cache.json" <<'EOF'
+  cat > "$work/ambigbackend/model_catalog_cache.json" <<EOF
 {
-  "acct-1":{"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["shared-backend"]}]}},
-  "acct-2":{"payload":{"models":[{"id":"mistral-5-0-nano","aliases":["shared-backend"]}]}}
+  "acct-1":{"stored_at_timestamp":$cat_fresh_now,"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["shared-backend"]}]}},
+  "acct-2":{"stored_at_timestamp":$cat_fresh_now,"payload":{"models":[{"id":"mistral-5-0-nano","aliases":["shared-backend"]}]}}
 }
 EOF
   amb_pre=0; env VIBE_HOME="$work/ambigbackend" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route local-review ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || amb_pre=$?
@@ -874,13 +875,12 @@ alias = "mistral-large-4-0"
 provider = "mistral"
 
 [[models]]
+name = "mistral-large-4-0"
 alias = "mistral-large-4"
+provider = "mistral"
 input_price = 0
 output_price = 0
 cached_input_price = 0
-EOF
-  cat > "$work/unpricedcanon/model_catalog_cache.json" <<'EOF'
-{"acct":{"payload":{"models":[{"id":"mistral-large-4-0","aliases":["mistral-large-4"]}]}}}
 EOF
   uc_pre=0; env VIBE_HOME="$work/unpricedcanon" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route mistral-large-4-0 ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || uc_pre=$?
   uc_info=0; env VIBE_HOME="$work/unpricedcanon" bash -c '. "$1/scripts/lib-vibe-price.sh"; mmo_vibe_require_free_route_info mistral-large-4-0 ""' _ "$PLUGIN_ROOT" >/dev/null 2>&1 || uc_info=$?
@@ -1038,11 +1038,29 @@ EOF
   cat > "$work/catreasonkeep/model_catalog_cache.json" <<EOF
 {"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"parameters":{"reasoning":["low","high","max"]}}]}}}
 EOF
+  before="$(calls_n)"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catreasonkeep" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/catreasonkeep.json" 2>/dev/null || true
+  tr_check "standalone review fails closed when catalog high conflicts with local thinking_levels=[low,medium]" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/catreasonkeep.json" "$before" "$(calls_n)"
+
+  mkdir -p "$work/catreasonok"
+  cat > "$work/catreasonok/config.toml" <<'EOF'
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cp "$work/catreasonkeep/model_catalog_cache.json" "$work/catreasonok/model_catalog_cache.json"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/catreasonok" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
     TRIBUNAL_BASE_REF=HEAD~1 FIXTURE_VIBE_SERVED=mistral-5-0-flash \
-    FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash > "$work/catreasonkeep.json" 2>/dev/null || true
-  tr_check "standalone review keeps catalog high default over local thinking_levels=[low,medium]" jq -e \
-    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/catreasonkeep.json"
+    FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash > "$work/catreasonok.json" 2>/dev/null || true
+  tr_check "standalone review succeeds with fresh catalog high and no local thinking overrides" jq -e \
+    '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/catreasonok.json"
 
   mkdir -p "$work/catdisabled"
   cat > "$work/catdisabled/config.toml" <<'EOF'
@@ -1124,6 +1142,78 @@ EOF
     ! printf "%s\n" "$3" | grep -qx "BACKUP vibe" &&
     jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$4" >/dev/null &&
     [ "$5" = "$6" ]' _ "$ub_pre" "$ub_info" "$select_ub" "$work/unselblank.json" "$before" "$(calls_n)"
+
+  mkdir -p "$work/migratedhome"
+  cat > "$work/migratedhome/config.toml" <<'EOF'
+active_model = "mistral-large-4-0-3"
+
+[[models]]
+name = "mistral-large-4-0-3"
+alias = "mistral-large-4-0-3"
+provider = "mistral"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+
+[[models]]
+name = "mistral-large-4-0"
+alias = "mistral-large-4-0"
+provider = "mistral"
+input_price = 0.7
+output_price = 2.1
+cached_input_price = 0.07
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/migratedhome" TRIBUNAL_VIBE_MODEL=default \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/migratedhome.json" 2>/dev/null || true
+  tr_check "migrated active_model mistral-large-4-0-3 excludes vibe and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/migratedhome.json" "$before" "$(calls_n)"
+
+  mkdir -p "$work/expiredaliashome"
+  cp "$work/catcustomhome/config.toml" "$work/expiredaliashome/config.toml"
+  cat > "$work/expiredaliashome/model_catalog_cache.json" <<'EOF'
+{"acct":{"stored_at_timestamp":1,"payload":{"models":[{"id":"mistral-5-0-flash","aliases":["mistral-5-flash"]}]}}}
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/expiredaliashome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/expiredaliashome.json" 2>/dev/null || true
+  tr_check "expired catalog entry does not resolve alias and refuses launch" bash -c '
+    jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/expiredaliashome.json" "$before" "$(calls_n)"
+
+  mkdir -p "$work/expdisabled"
+  cat > "$work/expdisabled/config.toml" <<'EOF'
+experimental_enable_model_catalog = false
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-0-flash"
+provider = "mistral"
+thinking_levels = ["low", "medium"]
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+  cp "$work/catreasonkeep/model_catalog_cache.json" "$work/expdisabled/model_catalog_cache.json"
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/expdisabled" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/expdisabled.json" 2>/dev/null || true
+  tr_check "experimental_enable_model_catalog=false ignores catalog high and rejects local medium" bash -c '
+    jq -e ".provider==\"vibe\" and (.error|contains(\"is rejected by Mistral 5\"))" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/expdisabled.json" "$before" "$(calls_n)"
+
+  mkdir -p "$work/reqcathome"
+  cp "$work/catreasonkeep/config.toml" "$work/reqcathome/config.toml"
+  cat > "$work/reqcathome/model_catalog_cache.json" <<EOF
+{"acct":{"stored_at_timestamp":$xacct_now,"payload":{"models":[{"id":"mistral-5-0-flash","label":"Mistral 5 Flash","capabilities":{"function_calling":true},"requires":{"plan":"unknown"},"parameters":{"reasoning":["low","high","max"]}}]}}}
+EOF
+  before="$(calls_n)"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/reqcathome" TRIBUNAL_VIBE_MODEL=mistral-5-0-flash \
+    TRIBUNAL_BASE_REF=HEAD~1 > "$work/reqcathome.json" 2>/dev/null || true
+  tr_check "catalog entry with requires skips catalog high and rejects local medium" bash -c '
+    jq -e ".provider==\"vibe\" and (.error|contains(\"is rejected by Mistral 5\"))" "$1" >/dev/null &&
+    [ "$2" = "$3" ]' _ "$work/reqcathome.json" "$before" "$(calls_n)"
 
   sed 's/^T2	vibe	mistral-5-flash	/T2	vibe	panel-free	/' "$PLUGIN_ROOT/scripts/review-panel.tsv" > "$work/panel-free.tsv"
   mkdir -p "$work/panelfree"

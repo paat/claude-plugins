@@ -140,6 +140,7 @@ if os.path.lexists(config_d):
             os.path.join(config_d, name_d)
         ):
             die_unverified(err_want, os.path.join(config_d, name_d))
+MIGRATED_MODELS = {"mistral-large-4-0-3", "devstral-2"}
 if requested == "default":
     doc = load_doc(config, "default")
     # get_active_model falls back to the default allowed model when the pin is not listed.
@@ -150,19 +151,23 @@ if requested == "default":
     want = doc.get("active_model")
     if not isinstance(want, str) or want == "":
         die_paid("mistral-large-4-0", "0.7", "2.1", None)
-    if name_ok(want) is None:
+    if name_ok(want) is None or want in MIGRATED_MODELS:
         die_unverified("default", config)
 else:
     want = requested
-    if name_ok(want) is None:
+    if name_ok(want) is None or want in MIGRATED_MODELS:
         die_unverified(requested, config)
     doc = load_doc(config, want)
     for key in ("allowed_models", "compaction_model", "catalog_model_aliases"):
         if key in doc:
             die_unverified(want, config)
-if "enable_model_catalog" in doc and not isinstance(doc["enable_model_catalog"], bool):
-    die_unverified(want, config)
-catalog_enabled = doc.get("enable_model_catalog", True)
+for flag_key in ("enable_model_catalog", "experimental_enable_model_catalog"):
+    if flag_key in doc and not isinstance(doc[flag_key], bool):
+        die_unverified(want, config)
+catalog_enabled = doc.get(
+    "enable_model_catalog",
+    False if doc.get("experimental_enable_model_catalog") is False else True,
+)
 if not trusted(catalog, True):
     die_unverified(want, config)
 THINKING_LEVELS = {"off", "low", "medium", "high", "xhigh", "max"}
@@ -187,6 +192,8 @@ def catalog_entry_base(model):
     if not isinstance(caps, dict) or caps.get("function_calling") is not True:
         return None
     if model.get("provider") not in (None, "mistral"):
+        return None
+    if model.get("requires") is not None:
         return None
     params = model.get("parameters")
     if params is not None and not isinstance(params, dict):
@@ -231,7 +238,6 @@ if catalog_enabled and os.path.isfile(catalog) and not os.path.islink(catalog):
     else:
         die_unverified(want, config)
     now_s = int(time.time())
-    flat_cat_base = {}
     for item in entries:
         payload = item.get("payload") if isinstance(item, dict) else None
         listed = payload.get("models") if isinstance(payload, dict) else None
@@ -241,13 +247,13 @@ if catalog_enabled and os.path.isfile(catalog) and not os.path.islink(catalog):
             continue
         stored_at = item.get("stored_at_timestamp") if isinstance(item, dict) else None
         is_fresh = (
-            not is_account_map
-            or (
-                not isinstance(stored_at, bool)
-                and isinstance(stored_at, int)
-                and stored_at > now_s - 2592000
-            )
+            not isinstance(stored_at, bool)
+            and isinstance(stored_at, int)
+            and stored_at > now_s - 2592000
         )
+        if is_account_map and not is_fresh:
+            catalog_cat_bases.append({})
+            continue
         view_cat_base = {}
         for model in listed:
             if not isinstance(model, dict):
@@ -256,15 +262,14 @@ if catalog_enabled and os.path.isfile(catalog) and not os.path.islink(catalog):
             aliases = model.get("aliases") if isinstance(model.get("aliases"), list) else []
             if isinstance(mid, str):
                 catalog_models.append((mid, aliases))
-                if is_fresh:
+                if is_account_map:
                     cbase = catalog_entry_base(model)
                     if cbase is not None:
                         view_cat_base[mid] = cbase
-                        flat_cat_base[mid] = cbase
         if is_account_map:
             catalog_cat_bases.append(view_cat_base)
     if not is_account_map:
-        catalog_cat_bases = [flat_cat_base]
+        catalog_cat_bases = [{}]
 if not catalog_cat_bases:
     catalog_cat_bases = [{}]
 
@@ -288,11 +293,11 @@ def row_key(row):
     if not isinstance(row, dict) or not ({"name", "provider"} <= row.keys()):
         die_unverified(want, config)
     row_name = row.get("name")
-    if not isinstance(row_name, str) or not row_name.strip():
+    if not isinstance(row_name, str) or not row_name.strip() or row_name in MIGRATED_MODELS:
         die_unverified(want, config)
     if "alias" in row:
         alias = row.get("alias")
-        if not isinstance(alias, str) or not alias.strip():
+        if not isinstance(alias, str) or not alias.strip() or alias in MIGRATED_MODELS:
             die_unverified(want, config)
         return alias
     return row_name
@@ -381,7 +386,10 @@ def resolve_thinking(merged):
         return ""
     return ""
 
+local_thinking = resolve_thinking(chosen)
 view_thinkings = {resolve_thinking({**cat_base.get(target, {}), **chosen}) for cat_base in catalog_cat_bases}
+if local_thinking:
+    view_thinkings.add(local_thinking)
 if len(view_thinkings) > 1:
     die_unverified(want, config)
 want_thinking = next(iter(view_thinkings))
