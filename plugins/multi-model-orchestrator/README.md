@@ -374,7 +374,7 @@ leg, which counts as Claude; `Local Qwen`, `qwen3.8-27b-local`, a bare `agy`, `v
 an unrecognized label are advisory. The local and Vibe reviewers, and unqualified agy legs,
 read the diff and cannot run probes, so none can be the only reviewer — the gate enforces that rather
 than trusting a prompt to say so. agy enforces no read-only mode in print mode, so `run-agy.sh --mode review` runs from an empty
-directory and exits 7 if the repository changed anyway.
+directory and exits 7 if the repository changed anyway. `run-agy.sh --mode advise` is the read-only in-repository audit (file reads allowed; write, shell, URL, and MCP denied; no `--mode plan`, `--disable-slash-commands`, or `--dangerously-skip-permissions`) and also exits 7 on a repository change.
 
 TERM, HUP, and INT to a runner or `pool.sh run` stop the active provider, including
 nested timeout wrappers, with the existing 10-second kill grace. The runner records

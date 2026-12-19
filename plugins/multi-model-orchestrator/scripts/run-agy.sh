@@ -2,13 +2,18 @@
 # run-agy.sh — dispatch a bounded task to the Google Antigravity CLI (agy) in print mode.
 #
 # implement: YOLO in the repository. review: diff-only from an empty directory, with file,
-# shell, URL-fetch, and MCP tools denied via --settings. agy print mode enforces no read-only mode
-# (`--mode plan` still edits files, and edits by absolute path need no permission), so a
-# review leg that changed the repository exits 7.
+# shell, URL-fetch, and MCP tools denied via --settings. advise: read-only in the repository
+# (cwd = repo); write, shell, URL, and MCP denied, read_file allowed. Never passes
+# --dangerously-skip-permissions, --mode plan, or --disable-slash-commands: agy 1.6.1 warns
+# that --mode plan does nothing with slash commands disabled, then auto-denies a command
+# tool and exits 0 with no output. agy print mode enforces no read-only mode (`--mode plan`
+# still edits files, and edits by absolute path need no permission), so a review or advise
+# leg that changed the repository exits 7.
 #
 # Exit codes: 0 ok; 2 usage; 3 nothing to review; 4 diff over the cap; 5 empty final
-# message; 6 review without APPROVE/NEEDS_WORK; 7 review leg wrote to the repository;
-# 75 transient or plan limit; 77 auth; 124 timeout; 127 agy/git/jq missing.
+# message (auto-deny names the denied permission); 6 review without APPROVE/NEEDS_WORK;
+# 7 review or advise leg wrote to the repository; 75 transient or plan limit; 77 auth;
+# 124 timeout; 127 agy/git/jq missing.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,7 +27,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 usage() {
   local models
   models="$(mmo_catalog_list agy '|' 2>/dev/null || printf 'MODEL')"
-  printf 'Usage: run-agy.sh --mode implement|review [--repo DIR|--dir DIR] [--base REF] [--model %s] [--effort low|medium|high] [--timeout SECONDS] [--out FILE]\n' "$models"
+  printf 'Usage: run-agy.sh --mode advise|implement|review [--repo DIR|--dir DIR] [--base REF] [--model %s] [--effort low|medium|high] [--timeout SECONDS] [--out FILE]\n' "$models"
 }
 
 mode=""
@@ -50,7 +55,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 mmo_clear_out "$output_file"
-case "$mode" in implement|review) ;; *) printf 'run-agy: --mode must be implement or review\n' >&2; exit 2 ;; esac
+case "$mode" in advise|implement|review) ;; *) printf 'run-agy: --mode must be advise, implement, or review\n' >&2; exit 2 ;; esac
 mmo_catalog_has_model agy "$model" || { printf 'run-agy: unsupported model %s (current catalog: %s)\n' "$model" "$(mmo_catalog_list agy '|' 2>/dev/null || true)" >&2; exit 2; }
 case "$effort" in low|medium|high) ;; *) printf 'run-agy: unsupported effort %s (expected low|medium|high)\n' "$effort" >&2; exit 2 ;; esac
 [[ "$run_timeout" =~ ^[1-9][0-9]*$ ]] || { printf 'run-agy: timeout must be a positive integer\n' >&2; exit 2; }
@@ -105,12 +110,30 @@ if [ "$mode" = review ]; then
   } > "$prompt_file"
   work_dir="$runtime_dir/empty"
   mkdir "$work_dir"
-  # Review mode matches tribunal-review's deny list and omits --dangerously-skip-permissions.
+  # Deny file, shell, URL (execute_url and read_url), and MCP. Omit
+  # --dangerously-skip-permissions. Headless agy auto-denies an unlisted read_url.
   # Without --settings tool denies, agy 1.5.30 attempts shell commands in request-review
   # mode, gets auto-denied, and returns an empty response.
   agy_args=(
     --settings
-    '{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)","execute_url(*)","mcp(*)"]}}'
+    '{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)","execute_url(*)","read_url(*)","mcp(*)"]}}'
+  )
+  tree_before="$(mmo_tree_state "$repo_dir" "$output_file")"
+elif [ "$mode" = advise ]; then
+  {
+    printf '%s\n' 'You are a semantically read-only adviser. Do not modify files.'
+    printf '%s\n' 'Shell, write, URL, and MCP tools are denied, so use file reads only.'
+    printf '%s\n' 'Return only constraints, risks, and the minimal file map needed for the question.'
+    mmo_adjustment_lines "$mmo_outcome_provider" "$model" advise
+    printf '\n## Question\n'
+    cat "$request_file"
+  } > "$prompt_file"
+  work_dir="$repo_dir"
+  # read_file stays allowed. Do not pass --mode plan or --disable-slash-commands:
+  # agy 1.6.1 ignores plan mode when slash commands are off, then auto-denies command(*).
+  agy_args=(
+    --settings
+    '{"permissions":{"deny":["write_file(*)","command(*)","execute_url(*)","read_url(*)","mcp(*)"]}}'
   )
   tree_before="$(mmo_tree_state "$repo_dir" "$output_file")"
 else
@@ -155,8 +178,23 @@ if [ "$mode" = review ] && [ "$(mmo_tree_state "$repo_dir" "$output_file")" != "
   printf 'run-agy: the review leg changed %s; inspect git status before trusting it\n' "$repo_dir" >&2
   rc=7
 fi
+if [ "$mode" = advise ] && [ "$(mmo_tree_state "$repo_dir" "$output_file")" != "$tree_before" ]; then
+  printf 'run-agy: the advise leg changed %s; inspect git status before trusting it\n' "$repo_dir" >&2
+  rc=7
+fi
 if [ "$rc" -eq 0 ] && [ -z "$(tr -d '[:space:]' < "$output_file")" ]; then
-  printf 'run-agy: missing or empty final-message artifact: %s\n' "$output_file" >&2
+  # agy 1.6.1 exits 0 with an empty body after auto-denying a permission headless mode cannot prompt for.
+  if grep -Eq 'auto-denied|no output produced' "$classify_file"; then
+    # agy text looks like: required the "command" permission ... so it was auto-denied.
+    denied_perm="$(grep -oE 'the "[a-z_]+" permission' "$classify_file" | head -n 1 || true)"
+    if [ -n "$denied_perm" ]; then
+      printf 'run-agy: agy auto-denied %s that headless mode cannot prompt for and produced no output\n' "$denied_perm" >&2
+    else
+      printf 'run-agy: agy auto-denied a tool permission that headless mode cannot prompt for and produced no output\n' >&2
+    fi
+  else
+    printf 'run-agy: missing or empty final-message artifact: %s\n' "$output_file" >&2
+  fi
   rc=5
 fi
 if [ "$rc" -eq 0 ] && [ "$mode" = review ] && ! mmo_has_review_verdict "$output_file"; then
