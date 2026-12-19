@@ -3183,7 +3183,7 @@ EOF
     jq -e ".provider==\"vibe\" and (.error|contains(\"is rejected by Mistral 5\"))" "$2" >/dev/null &&
     [ "$3" = "$4" ]' _ "$select_ver" "$work/r40-ver-med.json" "$before" "$(calls_n)"
 
-  for r40_tag in sonnet_210k ns_sonnet_210k bad_port bad_ipv4 bad_bracket bad_headers; do
+  for r40_tag in sonnet_210k ns_sonnet_210k bad_port bad_ipv4 bad_bracket bad_headers bad_hdr_ws bad_idna; do
     mkdir -p "$work/r40-$r40_tag"
     r40_model=mistral-5-flash
     case "$r40_tag" in
@@ -3276,6 +3276,39 @@ extra_headers = { "X-Project" = "München" }
 name = "mistral-5-0-flash"
 alias = "mistral-5-flash"
 provider = "badhdr"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      bad_hdr_ws)
+        cat > "$work/r40-$r40_tag/config.toml" <<'EOF'
+[[providers]]
+name = "wshdr"
+api_base = "https://example.invalid/v1"
+backend = "generic"
+extra_headers = { "X-Project" = "Munchen " }
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "wshdr"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+        ;;
+      bad_idna)
+        cat > "$work/r40-$r40_tag/config.toml" <<'EOF'
+[[providers]]
+name = "badidna"
+api_base = "https://münchen_test.example.org/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badidna"
 input_price = 0
 output_price = 0
 cached_input_price = 0

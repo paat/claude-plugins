@@ -38,7 +38,7 @@ mmo_vibe_project_config() {
 # argv: requested-model home. Exit 0 when the last matching [[models]] row is numerically free.
 # shellcheck disable=SC2016
 read -r -d '' MMO_VIBE_PRICE_PY <<'PY' || true
-import decimal, fnmatch, ipaddress, json, math, os, re, sys, time, urllib.parse
+import decimal, fnmatch, ipaddress, json, math, os, re, sys, time, unicodedata, urllib.parse
 
 def die_unverified(model, config):
     sys.stderr.write(
@@ -741,8 +741,44 @@ configured_providers = {
 }
 raw_providers = doc.get("providers")
 header_name_re = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+").fullmatch
+header_val_re = re.compile(r"([^\x00-\x20\x7f]+(?:[ \t]+[^\x00-\x20\x7f]+)*)?").fullmatch
 env_var_re = re.compile(r"[A-Za-z_][A-Za-z0-9_]*").fullmatch
 ipv4_style_re = re.compile(r"^[0-9]+(?:\.[0-9]+){3}$").fullmatch
+idna_dots_re = re.compile(r"[\u002e\u3002\uff0e\uff61]")
+def valid_idna2008_host(host):
+    low = host.lower()
+    try:
+        enc = low.encode("idna")
+    except UnicodeError:
+        return False
+    if len(enc.rstrip(b".")) > 253:
+        return False
+    labels = idna_dots_re.split(low)
+    if labels and labels[-1] == "":
+        labels.pop()
+    if not labels:
+        return False
+    for lbl in labels:
+        if not lbl or len(lbl) > 63:
+            return False
+        if unicodedata.normalize("NFC", lbl) != lbl:
+            return False
+        if lbl.startswith("-") or lbl.endswith("-") or (len(lbl) >= 4 and lbl[2:4] == "--" and not lbl.startswith("xn--")):
+            return False
+        if unicodedata.category(lbl[0]).startswith("M"):
+            return False
+        for ch in lbl:
+            if ord(ch) < 128:
+                if not ("a" <= ch <= "z" or "0" <= ch <= "9" or ch == "-"):
+                    return False
+            elif unicodedata.category(ch) not in ("Ll", "Lo", "Lm", "Mn", "Mc", "Nd"):
+                return False
+        try:
+            if len(lbl.encode("idna")) > 63:
+                return False
+        except UnicodeError:
+            return False
+    return True
 def valid_api_base(url_str):
     if not isinstance(url_str, str) or not url_str or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url_str):
         return False
@@ -781,9 +817,7 @@ def valid_api_base(url_str):
         except ValueError:
             return False
     elif not host.isascii():
-        try:
-            host.encode("idna")
-        except UnicodeError:
+        if not valid_idna2008_host(host):
             return False
     return True
 def valid_provider(p):
@@ -808,14 +842,9 @@ def valid_provider(p):
         if not isinstance(eh, dict):
             return False
         for k, v in eh.items():
-            if not isinstance(k, str) or header_name_re(k) is None:
+            if not isinstance(k, str) or not k.isascii() or header_name_re(k) is None:
                 return False
-            if not isinstance(v, str) or any((ord(ch) < 32 and ch != "\t") or ord(ch) == 127 for ch in v):
-                return False
-            try:
-                k.encode("ascii")
-                v.encode("ascii")
-            except UnicodeEncodeError:
+            if not isinstance(v, str) or not v.isascii() or header_val_re(v) is None:
                 return False
     if "env_http_headers" in p:
         ehh = p["env_http_headers"]

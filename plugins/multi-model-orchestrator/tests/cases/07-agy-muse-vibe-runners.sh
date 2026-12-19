@@ -3063,5 +3063,64 @@ before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$r42_ok_home" STUB_VIBE_MODEL_NAME="mistral-5-0-flash" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
 [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'valid bracketed IPv6 host and ASCII extra_headers pass gate'
 
+# Round-43: static header edge whitespace and non-IDNA2008 Unicode hostnames fail closed; valid IDNA2008 passes.
+r43_ws_home="$VB/r43-hdr-ws"; mkdir -p "$r43_ws_home"
+cat > "$r43_ws_home/config.toml" <<'EOF'
+[[providers]]
+name = "wshdr"
+api_base = "https://example.invalid/v1"
+backend = "generic"
+extra_headers = { "X-Project" = "Munchen " }
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "wshdr"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r43_ws_home" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r43_idna_bad="$VB/r43-idna-bad"; mkdir -p "$r43_idna_bad"
+cat > "$r43_idna_bad/config.toml" <<'EOF'
+[[providers]]
+name = "badidna"
+api_base = "https://münchen_test.example.org/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "badidna"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 77 env VIBE_HOME="$r43_idna_bad" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+vibe_same_calls "$before"
+
+r43_idna_ok="$VB/r43-idna-ok"; mkdir -p "$r43_idna_ok"
+cat > "$r43_idna_ok/config.toml" <<'EOF'
+[[providers]]
+name = "okidna"
+api_base = "https://münchen.example.org/v1"
+backend = "generic"
+
+[[models]]
+name = "mistral-5-0-flash"
+alias = "mistral-5-flash"
+provider = "okidna"
+input_price = 0
+output_price = 0
+cached_input_price = 0
+EOF
+before="$(vibe_calls)"
+vibe_rc 0 env VIBE_HOME="$r43_idna_ok" STUB_VIBE_MODEL_NAME="mistral-5-0-flash" bash "$VIBE_RUN" --mode implement --model mistral-5-flash --effort high --repo "$VR" --timeout 30
+[ "$(vibe_calls)" = "$((before + 1))" ] || fail 'valid IDNA2008 host passes gate'
+
 pass 'run-vibe: auto-approve implement, read_file-only untrusted advise/review, default model, write detection, turn cap, error mapping, vibe 2 refusal, exits'
 
