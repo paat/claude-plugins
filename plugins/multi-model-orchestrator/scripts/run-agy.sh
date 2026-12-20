@@ -28,7 +28,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 usage() {
   local models
   models="$(mmo_catalog_list agy '|' 2>/dev/null || printf 'MODEL')"
-  printf 'Usage: run-agy.sh --mode advise|implement|review [--repo DIR|--dir DIR] [--base REF] [--model %s] [--effort low|medium|high] [--timeout SECONDS] [--out FILE]\n' "$models"
+  printf 'Usage: run-agy.sh --mode advise|implement|review [--repo DIR|--dir DIR] [--base REF] [--model %s] [--effort low|medium|high|xhigh] [--timeout SECONDS] [--out FILE]\n' "$models"
 }
 
 mode=""
@@ -58,7 +58,11 @@ done
 mmo_clear_out "$output_file"
 case "$mode" in advise|implement|review) ;; *) printf 'run-agy: --mode must be advise, implement, or review\n' >&2; exit 2 ;; esac
 mmo_catalog_has_model agy "$model" || { printf 'run-agy: unsupported model %s (current catalog: %s)\n' "$model" "$(mmo_catalog_list agy '|' 2>/dev/null || true)" >&2; exit 2; }
-case "$effort" in low|medium|high) ;; *) printf 'run-agy: unsupported effort %s (expected low|medium|high)\n' "$effort" >&2; exit 2 ;; esac
+case "$effort" in
+  low|medium|high) ;;
+  xhigh) case "$model" in gemini-helium|gemini-4-neon|gemini-4-hydrogen) ;; *) printf 'run-agy: xhigh needs gemini-helium, gemini-4-neon or gemini-4-hydrogen (got %s)\n' "$model" >&2; exit 2 ;; esac ;;
+  *) printf 'run-agy: unsupported effort %s (expected low|medium|high|xhigh)\n' "$effort" >&2; exit 2 ;;
+esac
 [[ "$run_timeout" =~ ^[1-9][0-9]*$ ]] || { printf 'run-agy: timeout must be a positive integer\n' >&2; exit 2; }
 if [ "$mode" = review ]; then
   [ -n "$base_ref" ] || { printf 'run-agy: review mode needs --base (the reviewer is handed the diff)\n' >&2; exit 2; }
