@@ -158,13 +158,13 @@ run_wrapper() {
 }
 
 signal_leg_term() {
-  local pid="$1" child children
+  local pid="$1" sig="${2:-TERM}" child children
   if [ "${NAMESPACE_PIDS[$pid]:-}" = yes ]; then
-    # Never TERM unshare: its --kill-child would SIGKILL PID 1 and skip its TERM handler.
+    # Never signal unshare: its --kill-child would SIGKILL PID 1 and skip handlers.
     children="$(ps -o pid= --ppid "$pid" 2>/dev/null)" || children=""
-    for child in $children; do kill -TERM "$child" 2>/dev/null || true; done
+    for child in $children; do kill "-$sig" "$child" 2>/dev/null || true; done
   else
-    kill -TERM "$pid" 2>/dev/null || true
+    kill "-$sig" "$pid" 2>/dev/null || true
   fi
 }
 
@@ -177,15 +177,17 @@ stop_wait_timer() {
 
 # Read-only classification of a finished leg: ok | failed | disabled (no git calls).
 leg_probe_status() {
-  local name="$1" raw="$2" rc="$3" want_base="${4:-}" want_head="${5:-}" grok_recovery="${6:-permit}" probe
-  if [ "$rc" -ne 0 ] || [ "$(jq -s 'length' "$raw" 2>/dev/null || printf 0)" != 1 ]; then
+  local name="$1" raw="$2" rc="$3" want_base="${4:-}" want_head="${5:-}" grok_recovery="${6:-permit}" probe cls
+  if [ "$rc" -ne 0 ]; then
     printf 'failed\n'; return 0
   fi
-  if jq -e -s '.[0].status == "disabled"' "$raw" >/dev/null 2>&1; then printf 'disabled\n'; return 0; fi
-  if jq -e -s '.[0] | has("error")' "$raw" >/dev/null 2>&1; then printf 'failed\n'; return 0; fi
+  cls="$(jq -r -s 'if length != 1 then "failed" elif .[0].status == "disabled" then "disabled" elif (.[0] | has("error")) then "failed" elif (.[0] | has("summary")) then "candidate" else "failed" end' < "$raw" 2>/dev/null || printf 'failed\n')"
+  if [ "$cls" != candidate ]; then
+    printf '%s\n' "$cls"; return 0
+  fi
   if [ -n "$want_head" ]; then
     probe="$STAGING/wrappers/$name.probe.json"
-    if jq -S -s --arg p "$name" '.[0] | .provider = $p' "$raw" > "$probe" 2>/dev/null \
+    if jq -S -s --arg p "$name" '.[0] | .provider = $p' < "$raw" > "$probe" 2>/dev/null \
         && validate_provider "$name" "$probe" "$want_base" "$want_head" \
         && grok_recovery_allowed "$grok_recovery" "$probe"; then
       rm -f "$probe"; printf 'ok\n'
@@ -194,11 +196,7 @@ leg_probe_status() {
     fi
     return 0
   fi
-  if jq -e -s '.[0] | (has("error") | not) and .status != "disabled" and has("summary")' "$raw" >/dev/null 2>&1; then
-    printf 'ok\n'
-  else
-    printf 'failed\n'
-  fi
+  printf 'ok\n'
 }
 
 # wait_wrappers [quorum_needed] [want_base] [want_head] [grok_recovery] [grace_seconds|off]
@@ -210,6 +208,8 @@ wait_wrappers() {
   while [ "$remaining" -gt 0 ]; do
     running="$(jobs -pr)"
     reaped=0
+    local -a reaped_names=() reaped_rcs=()
+    local r_idx
     for index in "${!REVIEW_PIDS[@]}"; do
       pid="${REVIEW_PIDS[$index]}"; name="${REVIEW_NAMES[$index]}"
       [[ $'\n'"$running"$'\n' != *$'\n'"$pid"$'\n'* ]] || continue
@@ -219,9 +219,14 @@ wait_wrappers() {
         # unshare waited for namespace teardown; never signal a reaped PID.
         unset 'NAMESPACE_PIDS[$pid]'
       else kill_leg "$pid"; fi
-      unset 'REVIEW_PIDS[index]' 'REVIEW_NAMES[index]' 'kill_deadlines[index]'
+      unset 'REVIEW_PIDS[index]' 'REVIEW_NAMES[index]'
+      unset "kill_deadlines[$index]"
       remaining=$((remaining - 1))
       reaped=1
+      reaped_names+=("$name"); reaped_rcs+=("$rc")
+    done
+    for r_idx in "${!reaped_names[@]}"; do
+      name="${reaped_names[$r_idx]}"; rc="${reaped_rcs[$r_idx]}"
       check_git_surface || die "git surface changed; collection rejected"
       printf '%s\n' "$rc" > "$STAGING/wrappers/$name.exit"
       printf '%s\n' "$(now)" > "$STAGING/wrappers/$name.finished"
@@ -277,10 +282,11 @@ wait_wrappers() {
           pid="${REVIEW_PIDS[$index]}"; name="${REVIEW_NAMES[$index]}"
           [ "${LEG_ACTIVE[$name]:-1}" = 1 ] || continue
           STRAGGLER_REASON[$name]="straggler terminated after post-quorum grace (${grace_seconds}s)"
-          signal_leg_term "$pid"
           if [ "$name" = grok ] && [ "$grok_recovery" = permit ]; then
+            signal_leg_term "$pid" USR1
             kill_deadlines[$index]=$((SECONDS + fin_budget))
           else
+            signal_leg_term "$pid" TERM
             kill_deadlines[$index]=$((SECONDS + 3))
           fi
         done
@@ -292,7 +298,8 @@ wait_wrappers() {
           pid="${REVIEW_PIDS[$index]}"; name="${REVIEW_NAMES[$index]}"
           [[ $'\n'"$running"$'\n' = *$'\n'"$pid"$'\n'* ]] || continue
           kill_leg "$pid"
-          unset 'REVIEW_PIDS[index]' 'REVIEW_NAMES[index]' 'kill_deadlines[index]'
+          unset 'REVIEW_PIDS[index]' 'REVIEW_NAMES[index]'
+          unset "kill_deadlines[$index]"
           remaining=$((remaining - 1))
           reaped=1
           check_git_surface || die "git surface changed; collection rejected"
@@ -319,6 +326,9 @@ wait_wrappers() {
         wait_s=$((next_deadline - SECONDS))
         [ "$wait_s" -gt 0 ] || continue
         sleep "$wait_s" & WAIT_TIMER_PID=$!
+      elif [ "$quorum_needed" -gt 0 ] && [ "$grace_seconds" != off ]; then
+        # Bound wait -n so a completion missed after jobs -pr is reaped within 5s.
+        sleep 5 & WAIT_TIMER_PID=$!
       fi
       wait -n || true
       if [ -n "$WAIT_TIMER_PID" ] && [[ $'\n'"$(jobs -pr)"$'\n' != *$'\n'"$WAIT_TIMER_PID"$'\n'* ]]; then

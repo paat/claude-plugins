@@ -65,6 +65,22 @@ EOF
   chmod 600 "$hostgrok/auth.json"
   "$plugin/scripts/generate-runner-bundle.sh" >/dev/null
 
+  wait_for_marker() {
+    local marker="$1" pid="$2" max_s="${3:-10}" ticks=0 max_ticks
+    max_ticks=$((max_s * 10))
+    while [ ! -e "$marker" ]; do
+      if ! kill -0 "$pid" 2>/dev/null; then return 1; fi
+      if [ "$ticks" -ge "$max_ticks" ]; then
+        kill -TERM "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        return 1
+      fi
+      sleep 0.1
+      ticks=$((ticks + 1))
+    done
+    return 0
+  }
+
   n=0
   collect() {  # collect ENV... -> sets $collection
     n=$((n + 1)); collection="$work/collection-$n"; : > "$work/collect-$n.err"
@@ -132,7 +148,10 @@ EOF
     env -u TRIBUNAL_REVIEW_INPUT_DIR PATH="$fake:$PATH" GROK_HOME="$hostgrok" FIXTURE_STATE="$state" TRIBUNAL_BASE_REF=HEAD~1 \
       bash "$plugin/scripts/run-grok-review.sh" > "$work/grok-standalone.json" 2> "$work/grok-standalone.err" &
     gpid=$!
-    until [ -e "$state/grok.inspect.started" ]; do sleep 0.1; done
+    if ! wait_for_marker "$state/grok.inspect.started" "$gpid"; then
+      printf 'grok inspect marker never appeared; stderr tail:\n' >&2; tail -n 20 "$work/grok-standalone.err" >&2 || true
+      return 1
+    fi
     kill -TERM "$gpid"
     wait "$gpid" || true
   )
@@ -173,7 +192,10 @@ GROKEOF
     env -u TRIBUNAL_REVIEW_INPUT_DIR PATH="$work/bin2:$fake:$PATH" GROK_HOME="$hostgrok" FIXTURE_STATE="$state" TRIBUNAL_BASE_REF=HEAD~1 \
       bash "$plugin/scripts/run-grok-review.sh" > "$work/grok-final-int.json" 2> "$work/grok-final-int.err" &
     gpid=$!
-    until [ -e "$state/grok.finalize.started" ]; do sleep 0.1; done
+    if ! wait_for_marker "$state/grok.finalize.started" "$gpid"; then
+      printf 'grok finalize marker never appeared; stderr tail:\n' >&2; tail -n 20 "$work/grok-final-int.err" >&2 || true
+      return 1
+    fi
     kill -TERM "$gpid"
     wait "$gpid" || true
   )
@@ -181,6 +203,35 @@ GROKEOF
     jq -e '(.error | contains("finalize_rc=143")) and (.error | contains("exit=143")) and (.error | contains("exit=0") | not)' "$work/grok-final-int.json" >/dev/null
   }
   tr_check "interrupted finalize without output keeps exit code 143 in the error" finalize_rc_preserved
+
+  # SIGUSR1 (grace) during an already-running finalize must not interrupt it.
+  mkdir -p "$work/bin3"
+  cat > "$work/bin3/grok" <<'GROKEOF'
+#!/usr/bin/env bash
+case " $* " in
+  *" --session-id "*) printf '{"type":"progress","message":"working"}\n'; exit 0 ;;
+esac
+printf 'started\n' > "$FIXTURE_STATE/grok.finalize.started"; sleep 2
+jq -nc '{structuredOutput:{provider:"grok",model:"fixture",files_examined:["app.txt"],findings:[],summary:{total_findings:0,critical:0,high:0,medium:0,low:0,quality_score:10,verdict:"APPROVE"}},modelUsage:{"grok-fixture":{}}}'
+GROKEOF
+  chmod +x "$work/bin3/grok"
+  rm -f "$state/grok.finalize.started"
+  (
+    cd "$repo"
+    env -u TRIBUNAL_REVIEW_INPUT_DIR PATH="$work/bin3:$fake:$PATH" GROK_HOME="$hostgrok" FIXTURE_STATE="$state" TRIBUNAL_BASE_REF=HEAD~1 \
+      bash "$plugin/scripts/run-grok-review.sh" > "$work/grok-usr1.json" 2> "$work/grok-usr1.err" &
+    gpid=$!
+    if ! wait_for_marker "$state/grok.finalize.started" "$gpid"; then
+      printf 'grok finalize marker never appeared; stderr tail:\n' >&2; tail -n 20 "$work/grok-usr1.err" >&2 || true
+      return 1
+    fi
+    kill -USR1 "$gpid"
+    wait "$gpid" || true
+  )
+  usr1_keeps_finalize() {
+    jq -e '(has("error")|not) and .summary.verdict == "APPROVE" and .grok_execution.verdict_phase == "finalize"' "$work/grok-usr1.json" >/dev/null
+  }
+  tr_check "SIGUSR1 during running finalize does not interrupt it" usr1_keeps_finalize
 
   rm -f "$state/grok.inspect.started"
   run_collect TRIBUNAL_GROK=on TRIBUNAL_POST_QUORUM_GRACE_SECONDS=1

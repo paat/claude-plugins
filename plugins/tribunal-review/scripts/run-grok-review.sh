@@ -75,6 +75,7 @@ GROK_ACTIVE_PHASE=""
 GROK_CHILD_PID=""
 GROK_GRACE_INTERRUPTED=0
 GROK_FINALIZE_INTERRUPTED=0
+GROK_INSPECT_STARTED=0
 # SIGTERM from the collector's post-quorum grace: stop the inspect child and fall
 # through to finalize. Bash only runs traps between foreground commands or during
 # `wait`, so run_grok waits on a background child.
@@ -90,7 +91,21 @@ tribunal_grok_on_term() {
   fi
 }
 trap 'tribunal_grok_cleanup' EXIT
+# SIGUSR1 from the collector's post-quorum grace: stop inspect, but never interrupt
+# an already-running finalize.
+tribunal_grok_on_grace() {
+  if [ "$GROK_ACTIVE_PHASE" = inspect ] && [ "$GROK_GRACE_INTERRUPTED" -eq 0 ]; then
+    GROK_GRACE_INTERRUPTED=1
+    [ -z "$GROK_CHILD_PID" ] || kill -TERM "$GROK_CHILD_PID" 2>/dev/null || true
+  elif [ "$GROK_ACTIVE_PHASE" = finalize ]; then
+    # Grace does not interrupt an already-in-progress finalize within its timeout.
+    :
+  elif [ -z "$GROK_ACTIVE_PHASE" ] && [ "$GROK_INSPECT_STARTED" -eq 0 ]; then
+    exit 143
+  fi
+}
 trap 'tribunal_grok_on_term' TERM
+trap 'tribunal_grok_on_grace' USR1
 tribunal_prepare_review_input "$TMPDIR" || exit 1
 DIFF_FILE="$TRIBUNAL_REVIEW_INPUT_DIR/review.diff"
 CONTEXT_FILE="$TRIBUNAL_REVIEW_INPUT_DIR/context.md"
@@ -223,6 +238,8 @@ run_grok() {
     session_args=(--resume "$SESSION_ID")
     effort_args=(--reasoning-effort low)
   fi
+  GROK_ACTIVE_PHASE="$phase"
+  [ "$phase" != inspect ] || GROK_INSPECT_STARTED=1
   HOME="$ISOLATED_HOME" \
     GROK_HOME="$ISOLATED_HOME/.grok" \
     GROK_SANDBOX="$GROK_SANDBOX_PROFILE" \
@@ -238,7 +255,10 @@ run_grok() {
     --cwd "$WALK_ROOT" --prompt-file "$prompt" \
     > "$out" 2> "$err" &
   GROK_CHILD_PID=$!
-  GROK_ACTIVE_PHASE="$phase"
+  if { [ "$phase" = inspect ] && [ "$GROK_GRACE_INTERRUPTED" -eq 1 ]; } \
+      || { [ "$phase" = finalize ] && [ "$GROK_FINALIZE_INTERRUPTED" -eq 1 ]; }; then
+    kill -TERM "$GROK_CHILD_PID" 2>/dev/null || true
+  fi
   local wait_rc=0
   while true; do
     wait_rc=0

@@ -14,7 +14,7 @@
     },
     {
       "path": "scripts/collector-containment.sh",
-      "sha256": "3bac34b99743dcb599a82d60bd57dcb4f5816c88c65e3143712ca0081c6dc18e"
+      "sha256": "e8648e14cd7db3028d2190f95399fe5737d39f312d3368b9f23b9077c0830a32"
     },
     {
       "path": "scripts/collector-git-surface.sh",
@@ -86,7 +86,7 @@
     },
     {
       "path": "scripts/run-grok-review.sh",
-      "sha256": "f169c32c0fce377a65d525dcc33988423a0cab9d99101c50c95c80dead2a8fc5"
+      "sha256": "5d6b729e7e6cd9a575541aa7215dd0a28da44e7dd250789bc5c4215180ea02c9"
     },
     {
       "path": "scripts/run-muse-review.sh",
