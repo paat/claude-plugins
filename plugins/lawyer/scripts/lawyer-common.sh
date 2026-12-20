@@ -91,14 +91,16 @@ lawyer_mcp_resolve_act_id() {
   IFS='|' read -r RESOLVED_ACT_ID RESOLVED_ACT_RT_ID <<< "$(printf '%s' "$act_body" | jq -r --arg rt "$rt_id" --arg red "$red_id" '
     if (.act | type) == "object"
        and (.act.id | type) == "number" and (.act.id == (.act.id | floor)) and .act.id >= 1
-       and (.act.rt_id | type) == "string" and ((.act.rt_id | gsub("^\\s+|\\s+$"; "")) | length) > 0
+       and (.act.rt_id | type) == "string" and (.act.rt_id | test("^[^\\s|]+$"))
        and (.act.rt_id == $rt or ((.act.redaction_id | type) == "string" and .act.redaction_id == $rt))
        and ($red == "" or ((.act.redaction_id | type) == "string" and .act.redaction_id == $red))
     then (.act.id | tostring) + "|" + .act.rt_id
     else "|"
     end
   ' 2>/dev/null || echo "|")"
-  if [ -z "$RESOLVED_ACT_ID" ]; then
+  if [ -z "$RESOLVED_ACT_ID" ] || [ -z "$RESOLVED_ACT_RT_ID" ]; then
+    RESOLVED_ACT_ID=""
+    RESOLVED_ACT_RT_ID=""
     if [ -n "$red_id" ]; then
       CITE_FAILURE="MCP act lookup returned mismatched or invalid act identity for rt_id=${rt_id} redaction_id=${red_id}"
     else
@@ -143,7 +145,7 @@ lawyer_dl_verify_act_id() {
     --argjson act "$act_id" --arg rt "$expected_rt_id" '
     if (.act | type) != "object" then "invalid|"
     elif (.act.id != null) and (((.act.id | type) != "number") or (.act.id != $act)) then "id_mismatch|"
-    elif (.act.rt_id | type) != "string" or ((.act.rt_id | gsub("^\\s+|\\s+$"; "")) | length) == 0 then "invalid|"
+    elif (.act.rt_id | type) != "string" or ((.act.rt_id | test("^[^\\s|]+$")) | not) then "invalid|"
     elif .act.rt_id == $rt
       or ((.act.global_id | type) == "string" and .act.global_id == $rt)
       or ((.act.redaction_id | type) == "string" and .act.redaction_id == $rt)
@@ -504,8 +506,9 @@ lawyer_fetch_citation() {
   local cite_act_id="" cite_rt_id="" cite_red_id=""
   local active_source="" reg_feed_source="" need_verify=0
   local -a mcp_args
-  CITE_BODY="" CITE_STATUS="" CITE_IN_FORCE=""
+  CITE_BODY="" CITE_STATUS="" CITE_IN_FORCE="" CITE_RESOLVED_RT_ID=""
   CITE_LIFECYCLE=unknown CITE_FAILURE="transport failure"
+  RESOLVED_ACT_ID="" RESOLVED_ACT_RT_ID="" RESOLVED_ACT_BODY=""
   if lawyer_is_mcp_source; then
     if [ "$#" -ge 2 ]; then
       act_id="$1" para="$2" sec="${3:-}" pt="${4:-}"
@@ -517,7 +520,8 @@ lawyer_fetch_citation() {
       if ! lawyer_mcp_resolve_act_id "$expected_rt_id" "$expected_red_id"; then
         return 0
       fi
-      expected_rt_id="${RESOLVED_ACT_RT_ID:-$expected_rt_id}"
+      resolved_rt_id="${RESOLVED_ACT_RT_ID:-}"
+      expected_rt_id="${resolved_rt_id:-$expected_rt_id}"
       SLUG_ACT_ID="$RESOLVED_ACT_ID"
       act_id="$RESOLVED_ACT_ID"
       para="${SLUG_PARAGRAPH:-}"
@@ -628,6 +632,7 @@ lawyer_fetch_citation() {
   fi
   CITE_STATUS=$(printf '%s' "$CITE_BODY" | jq -r '.status')
   CITE_IN_FORCE=$(printf '%s' "$CITE_BODY" | jq -r '.in_force')
+  CITE_RESOLVED_RT_ID="$resolved_rt_id"
   CITE_FAILURE=""
 }
 
@@ -637,13 +642,14 @@ lawyer_fetch_citation() {
 # 4 snapshot-write-failed (registry left untouched), 5 unknown lifecycle,
 # 6 citation_parts irreconcilable with the citation (SLUG_CITE_ERROR; no fetch).
 lawyer_ack_one() {
-  local SLUG="$1" resp text cite_url_resp red ack_red_date ack_next_red_date ack_has_next ack_act_source NOW normalised
+  local SLUG="$1" resp text cite_url_resp red ack_red_date ack_next_red_date ack_has_next ack_act_source ack_rt_id="" NOW normalised
   local LAWYER_VERIFY_ACT_ID=1
   ACK_ACT_ID=$(jq -r --arg s "$SLUG" '.entries[$s].act_id' "$REGISTRY")
   lawyer_slug_cite_url "$SLUG" || return 6
   lawyer_fetch_citation
   ACK_ACT_ID="${SLUG_ACT_ID:-$ACK_ACT_ID}"
   ACK_STATUS="$CITE_STATUS" ACK_IN_FORCE="$CITE_IN_FORCE"
+  ack_rt_id="${CITE_RESOLVED_RT_ID:-}"
   case "$CITE_LIFECYCLE" in
     unknown) return 5 ;;
     verified-invalid) return 3 ;;
@@ -666,10 +672,12 @@ lawyer_ack_one() {
   ack_act_source=$(lawyer_feed_source_id)
   jq --arg slug "$SLUG" --arg now "$NOW" --arg red "$red" --arg rturl "$cite_url_resp" \
      --arg st "$ACK_STATUS" --arg reddate "$ack_red_date" --arg nextdate "$ack_next_red_date" \
-     --arg nexthas "$ack_has_next" --arg actid "$ACK_ACT_ID" --arg actsrc "$ack_act_source" '
+     --arg nexthas "$ack_has_next" --arg actid "$ACK_ACT_ID" --arg actsrc "$ack_act_source" \
+     --arg rtid "$ack_rt_id" '
     (if ($actid | test("^[1-9][0-9]*$")) then
        .entries[$slug].act_id = ($actid | tonumber)
        | .entries[$slug].act_id_source = $actsrc
+       | (if ($rtid | test("^[^\\s|]+$")) then .entries[$slug].rt_id = $rtid else . end)
      else . end)
     | .entries[$slug].needs_review = false
     | .entries[$slug].change = null

@@ -19,6 +19,36 @@ FEED_REQUESTED_AT=""
 SATURATED_MSG="window is saturated and cannot advance (limit=${FEED_LIMIT}, no continuation parameter)"
 PREV_DEF='def with_prev($old): if $old == null then {} else {previous: (($old.previous // []) + [$old | del(.previous)])} end;'
 
+# Persist the proven feed cursor into both the per-source map (.feed_cursors)
+# and the legacy-compatible active global view (.last_feed_check_at / .last_feed_check_source).
+# Preserves the outgoing source's cursor (or legacy unscoped datalake cursor on first
+# switch to MCP without persisting any private URLs or secrets).
+# Reads registry JSON from "$1" (or stdin when omitted) and atomically replaces "$REGISTRY".
+persist_feed_cursor() {
+  local input_file="${1:-}"
+  local jq_filter='
+    (.last_feed_check_source | if type == "string" then . else "" end) as $prev_src
+    | (.last_feed_check_at | if type == "string" then . else "" end) as $prev_at
+    | .feed_cursors = (if (.feed_cursors | type) == "object" then .feed_cursors else {} end)
+    | (if $prev_src != "" and $prev_src != $src then
+         if $prev_at != "" then .feed_cursors[$prev_src] = $prev_at
+         else .feed_cursors |= del(.[$prev_src])
+         end
+       elif $prev_src == "" and $prev_at != "" and ($src | startswith("datalake:") | not) then
+         .feed_cursors["datalake"] = $prev_at
+       else . end)
+    | .feed_cursors[$src] = $now
+    | (if ($src | startswith("datalake:")) then .feed_cursors |= del(.["datalake"]) else . end)
+    | .last_feed_check_at = $now
+    | .last_feed_check_source = $src
+  '
+  if [ -n "$input_file" ]; then
+    jq --arg now "$FEED_CURSOR_TARGET" --arg src "$FEED_SOURCE" "$jq_filter" "$input_file" > "${REGISTRY}.tmp" && mv "${REGISTRY}.tmp" "$REGISTRY"
+  else
+    jq --arg now "$FEED_CURSOR_TARGET" --arg src "$FEED_SOURCE" "$jq_filter" > "${REGISTRY}.tmp" && mv "${REGISTRY}.tmp" "$REGISTRY"
+  fi
+}
+
 # One feed call per run: query without ?domain= and match client-side by rt_id.
 # The server's ?domain= enum doesn't match the plugin's historical domain strings.
 RT_IDS=$(jq -r '.entries | to_entries[] | .value.rt_id // empty' "$REGISTRY" | sort -u)
@@ -27,14 +57,35 @@ if [ -z "$RT_IDS" ]; then
   echo "Registry is empty; nothing to check."
 else
   FEED_SOURCE=$(lawyer_feed_source_id)
-  STORED_CURSOR=$(jq -r '.last_feed_check_at // ""' "$REGISTRY")
-  STORED_SOURCE=$(jq -r '.last_feed_check_source // ""' "$REGISTRY")
-  if [ -n "$STORED_CURSOR" ] && { [ "$STORED_SOURCE" = "$FEED_SOURCE" ] || { [ -z "$STORED_SOURCE" ] && ! lawyer_is_mcp_source; }; }; then
+  allow_legacy_cursor=true
+  lawyer_is_mcp_source && allow_legacy_cursor=false
+  STORED_CURSOR=$(jq -r --arg src "$FEED_SOURCE" --argjson allow_legacy "$allow_legacy_cursor" '
+    (.last_feed_check_source | if type == "string" then . else "" end) as $global_src
+    | (.last_feed_check_at | if type == "string" then . else "" end) as $global_at
+    | (if (.feed_cursors | type) == "object" then .feed_cursors else {} end) as $cursors
+    | ($cursors[$src] | if type == "string" then . else "" end) as $scoped_at
+    | ($cursors["datalake"] | if type == "string" then . else "" end) as $legacy_dl_at
+    | if $global_src == $src then
+        # Active source matches global view: honor explicit override or removal of last_feed_check_at.
+        $global_at
+      elif $global_src == "" then
+        if $allow_legacy then $global_at
+        else $scoped_at
+        end
+      elif $scoped_at != "" then
+        $scoped_at
+      elif $allow_legacy and $legacy_dl_at != "" then
+        $legacy_dl_at
+      else
+        ""
+      end
+  ' "$REGISTRY")
+  if [ -n "$STORED_CURSOR" ]; then
     SINCE="$STORED_CURSOR"
     PREV_CURSOR="$STORED_CURSOR"
   else
-    # First run or backend/datalake switch — replay the 90-day lookback so
-    # amendments from the new feed are not skipped.
+    # First run or backend/datalake switch without a saved cursor for this
+    # source — replay the 90-day lookback so amendments are not skipped.
     SINCE=$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
     PREV_CURSOR=""
   fi
@@ -322,7 +373,7 @@ print("ok|" + target.strftime("%Y-%m-%dT%H:%M:%SZ"))
   if [ -n "$updated" ]; then
     write_ok=0
     if [ -z "$feed_reason" ] && [ "$FEED_SATURATED_SOLO" -eq 0 ]; then
-      printf '%s' "$updated" | jq --arg now "$FEED_CURSOR_TARGET" --arg src "$FEED_SOURCE" '.last_feed_check_at = $now | .last_feed_check_source = $src' > "${REGISTRY}.tmp" && mv "${REGISTRY}.tmp" "$REGISTRY" && write_ok=1
+      printf '%s' "$updated" | persist_feed_cursor && write_ok=1
     else
       printf '%s' "$updated" | jq '.' > "${REGISTRY}.tmp" && mv "${REGISTRY}.tmp" "$REGISTRY" && write_ok=1
     fi
@@ -531,7 +582,7 @@ done <<< "$LC_SLUGS"
 if ! lawyer_is_mcp_source && [ "$FEED_SATURATED_SOLO" -eq 1 ]; then
   if [ "$LC_INCOMPLETE" -eq 0 ]; then
     write_ok=0
-    jq --arg now "$FEED_CURSOR_TARGET" --arg src "$FEED_SOURCE" '.last_feed_check_at = $now | .last_feed_check_source = $src' "$REGISTRY" > "${REGISTRY}.tmp" && mv "${REGISTRY}.tmp" "$REGISTRY" && write_ok=1
+    persist_feed_cursor "$REGISTRY" && write_ok=1
     if [ "$write_ok" = 0 ]; then
       rm -f "${REGISTRY}.tmp"
       echo "WARNING: seaduste muudatuste kontroll ebaõnnestus (registry write failed) — vaata üle käsitsi; incomplete coverage" >&2

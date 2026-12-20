@@ -256,6 +256,20 @@ if action == "changes":
                 "effective_date": "2027-01-01",
             }]
             resp["total"] = 1
+    elif mode == "canonical_new_redaction":
+        if req_rt == "12345":
+            resp["items"] = [{
+                "id": 950,
+                "rt_id": "12345",
+                "redaction_id": "12345777",
+                "change_type": "amendment",
+                "act_title": "Test Seadus",
+                "description": "Later amendment under distinct redaction",
+                "effective_date": "2027-02-01",
+                "detected_at": "2026-12-20T12:00:00Z",
+                "domains": [],
+            }]
+            resp["total"] = 1
     elif mode == "alias_match":
         if req_rt in ("153569", "153569001"):
             resp["items"] = [{
@@ -870,7 +884,7 @@ assert_json_field "MCP33ac7: fixplan captures verified right-act text" "$mcp_fp_
 rm -rf "$mcp_fp_alt"
 
 # 4l. Backend switch & legacy cursor reset (tribunal T-002)
-jq '.entries["test-law"].needs_review = false | .entries["test-law"].change = null | .last_feed_check_at = "2026-12-19T00:00:00Z" | .last_feed_check_source = "datalake:https://datalake.r-53.com"' \
+jq 'del(.feed_cursors) | .entries["test-law"].needs_review = false | .entries["test-law"].change = null | .last_feed_check_at = "2026-12-19T00:00:00Z" | .last_feed_check_source = "datalake:https://datalake.r-53.com"' \
   "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
 mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
 mcp_reset_logs; mcp_ec=0
@@ -884,7 +898,7 @@ assert_json_field "MCP33ad3: backend switch updates last_feed_check_at to new fe
 assert_json_field "MCP33ad4: backend switch records last_feed_check_source=arikratt" "$mcp_proj/.startup/law-registry.json" '.last_feed_check_source' "arikratt"
 
 # Legacy cursor without last_feed_check_source also replays lookback
-jq 'del(.last_feed_check_source) | .last_feed_check_at = "2026-12-19T00:00:00Z"' \
+jq 'del(.last_feed_check_source, .feed_cursors) | .last_feed_check_at = "2026-12-19T00:00:00Z"' \
   "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
 mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
 mcp_reset_logs; mcp_ec=0
@@ -1135,7 +1149,18 @@ mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn
   bash "$mcp_scripts/lawyer-ack.sh" legacy-alias 2>&1) || mcp_ec=$?
 assert_exit_code "MCP33ak1: legacy redaction alias still rejects unrelated citation rt_id" "$mcp_ec" 1
 assert_json_field "MCP33ak2: rejected alias keeps needs_review=true" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].needs_review' "true"
+assert_json_field "MCP33ak2b: failed ack leaves legacy rt_id unchanged" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].rt_id' "12345001"
+assert_json_field "MCP33ak2c: failed ack preserves act_id and datalake affinity" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].act_id_source' "datalake:https://datalake.r-53.com"
 assert_equals "MCP33ak3: rejected alias leaves snapshot untouched" "$(cat "$mcp_proj/.startup/laws/legacy-alias.txt")" "Legacy alias baseline."
+# Negative: malformed canonical rt_id from resolver must fail closed without swapping ids
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-ack-key" \
+  MCP_ACT_RT_ID_OVERRIDE="12345|bad" MCP_CITE_TEXT="Malformed rt_id text." \
+  bash "$mcp_scripts/lawyer-ack.sh" legacy-alias 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ak3b: malformed resolved rt_id fails closed" "$mcp_ec" 1
+assert_json_field "MCP33ak3c: malformed resolved rt_id leaves stored rt_id unchanged" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].rt_id' "12345001"
+assert_json_field "MCP33ak3d: malformed resolved rt_id keeps needs_review=true" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].needs_review' "true"
+assert_equals "MCP33ak3e: malformed resolved rt_id leaves snapshot untouched" "$(cat "$mcp_proj/.startup/laws/legacy-alias.txt")" "Legacy alias baseline."
 # Positive: MCP act resolves legacy alias rt_id=12345001 -> canonical rt_id=12345, ack succeeds and clears expected_effective_date
 mcp_reset_logs; mcp_ec=0
 mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-ack-key" \
@@ -1144,10 +1169,49 @@ mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn
 assert_exit_code "MCP33ak4: legacy redaction alias binds to canonical rt_id and acks cleanly" "$mcp_ec" 0
 assert_json_field "MCP33ak5: ack updates act_id to resolved catalog id 99" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].act_id' "99"
 assert_json_field "MCP33ak6: ack records act_id_source=arikratt" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].act_id_source' "arikratt"
+assert_json_field "MCP33ak6b: ack stores validated canonical rt_id=12345 (Round 4 T-002)" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].rt_id' "12345"
+assert_json_field "MCP33ak6c: ack keeps verified redaktsioon_id=12345001 separate from canonical rt_id" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].redaktsioon_id' "12345001"
 assert_json_field "MCP33ak7: ack clears expected_effective_date after verified in-force ack (T-004)" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].expected_effective_date' "null"
 assert_json_field "MCP33ak8: ack clears needs_review" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].needs_review' "false"
 assert_equals "MCP33ak9: ack writes verified canonical clause to snapshot" "$(cat "$mcp_proj/.startup/laws/legacy-alias.txt")" "Verified canonical clause."
-rm -f "$mcp_proj/.startup/laws/legacy-alias.txt"
+# Follow-up check: later amendment on canonical rt_id=12345 under distinct redaction_id=12345777 is picked up
+jq '.last_feed_check_at = "2026-12-20T00:00:00Z" | .last_feed_check_source = "arikratt"' \
+  "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
+mcp_reset_logs; mcp_ec=0
+(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
+  MCP_ALT_CATALOG=1 MCP_CITE_TEXT="Verified canonical clause." MCP_CITE_REDACTION_ID="12345001" \
+  MCP_FEED_MODE="canonical_new_redaction" MCP_FEED_AS_OF="2026-12-20T13:00:00Z" \
+  bash "$mcp_scripts/lawyer-check.sh" >/dev/null 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ak10: later check after canonicalized ack succeeds" "$mcp_ec" 0
+assert_output_contains "MCP33ak11: later check filters changes by canonical rt_id=12345" "$(cat "$mcp_root/calls.log")" "changes since=2026-12-20T00:00:00Z rt_id=12345 limit=500"
+assert_output_not_contains "MCP33ak12: later check no longer queries legacy redaction alias 12345001" "$(cat "$mcp_root/calls.log")" "rt_id=12345001"
+assert_json_field "MCP33ak13: later amendment under distinct redaction flags needs_review" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].needs_review' "true"
+assert_json_field "MCP33ak14: later amendment under distinct redaction records feed_event_id=950" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].change.feed_event_id' "950"
+# Ack-all non-leakage: canonical rt_id resolved for one slug never leaks into subsequent slugs
+jq '
+  .entries = {
+    "a-legacy": (.entries["legacy-alias"] | .act_id = 42 | .rt_id = "12345001" | .redaktsioon_id = "12345001" | .needs_review = true | .change = {type: "amendment"}),
+    "b-missing-rt": (.entries["legacy-alias"] | .act_id = 43 | .rt_id = "" | .redaktsioon_id = "67890001" | .needs_review = true | .change = {type: "amendment"}),
+    "c-other": (.entries["legacy-alias"] | .act_id = 43 | .rt_id = "67890" | .redaktsioon_id = "67890001" | .needs_review = true | .change = {type: "amendment"})
+  }
+' "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
+printf 'A baseline.\n' > "$mcp_proj/.startup/laws/a-legacy.txt"
+printf 'B baseline.\n' > "$mcp_proj/.startup/laws/b-missing-rt.txt"
+printf 'C baseline.\n' > "$mcp_proj/.startup/laws/c-other.txt"
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-ack-key" \
+  MCP_ALT_CATALOG=1 MCP_CITE_TEXT="Ack-all verified text." \
+  bash "$mcp_scripts/lawyer-ack-all.sh" 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ak15: ack-all exits 1 when one slug fails missing rt_id" "$mcp_ec" 1
+assert_json_field "MCP33ak16: ack-all upgrades a-legacy rt_id to canonical 12345" "$mcp_proj/.startup/law-registry.json" '.entries["a-legacy"].rt_id' "12345"
+assert_json_field "MCP33ak17: ack-all keeps a-legacy redaktsioon_id separate as 12345001" "$mcp_proj/.startup/law-registry.json" '.entries["a-legacy"].redaktsioon_id' "12345001"
+assert_json_field "MCP33ak18: ack-all does not leak stale rt_id into failed b-missing-rt" "$mcp_proj/.startup/law-registry.json" '.entries["b-missing-rt"].rt_id' ""
+assert_json_field "MCP33ak19: ack-all keeps b-missing-rt needs_review=true" "$mcp_proj/.startup/law-registry.json" '.entries["b-missing-rt"].needs_review' "true"
+assert_json_field "MCP33ak20: ack-all keeps c-other canonical rt_id=67890 (no stale leak)" "$mcp_proj/.startup/law-registry.json" '.entries["c-other"].rt_id' "67890"
+assert_json_field "MCP33ak21: ack-all clears c-other needs_review" "$mcp_proj/.startup/law-registry.json" '.entries["c-other"].needs_review' "false"
+rm -f "$mcp_proj/.startup/laws/legacy-alias.txt" "$mcp_proj/.startup/laws/a-legacy.txt" "$mcp_proj/.startup/laws/b-missing-rt.txt" "$mcp_proj/.startup/laws/c-other.txt"
 
 # 5. test-integration.sh in LAWYER_SOURCE=arikratt mode (skip without key, live path with fake MCP)
 mcp_reset_logs; mcp_ec=0

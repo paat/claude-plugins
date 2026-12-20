@@ -214,6 +214,18 @@ MOCK
   assert_json_field "XCI30: legacy datalake dedupe preserves previous length=1 (no duplicate 55 or 77)" "$dir/.startup/law-registry.json" '.entries["vos-47"].change.previous | length' "1"
   assert_json_field "XCI31: legacy datalake upgrade records last_feed_check_source" "$dir/.startup/law-registry.json" '.last_feed_check_source' "datalake:https://datalake.test"
 
+  # --- Case 6 (T-002 regression): /graph .act.global_id alias match resolves and persists canonical .act.rt_id ---
+  xci_seed "104122026017" "arikratt" true "" "arikratt" '{"type":"amendment"}'
+  ec=0
+  out=$(cd "$dir" && PATH="$dir/bin:$PATH" DATALAKE_URL="https://datalake.test" EST_DATALAKE_API_KEY="syn-key" \
+    XCI_URL_LOG="$url_log" \
+    XCI_GRAPH_BODY='{"act":{"id":30048,"rt_id":"153569","global_id":"104122026017","title":"Võlaõigusseadus","act_type":"seadus"}}' \
+    bash "$PLUGIN_ROOT/scripts/lawyer-ack.sh" vos-47 2>&1) || ec=$?
+  assert_exit_code "XCI32: datalake ack succeeds on /graph .act.global_id alias match" "$ec" 0
+  assert_json_field "XCI33: /graph .act.global_id alias ack persists canonical .act.rt_id" "$dir/.startup/law-registry.json" '.entries["vos-47"].rt_id' "153569"
+  assert_json_field "XCI34: /graph .act.global_id alias ack clears needs_review" "$dir/.startup/law-registry.json" '.entries["vos-47"].needs_review' "false"
+  assert_output_not_contains "XCI35: /graph .act.global_id alias match does not fall back to /redactions" "$(cat "$url_log")" "/redactions"
+
   rm -rf "$dir"
 }
 
