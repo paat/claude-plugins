@@ -1,0 +1,530 @@
+#!/usr/bin/env python3
+"""Focused unit tests for plugins/lawyer/scripts/lawyer-mcp.py (mocked transport only)."""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import ssl
+import sys
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "lawyer-mcp.py"
+
+
+def _load_module():
+    spec = importlib.util.spec_from_file_location("lawyer_mcp", SCRIPT_PATH)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+lm = _load_module()
+FAKE_KEY = "test-synthetic-key-0001"
+EXPECTED_META = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientCapabilities": {},
+}
+
+
+def _env_fields(**extra: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "coverage": {"scope": "state_law", "partial": False},
+        "sources": [{"name": "Riigi Teataja", "url": "https://www.riigiteataja.ee"}],
+        "snapshot_id": "snap-2026-07-01",
+        "as_of": "2026-07-01T10:00:00Z",
+        "disclaimer": "Verify operative redaction.",
+    }
+    base.update(extra)
+    return base
+
+
+def _eu_estonia_evidence(**extra: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "checked_at": "2026-07-01T10:00:00Z",
+        "instrument_kind": "regulation",
+        "applicability_basis": "direct_regulation",
+        "dataset_measure_status": "unknown",
+        "territorial_scope": "eu_all_member_states",
+        "events": [
+            {
+                "kind": "entry_into_force",
+                "date": "2016-05-24",
+                "partial": False,
+                "qualifier": None,
+                "article": "99",
+            }
+        ],
+        "addressees": [],
+    }
+    base.update(extra)
+    return base
+
+
+def _json_resp(payload: dict[str, Any], *, rpc_id: int = 1, as_text: bool = False, is_error: bool = False, http_status: int = 200) -> Any:
+    res: dict[str, Any] = (
+        {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}], "isError": is_error}
+        if as_text
+        else {"structuredContent": payload, "isError": is_error}
+    )
+    body = json.dumps({"jsonrpc": "2.0", "id": rpc_id, "result": res}, ensure_ascii=False).encode("utf-8")
+    return lm.HttpResponse(http_status, "application/json", body)
+
+
+def _sse_resp(payload: dict[str, Any], *, rpc_id: int = 1) -> Any:
+    notif = json.dumps({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"p": 1}})
+    rpc = json.dumps({"jsonrpc": "2.0", "id": rpc_id, "result": {"structuredContent": payload, "isError": False}}, indent=2)
+    lines = [": keep-alive", "", "event: message", f"data: {notif}", "", "event: message"]
+    lines.extend(f"data: {ln}" for ln in rpc.splitlines())
+    lines.append("")
+    return lm.HttpResponse(200, "text/event-stream; charset=utf-8", "\r\n".join(lines).encode("utf-8"))
+
+
+class FakeTransport:
+    def __init__(self, responses: list[Any]) -> None:
+        self._responses = list(responses)
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(self, body: bytes, api_key: str, timeout: float) -> Any:
+        req = json.loads(body.decode("utf-8"))
+        self.calls.append({"req": req, "api_key": api_key, "timeout": timeout})
+        if not self._responses:
+            raise AssertionError("Unexpected extra MCP call")
+        nxt = self._responses.pop(0)
+        if isinstance(nxt, BaseException):
+            raise nxt
+        return nxt(req) if callable(nxt) else nxt
+
+
+def _run(argv: list[str], *, transport: Any = None, env: dict[str, str] | None = None, clock: Any = None) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    kwargs: dict[str, Any] = {"env": {lm.API_KEY_ENV: FAKE_KEY} if env is None else env, "stdout": out, "stderr": err}
+    if transport is not None:
+        kwargs["transport"] = transport
+    if clock is not None:
+        kwargs["clock"] = clock
+    rc = lm.main(argv, **kwargs)
+    return rc, out.getvalue(), err.getvalue()
+
+
+class TestCliParsing(unittest.TestCase):
+    def test_valid_actions_and_unicode_coords(self) -> None:
+        self.assertEqual(lm.parse_cli(["--self-test"]), ("__self_test__", {}))
+        self.assertEqual(lm.parse_cli(["search", "query=käibemaks", "offset=0", "limit=25"]), ("search", {"query": "käibemaks", "offset": 0, "limit": 25}))
+        self.assertEqual(lm.parse_cli(["act", "act_id=42"]), ("act", {"act_id": 42}))
+        self.assertEqual(lm.parse_cli(["act", "rt_id=1045568"]), ("act", {"rt_id": "1045568"}))
+        self.assertEqual(
+            lm.parse_cli(["citation", "act_id=30087", "paragraph=1¹", "section=2²", "point=3"]),
+            ("citation", {"act_id": 30087, "paragraph": "1¹", "section": "2²", "point": "3"}),
+        )
+        self.assertEqual(lm.parse_cli(["changes", "since=2026-07-01T00:00:00Z", "limit=500"]), ("changes", {"since": "2026-07-01T00:00:00Z", "limit": 500}))
+        self.assertEqual(lm.parse_cli(["impact", "change_id=99"]), ("impact", {"change_id": 99}))
+        self.assertEqual(lm.parse_cli(["eu_search", "query=GDPR"]), ("eu_search", {"query": "GDPR"}))
+        self.assertEqual(lm.parse_cli(["eu_search", "query=GDPR", "language=et", "limit=25"]), ("eu_search", {"query": "GDPR", "language": "ET", "limit": 25}))
+        self.assertEqual(lm.parse_cli(["eu_citation", "celex=32016R0679", "article=6"]), ("eu_citation", {"celex": "32016R0679", "article": "6", "language": "EN"}))
+        self.assertEqual(lm.parse_cli(["eu_citation", "celex=32016R0679", "article=6", "language=et"]), ("eu_citation", {"celex": "32016R0679", "article": "6", "language": "ET"}))
+
+    def test_invalid_cli_rejected(self) -> None:
+        bad_cases = [
+            [], ["--self-test", "query=x"], ["unknown"], ["search"], ["search", "query"],
+            ["search", "query=a", "query=b"], ["search", "query=a", "foo=bar"],
+            ["search", "query=a", "limit=26"], ["eu_search", "query=GDPR", "limit=26"],
+            ["eu_search", "query=GDPR", "language=123"],
+            ["changes", "rt_id=1045568"], ["changes", "limit=1001"],
+            ["act"], ["act", "act_id=1", "rt_id=2"],
+            ["act", "act_id=0"], ["act", "act_id=-5"], ["impact", "change_id=abc"],
+            ["search", "query=a", "limit=0"], ["search", "query=a", "offset=-1"],
+            ["changes", "since=not-a-date"], ["eu_citation", "celex=32016R0679", "article=6", "language=123"],
+            ["search", "query=bad\nline"],
+        ]
+        for argv in bad_cases:
+            with self.subTest(argv=argv):
+                rc, out, err = _run(argv)
+                self.assertEqual(rc, lm.EXIT_USAGE)
+                self.assertEqual(out, "")
+                self.assertTrue(err.strip())
+
+
+class TestAuthTransportAndProtocol(unittest.TestCase):
+    def test_missing_or_invalid_api_key(self) -> None:
+        for env in ({}, {lm.API_KEY_ENV: ""}, {lm.API_KEY_ENV: " padded "}, {lm.API_KEY_ENV: "bad\nkey"}):
+            rc, out, _ = _run(["--self-test"], env=env)
+            self.assertEqual(rc, lm.EXIT_AUTH)
+            self.assertEqual(out, "")
+
+    def test_https_post_mcp_headers_tls_and_bounds(self) -> None:
+        fake_resp = mock.Mock(status=200)
+        fake_resp.read.return_value = b'{"jsonrpc":"2.0","id":1,"result":{}}'
+        fake_resp.getheader.return_value = "application/json"
+        fake_conn = mock.Mock()
+        fake_conn.getresponse.return_value = fake_resp
+        with mock.patch("http.client.HTTPSConnection", return_value=fake_conn) as conn_cls:
+            r = lm.https_post_mcp(b"{}", FAKE_KEY, 10.0)
+        self.assertEqual(r.status, 200)
+        self.assertEqual(conn_cls.call_args.args[:2], ("arikratt.ee", 443))
+        self.assertEqual(conn_cls.call_args.kwargs["context"].minimum_version, ssl.TLSVersion.TLSv1_2)
+        headers = fake_conn.request.call_args.kwargs["headers"]
+        self.assertEqual(headers["MCP-Protocol-Version"], "2026-07-28")
+        self.assertEqual(headers["Mcp-Method"], "tools/call")
+        self.assertEqual(headers["Mcp-Name"], "legal_evidence")
+        self.assertEqual(headers["Authorization"], f"Bearer {FAKE_KEY}")
+        fake_conn.close.assert_called_once()
+
+        # Oversized request rejected before opening connection
+        with self.assertRaises(lm.ClientError) as ctx:
+            lm.https_post_mcp(b"x" * (lm.MAX_REQUEST_BYTES + 1), FAKE_KEY, 10.0)
+        self.assertEqual(ctx.exception.code, lm.EXIT_USAGE)
+
+    def test_call_tool_sends_meta_and_enforces_limits(self) -> None:
+        payload = _env_fields(status="available", items=[], total=0, next_offset=None)
+        t = FakeTransport([_json_resp(payload)])
+        client = lm.LawyerMcpClient(FAKE_KEY, transport=t)
+        client.call_tool({"action": "search", "query": "seadus", "limit": 25})
+        req = t.calls[0]["req"]
+        self.assertEqual(req["method"], "tools/call")
+        self.assertEqual(req["params"]["name"], "legal_evidence")
+        self.assertEqual(req["params"]["_meta"], EXPECTED_META)
+
+        # Wire limit > 25 refused
+        with self.assertRaises(lm.ClientError) as ctx:
+            client.call_tool({"action": "search", "query": "seadus", "limit": 26})
+        self.assertEqual(ctx.exception.code, lm.EXIT_USAGE)
+
+        # Oversized request body refused
+        with self.assertRaises(lm.ClientError) as ctx:
+            client.call_tool({"action": "search", "query": "ä" * 5000})
+        self.assertEqual(ctx.exception.code, lm.EXIT_USAGE)
+
+    def test_transport_errors_redact_secret_and_enforce_size_limit(self) -> None:
+        fake_resp = mock.Mock(status=200)
+        fake_resp.read.return_value = b"x" * (lm.MAX_RESPONSE_BYTES + 1)
+        fake_conn = mock.Mock()
+        fake_conn.getresponse.return_value = fake_resp
+        with mock.patch("http.client.HTTPSConnection", return_value=fake_conn):
+            with self.assertRaises(lm.ClientError) as ctx:
+                lm.https_post_mcp(b"{}", FAKE_KEY, 10.0)
+            self.assertEqual(ctx.exception.code, lm.EXIT_ERROR)
+
+        # decode_mcp_response also enforces MAX_RESPONSE_BYTES
+        with self.assertRaises(lm.ClientError) as ctx:
+            lm.decode_mcp_response(lm.HttpResponse(200, "application/json", b"x" * (lm.MAX_RESPONSE_BYTES + 1)), 1, FAKE_KEY)
+        self.assertEqual(ctx.exception.code, lm.EXIT_ERROR)
+
+        fake_conn.request.side_effect = OSError(f"boom Bearer {FAKE_KEY}")
+        with mock.patch("http.client.HTTPSConnection", return_value=fake_conn):
+            with self.assertRaises(lm.ClientError) as ctx:
+                lm.https_post_mcp(b"{}", FAKE_KEY, 10.0)
+            self.assertEqual(ctx.exception.code, lm.EXIT_UNAVAILABLE)
+            self.assertNotIn(FAKE_KEY, ctx.exception.message)
+
+    def test_http_status_sse_text_content_and_errors(self) -> None:
+        for status, code in ((302, lm.EXIT_ERROR), (401, lm.EXIT_AUTH), (403, lm.EXIT_AUTH), (429, lm.EXIT_AUTH), (404, lm.EXIT_NOT_FOUND), (503, lm.EXIT_UNAVAILABLE)):
+            with self.assertRaises(lm.ClientError) as ctx:
+                lm.decode_mcp_response(lm.HttpResponse(status, "application/json", b"{}"), 1, FAKE_KEY)
+            self.assertEqual(ctx.exception.code, code)
+
+        payload = _env_fields(status="available", items=[{"id": 1, "rt_id": "100", "title": "Act"}], total=1, next_offset=None)
+        self.assertEqual(lm.decode_mcp_response(_sse_resp(payload), 1, FAKE_KEY), payload)
+        self.assertEqual(lm.decode_mcp_response(_json_resp(payload, as_text=True), 1, FAKE_KEY), payload)
+
+        for resp in (
+            _json_resp(payload, is_error=True),
+            _json_resp(payload, rpc_id=99),
+            lm.HttpResponse(200, "application/json", json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "err"}}).encode()),
+            _json_resp(_env_fields(status="available", leak=FAKE_KEY)),
+        ):
+            with self.assertRaises(lm.ClientError) as ctx:
+                lm.decode_mcp_response(resp, 1, FAKE_KEY)
+            self.assertEqual(ctx.exception.code, lm.EXIT_ERROR)
+
+
+class TestActionsAndPagination(unittest.TestCase):
+    def test_self_test_and_basic_actions_preserve_native_wire_json(self) -> None:
+        t = FakeTransport([_json_resp(_env_fields(status="available", items=[], total=0, next_offset=None))])
+        rc, out, err = _run(["--self-test"], transport=t)
+        self.assertEqual((rc, out, err), (0, '{"ok":true}\n', ""))
+        self.assertEqual(t.calls[0]["req"]["params"]["_meta"], EXPECTED_META)
+        self.assertEqual(t.calls[0]["req"]["params"]["arguments"], {"action": "search", "query": "seadus", "offset": 0, "limit": 1})
+
+        # self-test fails on unavailable
+        rc, out, _ = _run(["--self-test"], transport=FakeTransport([_json_resp(_env_fields(status="unavailable"))]))
+        self.assertEqual((rc, out), (lm.EXIT_UNAVAILABLE, ""))
+
+        # act preserves real wire fields verbatim without synthesizing extra fields
+        act_payload = _env_fields(status="available", act={"id": 42, "rt_id": "1045568", "title": "Seadus", "act_type": "seadus"}, next_offset=None)
+        t_act = FakeTransport([_json_resp(act_payload)])
+        rc, out, _ = _run(["act", "act_id=42"], transport=t_act)
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out), act_payload)
+        self.assertEqual(t_act.calls[0]["req"]["params"]["_meta"], EXPECTED_META)
+
+        # eu_search optional language omitted vs passed, and strict next_offset check
+        eu_search_payload = _env_fields(status="available", items=[{"celex": "32016R0679", "title": "GDPR", "language": "ET"}], total=2, next_offset=1)
+        t_eus = FakeTransport([_json_resp(eu_search_payload)])
+        rc, out, _ = _run(["eu_search", "query=GDPR", "language=et", "limit=1"], transport=t_eus)
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out), eu_search_payload)
+        self.assertEqual(t_eus.calls[0]["req"]["params"]["arguments"], {"action": "eu_search", "query": "GDPR", "language": "ET", "limit": 1})
+
+        t_eus_nolang = FakeTransport([_json_resp(_env_fields(status="available", items=[], total=0, next_offset=None))])
+        rc, _, _ = _run(["eu_search", "query=GDPR"], transport=t_eus_nolang)
+        self.assertEqual(rc, 0)
+        self.assertNotIn("language", t_eus_nolang.calls[0]["req"]["params"]["arguments"])
+
+        # search rejects skipping next_offset != offset + len(items)
+        bad_search = _env_fields(status="available", items=[{"id": 1, "rt_id": "100", "title": "A"}], total=5, next_offset=3)
+        self.assertEqual(_run(["search", "query=seadus"], transport=FakeTransport([_json_resp(bad_search)]))[0], lm.EXIT_ERROR)
+
+        # eu_citation preserves real estonia_evidence shape including unknown status verbatim
+        eu_payload = _env_fields(
+            status="withheld",
+            celex="32016R0679",
+            article="6",
+            language="EN",
+            text_withheld=True,
+            verified=False,
+            locator="https://eur-lex.europa.eu/eli/reg/2016/679/oj",
+            estonia_evidence=_eu_estonia_evidence(dataset_measure_status="unknown"),
+            next_offset=None,
+        )
+        rc, out, _ = _run(["eu_citation", "celex=32016R0679", "article=6"], transport=FakeTransport([_json_resp(eu_payload)]))
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out), eu_payload)
+
+        eu_unknown = {**eu_payload, "status": "unknown"}
+        rc, out, _ = _run(["eu_citation", "celex=32016R0679", "article=6"], transport=FakeTransport([_json_resp(eu_unknown)]))
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out), eu_unknown)
+
+        # impact unknown status preserved; not_found, unavailable, ambiguous mapped to exit codes
+        imp_unknown = _env_fields(status="unknown", change_id=7, affected_acts=[], next_offset=None)
+        rc, out, _ = _run(["impact", "change_id=7"], transport=FakeTransport([_json_resp(imp_unknown)]))
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out), imp_unknown)
+
+        for st, code in (("not_found", lm.EXIT_NOT_FOUND), ("unavailable", lm.EXIT_UNAVAILABLE), ("ambiguous", lm.EXIT_UNVERIFIED)):
+            rc, out, _ = _run(["impact", "change_id=7"], transport=FakeTransport([_json_resp(_env_fields(status=st))]))
+            self.assertEqual((rc, out), (code, ""))
+
+    def test_citation_multipage_reassembly_lifecycle_and_unknown(self) -> None:
+        p1_text, p2_text = "§ 1¹ Õigus ", "ja kohustus."
+        total_len = len(p1_text + p2_text)
+        base = _env_fields(
+            status="valid", in_force=True, act_id=30087, rt_id="1045568", paragraph="1^1",
+            redaction_id="red-1", valid_from="2026-01-01", valid_to=None,
+            url="https://www.riigiteataja.ee/akt/1045568", text_length=total_len,
+        )
+        t = FakeTransport([
+            _json_resp({**base, "text": p1_text, "text_offset": 0, "truncated": True, "next_offset": len(p1_text)}, rpc_id=1),
+            _json_resp({**base, "text": p2_text, "text_offset": len(p1_text), "truncated": False, "next_offset": None}, rpc_id=2),
+        ])
+        rc, out, _ = _run(["citation", "act_id=30087", "paragraph=1¹"], transport=t)
+        self.assertEqual(rc, 0)
+        got = json.loads(out)
+        self.assertEqual(got["text"], p1_text + p2_text)
+        self.assertEqual(got["paragraph"], "1^1")
+        self.assertIs(got["truncated"], False)
+        self.assertIsNone(got["next_offset"])
+        self.assertEqual([c["req"]["params"]["_meta"] for c in t.calls], [EXPECTED_META, EXPECTED_META])
+
+        # Repealed citation is preserved distinctly without conflating with valid or not_found
+        rep = {**base, "status": "repealed", "in_force": False, "text": "Kehtetu", "text_length": 7, "next_offset": None}
+        rc, out, _ = _run(["citation", "act_id=30087", "paragraph=1¹"], transport=FakeTransport([_json_resp(rep)]))
+        self.assertEqual((rc, json.loads(out)), (0, rep))
+
+        # Non-current lifecycle statuses with withheld null text preserved verbatim as metadata only
+        for st, text_st in (
+            ("future", "withheld_noncurrent"),
+            ("superseded", "withheld_noncurrent"),
+            ("expired", "withheld_expired"),
+            ("repealed", "withheld_expired"),
+        ):
+            with self.subTest(status=st, text_status=text_st):
+                meta = _env_fields(
+                    status=st, in_force=False, act_id=30087, rt_id="1045568", paragraph="1^1",
+                    redaction_id="red-2", valid_from="2027-01-01", valid_to=None,
+                    text_status=text_st, text=None, url="https://www.riigiteataja.ee/akt/1045568", next_offset=None,
+                )
+                rc, out, _ = _run(["citation", "act_id=30087", "paragraph=1¹"], transport=FakeTransport([_json_resp(meta)]))
+                self.assertEqual(rc, 0)
+                parsed = json.loads(out)
+                self.assertEqual(parsed, meta)
+                self.assertIsNone(parsed["text"])
+
+        # Unknown citation status preserved verbatim without synthesizing fields
+        unk = _env_fields(
+            status="unknown", in_force=None, act_id=30087, rt_id="1045568", paragraph="1^1",
+            text=None, url="https://www.riigiteataja.ee/akt/1045568", next_offset=None,
+        )
+        rc, out, _ = _run(["citation", "act_id=30087", "paragraph=1¹"], transport=FakeTransport([_json_resp(unk)]))
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out), unk)
+
+    def test_citation_coordinates_superscript_normalization_and_mismatches(self) -> None:
+        base = _env_fields(status="valid", in_force=True, act_id=10, rt_id="rt1", text="Tekst.", text_length=6, next_offset=None)
+
+        # Server normalizing superscript 1¹ -> 1^1, 2² -> 2^2, 3¹ -> 3^1 is accepted
+        ok_resp = {**base, "paragraph": "1^1", "section": "2^2", "point": "3^1"}
+        rc, out, _ = _run(["citation", "act_id=10", "paragraph=1¹", "section=2²", "point=3¹"], transport=FakeTransport([_json_resp(ok_resp)]))
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out), ok_resp)
+
+        # Inferred section permitted when point is requested with no section param
+        inferred_resp = {**base, "act_id": 101, "paragraph": "3^1", "section": "1", "point": "2"}
+        rc, out, _ = _run(["citation", "act_id=101", "paragraph=3¹", "point=2"], transport=FakeTransport([_json_resp(inferred_resp)]))
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out), inferred_resp)
+
+        # Ambiguity still fails for point-without-section
+        for amb in (
+            {**inferred_resp, "status": "ambiguous"},
+            {**inferred_resp, "ambiguous": True},
+            {**inferred_resp, "matches": [{"section": "1"}, {"section": "2"}]},
+            {**inferred_resp, "match_count": 2},
+        ):
+            with self.subTest(amb=amb):
+                self.assertEqual(_run(["citation", "act_id=101", "paragraph=3¹", "point=2"], transport=FakeTransport([_json_resp(amb)]))[0], lm.EXIT_UNVERIFIED)
+
+        # Compound number 11 must NOT match 1¹ (or 1^1), and mismatched section/point are refused
+        mismatch_cases = [
+            (["citation", "act_id=10", "paragraph=1¹"], {**base, "paragraph": "11"}),
+            (["citation", "act_id=10", "paragraph=1^1"], {**base, "paragraph": "11"}),
+            (["citation", "act_id=10", "paragraph=11"], {**base, "paragraph": "1¹"}),
+            (["citation", "act_id=10", "paragraph=11"], {**base, "paragraph": "1^1"}),
+            (["citation", "act_id=10", "paragraph=1", "section=2¹"], {**base, "paragraph": "1", "section": "21"}),
+            (["citation", "act_id=10", "paragraph=1", "section=2"], {**base, "paragraph": "1", "section": "3"}),
+            (["citation", "act_id=10", "paragraph=1", "section=2"], {**base, "paragraph": "1", "section": ""}),
+            (["citation", "act_id=10", "paragraph=1", "section=2", "point=3¹"], {**base, "paragraph": "1", "section": "2", "point": "31"}),
+            (["citation", "act_id=10", "paragraph=1", "section=2", "point=3"], {**base, "paragraph": "1", "section": "2", "point": "4"}),
+            (["citation", "act_id=101", "paragraph=3¹", "point=2"], {**base, "act_id": 101, "paragraph": "3^1", "section": "1", "point": "3"}),
+            (["citation", "act_id=101", "paragraph=3¹", "section=2", "point=2"], {**base, "act_id": 101, "paragraph": "3^1", "section": "1", "point": "2"}),
+            (["citation", "act_id=10", "paragraph=1"], {**base, "paragraph": "1", "section": "2"}),
+            (["citation", "act_id=10", "paragraph=1"], {**base, "paragraph": "1", "point": "1"}),
+        ]
+        for argv, resp in mismatch_cases:
+            with self.subTest(argv=argv, resp=resp):
+                self.assertEqual(_run(argv, transport=FakeTransport([_json_resp(resp)]))[0], lm.EXIT_ERROR)
+
+    def test_citation_rejects_drift_truncation_oversized_withheld_and_ambiguous(self) -> None:
+        base = _env_fields(
+            status="valid", in_force=True, act_id=10, rt_id="rt1", paragraph="1",
+            redaction_id="r1", valid_from="2026-01-01", valid_to=None,
+        )
+        # Snapshot, redaction_id, valid_from, and valid_to drift on page 2
+        for drift in (
+            {"snapshot_id": "snap-OTHER"},
+            {"redaction_id": "r2"},
+            {"valid_from": "2026-02-01"},
+            {"valid_to": "2026-12-31"},
+        ):
+            with self.subTest(drift=drift):
+                t = FakeTransport([
+                    _json_resp({**base, "text": "abc", "text_offset": 0, "text_length": 6, "truncated": True, "next_offset": 3}, rpc_id=1),
+                    _json_resp({**base, **drift, "text": "def", "text_offset": 3, "text_length": 6, "truncated": False, "next_offset": None}, rpc_id=2),
+                ])
+                self.assertEqual(_run(["citation", "act_id=10", "paragraph=1"], transport=t)[0], lm.EXIT_ERROR)
+
+        # Inferred section drifting mid-pagination is rejected
+        t = FakeTransport([
+            _json_resp({**base, "act_id": 101, "paragraph": "3^1", "section": "1", "point": "2", "text": "abc", "text_offset": 0, "text_length": 6, "truncated": True, "next_offset": 3}, rpc_id=1),
+            _json_resp({**base, "act_id": 101, "paragraph": "3^1", "section": "2", "point": "2", "text": "def", "text_offset": 3, "text_length": 6, "truncated": False, "next_offset": None}, rpc_id=2),
+        ])
+        self.assertEqual(_run(["citation", "act_id=101", "paragraph=3¹", "point=2"], transport=t)[0], lm.EXIT_ERROR)
+
+        # Truncated text_length mismatch or final page still marked truncated=True
+        t = FakeTransport([_json_resp({**base, "text": "abc", "text_offset": 0, "text_length": 10, "next_offset": None})])
+        self.assertEqual(_run(["citation", "act_id=10", "paragraph=1"], transport=t)[0], lm.EXIT_ERROR)
+        t = FakeTransport([_json_resp({**base, "text": "abc", "text_offset": 0, "text_length": 3, "truncated": True, "next_offset": None})])
+        self.assertEqual(_run(["citation", "act_id=10", "paragraph=1"], transport=t)[0], lm.EXIT_ERROR)
+        t = FakeTransport([
+            _json_resp({**base, "text": "abc", "text_offset": 0, "text_length": 6, "truncated": True, "next_offset": 3}, rpc_id=1),
+            _json_resp({**base, "text": "def", "text_offset": 3, "text_length": 6, "truncated": True, "next_offset": None}, rpc_id=2),
+        ])
+        self.assertEqual(_run(["citation", "act_id=10", "paragraph=1"], transport=t)[0], lm.EXIT_ERROR)
+
+        # Reassembled citation exceeding MAX_CITATION_BYTES rejected
+        with mock.patch.object(lm, "MAX_CITATION_BYTES", 5):
+            t = FakeTransport([_json_resp({**base, "text": "123456", "text_offset": 0, "text_length": 6, "next_offset": None})])
+            self.assertEqual(_run(["citation", "act_id=10", "paragraph=1"], transport=t)[0], lm.EXIT_ERROR)
+
+        # Withheld, ambiguous, valid-without-text, and contradictory noncurrent-withheld payloads
+        for bad in (
+            {**base, "status": "withheld"},
+            {**base, "text_withheld": True},
+            {**base, "matches": [{}, {}]},
+            {**base, "text": None, "next_offset": None},
+            {**base, "text_status": "withheld_noncurrent", "text": None, "next_offset": None},
+            {**base, "text_status": "withheld_noncurrent", "text": "fake", "next_offset": None},
+            {**base, "status": "future", "in_force": True, "text_status": "withheld_noncurrent", "text": None, "next_offset": None},
+            {**base, "status": "future", "in_force": False, "text_status": "withheld_noncurrent", "text": "fake", "next_offset": None},
+            {**base, "status": "future", "in_force": False, "text": None, "next_offset": None},
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(_run(["citation", "act_id=10", "paragraph=1"], transport=FakeTransport([_json_resp(bad)]))[0], lm.EXIT_UNVERIFIED)
+
+        # Noncurrent withheld with non-null next_offset cannot paginate missing text
+        bad_pag = {**base, "status": "future", "in_force": False, "text_status": "withheld_noncurrent", "text": None, "next_offset": 10}
+        self.assertEqual(_run(["citation", "act_id=10", "paragraph=1"], transport=FakeTransport([_json_resp(bad_pag)]))[0], lm.EXIT_ERROR)
+
+    def test_changes_aggregates_in_25_item_pages_and_enforces_strict_contract(self) -> None:
+        def _mk_items(start: int, count: int) -> list[dict[str, Any]]:
+            return [
+                {"id": i, "rt_id": f"r{i}", "change_type": "amended", "act_title": f"Act {i}", "detected_at": "2026-07-01T00:00:00Z", "domains": ["tax"]}
+                for i in range(start, start + count)
+            ]
+
+        p1, p2, p3 = _mk_items(1, 25), _mk_items(26, 25), _mk_items(51, 10)
+        t = FakeTransport([
+            _json_resp(_env_fields(status="available", items=p1, total=80, next_offset=25), rpc_id=1),
+            _json_resp(_env_fields(status="available", items=p2, total=80, next_offset=50), rpc_id=2),
+            _json_resp(_env_fields(status="available", items=p3, total=80, next_offset=60), rpc_id=3),
+        ])
+        rc, out, _ = _run(["changes", "since=2026-07-01T00:00:00Z", "limit=60"], transport=t)
+        self.assertEqual(rc, 0)
+        got = json.loads(out)
+        self.assertEqual(len(got["items"]), 60)
+        self.assertEqual(got["items"], p1 + p2 + p3)
+        self.assertEqual(got["next_offset"], 60)
+        self.assertEqual(got["snapshot_id"], "snap-2026-07-01")
+        self.assertEqual(got["as_of"], "2026-07-01T10:00:00Z")
+        self.assertEqual(
+            [(c["req"]["params"]["arguments"]["offset"], c["req"]["params"]["arguments"]["limit"]) for c in t.calls],
+            [(0, 25), (25, 25), (50, 10)],
+        )
+        for call in t.calls:
+            self.assertEqual(call["req"]["params"]["_meta"], EXPECTED_META)
+            self.assertLessEqual(call["req"]["params"]["arguments"]["limit"], 25)
+
+        # Rejects skipping next_offset != offset + len(items)
+        c1 = _mk_items(1, 1)[0]
+        for bad_payload in (
+            _env_fields(status="available", items=[c1], total=5, next_offset=2),
+            _env_fields(status="available", items=[], total=5, next_offset=1),
+            _env_fields(status="available", items=[c1], total=5, next_offset=None),
+            _env_fields(status="available", items=[c1], total=1, next_offset=None, snapshot_id=None),
+            _env_fields(status="available", items=[c1], total=1, next_offset=None, snapshot_id=""),
+            _env_fields(status="available", items=[c1], total=1, next_offset=None, as_of=None),
+            _env_fields(status="available", items=[c1], total=1, next_offset=None, as_of=""),
+        ):
+            with self.subTest(bad_payload=bad_payload):
+                self.assertEqual(_run(["changes", "since=2026-07-01T00:00:00Z", "limit=10"], transport=FakeTransport([_json_resp(bad_payload)]))[0], lm.EXIT_ERROR)
+
+        # Rejects snapshot_id, as_of, or total drift mid-pagination
+        c2 = _mk_items(2, 1)[0]
+        for drift in ({"snapshot_id": "snap-OTHER"}, {"as_of": "2026-07-02T00:00:00Z"}, {"total": 99}):
+            with self.subTest(drift=drift):
+                t_drift = FakeTransport([
+                    _json_resp(_env_fields(status="available", items=[c1], total=2, next_offset=1), rpc_id=1),
+                    _json_resp({**_env_fields(status="available", items=[c2], total=2, next_offset=None), **drift}, rpc_id=2),
+                ])
+                self.assertEqual(_run(["changes", "since=2026-07-01T00:00:00Z", "limit=10"], transport=t_drift)[0], lm.EXIT_ERROR)
+
+
+if __name__ == "__main__":
+    unittest.main()

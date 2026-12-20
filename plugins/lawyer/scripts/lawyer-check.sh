@@ -6,6 +6,8 @@
 set -uo pipefail
 source "$(dirname "$0")/lawyer-common.sh"
 
+lawyer_validate_source || exit 1
+
 [ -f "$REGISTRY" ] || { echo "Registry is empty; nothing to check."; exit 0; }
 
 # Set when the change feed does not prove the window. Same exit as an unknown lifecycle.
@@ -25,24 +27,15 @@ if [ -z "$RT_IDS" ]; then
   echo "Registry is empty; nothing to check."
 else
   SINCE=$(jq -r '.last_feed_check_at // ""' "$REGISTRY")
+  PREV_CURSOR="$SINCE"
   if [ -z "$SINCE" ]; then
     # First run against a non-empty registry — look back 90 days.
     SINCE=$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
   fi
 
-  # datalake-api.md: since, limit, and domain only — no offset or next page.
-  # A page that fills limit is unproven; do not invent a continuation parameter.
-  feed_url="$DATALAKE_URL/api/v1/changes/feed?since=${SINCE}&limit=${FEED_LIMIT}"
   # Issued-at, not processed-at: events that arrive during the request stay in the next window.
   FEED_REQUESTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  curl_rc=0
-  resp=$(lawyer_dl_curl --max-time 30 -s -w '\n%{http_code}' "$feed_url") || curl_rc=$?
-  body=$(printf '%s' "$resp" | sed '$d')
-  code=$(printf '%s' "$resp" | tail -n1)
-  case "$code" in
-    [0-9][0-9][0-9]) ;;
-    *) code=000 ;;
-  esac
+  FEED_CURSOR_TARGET="$FEED_REQUESTED_AT"
 
   events='[]'
   feed_reason=""
@@ -54,29 +47,108 @@ else
     fi
   }
 
-  # Usable items are still applied when the page itself is partial, warned, or full.
-  # Non-2xx, transport failure, and schema-invalid bodies are not a feed page.
-  if [ "$curl_rc" -ne 0 ]; then
-    feed_add_reason "transport (HTTP $code)"
+  feed_fetch_ok=0
+  body=""
+  if lawyer_is_mcp_source; then
+    mcp_err_file=$(mktemp)
+    mcp_rc=0
+    body=$(lawyer_mcp changes "since=${SINCE}" "limit=${FEED_LIMIT}" 2>"$mcp_err_file") || mcp_rc=$?
+    mcp_err=$(tr '\n' ' ' < "$mcp_err_file" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')
+    rm -f "$mcp_err_file"
+    if [ "$mcp_rc" -ne 0 ]; then
+      feed_add_reason "${mcp_err:-MCP changes failed (exit $mcp_rc)}"
+    else
+      feed_fetch_ok=1
+    fi
   else
+    # datalake-api.md: since, limit, and domain only — no offset or next page.
+    # A page that fills limit is unproven; do not invent a continuation parameter.
+    feed_url="$DATALAKE_URL/api/v1/changes/feed?since=${SINCE}&limit=${FEED_LIMIT}"
+    curl_rc=0
+    resp=$(lawyer_dl_curl --max-time 30 -s -w '\n%{http_code}' "$feed_url") || curl_rc=$?
+    body=$(printf '%s' "$resp" | sed '$d')
+    code=$(printf '%s' "$resp" | tail -n1)
     case "$code" in
-      2[0-9][0-9]) feed_http_ok=1 ;;
-      *) feed_http_ok=0 ;;
+      [0-9][0-9][0-9]) ;;
+      *) code=000 ;;
     esac
-    if [ "$feed_http_ok" != 1 ]; then
-      feed_add_reason "HTTP $code"
-    elif ! printf '%s' "$body" | jq -e 'type == "object" and (.items | type) == "array"' >/dev/null 2>&1; then
+    if [ "$curl_rc" -ne 0 ]; then
+      feed_add_reason "transport (HTTP $code)"
+    else
+      case "$code" in
+        2[0-9][0-9]) feed_fetch_ok=1 ;;
+        *) feed_add_reason "HTTP $code" ;;
+      esac
+    fi
+  fi
+
+  # Usable items are still applied when the page itself is partial, warned, or full.
+  # Transport/MCP failure and schema-invalid bodies are not a feed page.
+  if [ "$feed_fetch_ok" = 1 ]; then
+    if ! printf '%s' "$body" | jq -e 'type == "object" and (.items | type) == "array"' >/dev/null 2>&1; then
       feed_add_reason "malformed or schema-invalid feed"
     else
       events=$(printf '%s' "$body" | jq -c '.items')
       partial_flag=$(printf '%s' "$body" | jq -r 'if .partial == true then "yes" else "no" end')
       warn_flag=$(printf '%s' "$body" | jq -r 'if .warnings == null then "no" elif (.warnings | type) != "array" then "yes" elif (.warnings | length) > 0 then "yes" else "no" end')
       item_count=$(printf '%s' "$events" | jq -r 'length')
-      [ "$partial_flag" = "yes" ] && feed_add_reason "partial"
+      # On native MCP, top-level .partial is a corpus-coverage descriptor emitted
+      # for all snapshots (not a truncated feed page); datalake uses it for
+      # incomplete feed pages.
+      if ! lawyer_is_mcp_source && [ "$partial_flag" = "yes" ]; then
+        feed_add_reason "partial"
+      fi
       [ "$warn_flag" = "yes" ] && feed_add_reason "warnings"
-      if [ "$item_count" -ge "$FEED_LIMIT" ]; then
-        # Item order and whether since is inclusive are undocumented, so a full
-        # page must not move last_feed_check_at past events this page did not return.
+      if lawyer_is_mcp_source; then
+        # Protect MCP feed cursor: refuse advance on paginated/incomplete
+        # snapshots, require valid as_of, ceiling at min(as_of, requested_at),
+        # and never move last_feed_check_at backward on stale snapshots.
+        mcp_next_offset=$(printf '%s' "$body" | jq -r 'if .next_offset == null then "" else (.next_offset | tostring) end')
+        mcp_total=$(printf '%s' "$body" | jq -r 'if (.total | type) == "number" then (.total | tostring) else "" end')
+        if [ -n "$mcp_next_offset" ]; then
+          if [ -z "$PREV_CURSOR" ]; then
+            feed_add_reason "feed limit reached (${item_count}/${mcp_total:-?} events, next_offset=${mcp_next_offset}) on initial 90-day lookback — cursor not advanced; narrow last_feed_check_at or inspect recent changes manually"
+          else
+            feed_add_reason "paginated: feed limit reached (${item_count}/${mcp_total:-?} events, next_offset=${mcp_next_offset}) — more events remain; cursor not advanced"
+          fi
+        elif [ -n "$mcp_total" ] && [ "$item_count" -lt "$mcp_total" ]; then
+          feed_add_reason "incomplete MCP feed (${item_count}/${mcp_total} events without next_offset)"
+        fi
+        mcp_as_of=$(printf '%s' "$body" | jq -r 'if (.as_of | type) == "string" then .as_of else "" end')
+        IFS='|' read -r mcp_cursor_state mcp_cursor_val <<< "$(python3 -c '
+import datetime as dt, sys
+as_of_raw, req_raw, prev_raw = sys.argv[1:4]
+def parse(s):
+    if not s or ("T" not in s and "t" not in s and " " not in s):
+        return None
+    try:
+        d = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=dt.timezone.utc)
+    return d.astimezone(dt.timezone.utc)
+a, r = parse(as_of_raw), parse(req_raw)
+if a is None or r is None:
+    print("invalid|")
+    sys.exit(0)
+target = min(a, r)
+p = parse(prev_raw) if prev_raw else None
+if p is not None and target < p:
+    print("stale|" + target.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    sys.exit(0)
+print("ok|" + target.strftime("%Y-%m-%dT%H:%M:%SZ"))
+' "$mcp_as_of" "$FEED_REQUESTED_AT" "$PREV_CURSOR")"
+        case "$mcp_cursor_state" in
+          ok) FEED_CURSOR_TARGET="$mcp_cursor_val" ;;
+          stale) feed_add_reason "stale snapshot (as_of precedes last_feed_check_at)" ;;
+          *) feed_add_reason "missing or invalid snapshot as_of" ;;
+        esac
+      elif [ "$item_count" -ge "$FEED_LIMIT" ]; then
+        # Legacy datalake REST has no pagination; item order and whether since
+        # is inclusive are undocumented, so a full page must not move
+        # last_feed_check_at past events this page did not return. MCP never
+        # uses this saturated lifecycle shortcut.
         FEED_SATURATED=1
       fi
     fi
@@ -131,7 +203,7 @@ else
   if [ -n "$updated" ]; then
     write_ok=0
     if [ -z "$feed_reason" ] && [ "$FEED_SATURATED_SOLO" -eq 0 ]; then
-      printf '%s' "$updated" | jq --arg now "$FEED_REQUESTED_AT" '.last_feed_check_at = $now' > "${REGISTRY}.tmp" && mv "${REGISTRY}.tmp" "$REGISTRY" && write_ok=1
+      printf '%s' "$updated" | jq --arg now "$FEED_CURSOR_TARGET" '.last_feed_check_at = $now' > "${REGISTRY}.tmp" && mv "${REGISTRY}.tmp" "$REGISTRY" && write_ok=1
     else
       printf '%s' "$updated" | jq '.' > "${REGISTRY}.tmp" && mv "${REGISTRY}.tmp" "$REGISTRY" && write_ok=1
     fi
@@ -197,19 +269,19 @@ while IFS= read -r lcslug; do
     LC_INCOMPLETE=1
     continue
   fi
-  lawyer_fetch_citation "$SLUG_CITE_URL"
+  lawyer_fetch_citation
   if [ "$CITE_LIFECYCLE" = unknown ]; then
     echo "WARNING: $lcslug: citation lifecycle unknown ($CITE_FAILURE) — incomplete coverage; snapshot and review flags kept." >&2
     LC_INCOMPLETE=1
     continue
   fi
 
-  served=$(lawyer_redaction_id_from_url "$(printf '%s' "$CITE_BODY" | jq -r '.url // empty')")
+  served=$(lawyer_cite_redaction_id "$CITE_BODY")
   rt=$(jq -r --arg s "$lcslug" '.entries[$s].rt_id // empty' "$REGISTRY")
   has_next=$(printf '%s' "$CITE_BODY" | jq -r 'has("next_redaktsioon_date")')
   served_next_date=$(printf '%s' "$CITE_BODY" | jq -r '.next_redaktsioon_date // empty')
   stored_next_date=$(jq -r --arg s "$lcslug" '.entries[$s] | (if .needs_review == true then .change.served_next_redaktsioon_date else .next_redaktsioon_date end) // empty' "$REGISTRY")
-  served_red_date=$(printf '%s' "$CITE_BODY" | jq -r '.redaktsioon_date // empty')
+  served_red_date=$(lawyer_cite_redaction_date "$CITE_BODY")
   next_kind=""
   if [ "$has_next" = "true" ]; then
     if [ -n "$served_next_date" ] && [ "$served_next_date" != "$stored_next_date" ]; then
@@ -330,10 +402,11 @@ while IFS= read -r lcslug; do
 done <<< "$LC_SLUGS"
 
 # Advance when every entry was verified directly; an unprovable act redaction exits non-zero but does not hold the cursor because the feed cannot page.
-if [ "$FEED_SATURATED_SOLO" -eq 1 ]; then
+# Never applies to native MCP (which supports pagination and requires valid as_of).
+if ! lawyer_is_mcp_source && [ "$FEED_SATURATED_SOLO" -eq 1 ]; then
   if [ "$LC_INCOMPLETE" -eq 0 ]; then
     write_ok=0
-    jq --arg now "$FEED_REQUESTED_AT" '.last_feed_check_at = $now' "$REGISTRY" > "${REGISTRY}.tmp" && mv "${REGISTRY}.tmp" "$REGISTRY" && write_ok=1
+    jq --arg now "$FEED_CURSOR_TARGET" '.last_feed_check_at = $now' "$REGISTRY" > "${REGISTRY}.tmp" && mv "${REGISTRY}.tmp" "$REGISTRY" && write_ok=1
     if [ "$write_ok" = 0 ]; then
       rm -f "${REGISTRY}.tmp"
       echo "WARNING: seaduste muudatuste kontroll ebaõnnestus (registry write failed) — vaata üle käsitsi; incomplete coverage" >&2

@@ -9,6 +9,8 @@ die() {
   exit 2
 }
 
+lawyer_validate_source || exit 2
+
 if [ -f .startup/law-registry.json ]; then
   jq -e '.version == 2 and (.entries | type == "object")' \
     .startup/law-registry.json >/dev/null 2>&1 \
@@ -18,24 +20,58 @@ fi
 [ ! -e .startup/laws ] || [ -d .startup/laws ] \
   || die ".startup/laws exists but is not a directory"
 
-code=$(curl --max-time 10 -s -o /dev/null -w '%{http_code}' \
+if lawyer_is_mcp_source; then
+  [ -n "${ARIKRATT_API_KEY:-}" ] \
+    || die "LAWYER_SOURCE=arikratt requires ARIKRATT_API_KEY"
+  [ -f "$LAWYER_MCP_CLIENT" ] \
+    || die "missing MCP client at $LAWYER_MCP_CLIENT"
+  mcp_err_file=$(mktemp)
+  trap 'rm -f "$mcp_err_file"' EXIT
+  mcp_rc=0
+  mcp_out=$(lawyer_mcp --self-test 2>"$mcp_err_file") || mcp_rc=$?
+  mcp_err=$(tr '\n' ' ' < "$mcp_err_file" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')
+  rm -f "$mcp_err_file"
+  trap - EXIT
+  if [ "$mcp_rc" -ne 0 ] || ! printf '%s' "$mcp_out" | jq -e '.ok == true' >/dev/null 2>&1; then
+    die "arikratt MCP search probe failed (${mcp_err:-exit $mcp_rc})"
+  fi
+  echo "lawyer preflight: ok (arikratt MCP)"
+  exit 0
+fi
+
+code=$(curl -q --max-time 10 -s -o /dev/null -w '%{http_code}' \
   "$DATALAKE_URL/api/v1/health/ready" || true)
 [ "$code" = 200 ] \
   || die "datalake is not ready at $DATALAKE_URL (HTTP ${code:-unreachable})"
 
+auth_mode=$(lawyer_dl_auth_mode)
 auth_code=$(lawyer_dl_curl --max-time 10 -s -o /dev/null -w '%{http_code}' \
   "$DATALAKE_URL/api/v1/laws/search?q=preflight&limit=1" || true)
-if [ -n "${EST_DATALAKE_API_KEY:-}" ]; then
-  mode="API key"
-  [ "$auth_code" = 200 ] \
-    || die "datalake authentication failed (HTTP ${auth_code:-unreachable})"
-else
-  mode="no API key"
-  case "$auth_code" in
-    200) ;;
-    401|403) die "$DATALAKE_URL requires EST_DATALAKE_API_KEY (HTTP $auth_code)" ;;
-    *) die "datalake search probe failed without an API key (HTTP ${auth_code:-unreachable})" ;;
-  esac
-fi
+case "$auth_mode" in
+  env)
+    mode="API key"
+    [ "$auth_code" = 200 ] \
+      || die "datalake authentication failed (HTTP ${auth_code:-unreachable})"
+    ;;
+  helper)
+    mode="with-datalake"
+    [ "$auth_code" = 200 ] \
+      || die "datalake authentication via with-datalake failed (HTTP ${auth_code:-unreachable})"
+    ;;
+  *)
+    mode="no API key"
+    case "$auth_code" in
+      200) ;;
+      401|403)
+        if _lawyer_dl_is_hosted_default_base; then
+          die "$DATALAKE_URL requires EST_DATALAKE_API_KEY or with-datalake on PATH (HTTP $auth_code)"
+        else
+          die "$DATALAKE_URL requires EST_DATALAKE_API_KEY (HTTP $auth_code)"
+        fi
+        ;;
+      *) die "datalake search probe failed without an API key (HTTP ${auth_code:-unreachable})" ;;
+    esac
+    ;;
+esac
 
 echo "lawyer preflight: ok ($mode)"

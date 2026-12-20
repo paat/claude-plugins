@@ -1,13 +1,13 @@
 # Manual Integration Scenarios
 
 Prerequisites: a scratch git project, a real
-GitHub remote, `gh auth login` completed, `EST_DATALAKE_API_KEY` exported,
-datalake reachable.
+GitHub remote, `gh auth login` completed, `EST_DATALAKE_API_KEY` exported (or
+`with-datalake` on `PATH` for the hosted default), datalake reachable.
 
 ## Scenario 1: Happy path end-to-end
 
 1. Look up the integer `act_id` for Isikuandmete kaitse seadus first:
-   `curl -s -H "X-API-Key: $EST_DATALAKE_API_KEY" "$DATALAKE_URL/api/v1/laws/search?q=isikuandmete+kaitse&limit=3" | jq '.items[] | {id, rt_id, title}'`
+   `source plugins/lawyer/scripts/lawyer-common.sh && lawyer_dl_curl -s "$DATALAKE_URL/api/v1/laws/search?q=isikuandmete+kaitse&limit=3" | jq '.items[] | {id, rt_id, title}'`
    Pick the `.id` (e.g. `30087`).
 2. Run `/lawyer register consent-lawful-basis 30087 "§ 10 lõige 1" "Lawful basis for credit-default disclosures"`. Expect success message listing act_id+rt_id and a `// LAW: consent-lawful-basis` suggestion.
 2. Add a `// LAW: consent-lawful-basis` comment somewhere in `src/`.

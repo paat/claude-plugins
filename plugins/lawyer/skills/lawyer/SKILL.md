@@ -10,12 +10,15 @@ Provide topic-scoped legal risk analysis for Estonian SaaS projects. You are not
 
 ## Invocation
 
-Trailing user text is `$ARGUMENTS`; run from the project root. `$R` below is `${CLAUDE_PLUGIN_ROOT}/scripts` (plugin root: two levels above this file).
+Trailing user text is `$ARGUMENTS`; run from the project root when a shell is available. `$R` below is `${CLAUDE_PLUGIN_ROOT}/scripts` (plugin root: two levels above this file).
 
-1. `bash "$R/lawyer-preflight.sh"`; stop on failure.
-2. If the first token is `register`, `unregister`, `ack`, `ack-all`, `issue`, `status`, or `check`, run only its section of the operations reference `../../references/lawyer-operations.md`, report, and stop.
-3. Otherwise run `bash "$R/lawyer-check.sh"` once, apply the disposition below, then the Analysis Workflow; a non-zero exit with lifecycle WARNINGs means incomplete coverage — continue and treat every warned slug as flagged for this run, re-verifying that slug from Tier A before using it, and a change-feed coverage WARNING means every registered entry the analysis relies on must be re-verified from Tier A this run.
-4. Before reporting, `bash "$R/legal-verdict-gate.sh" --validate <doc>` for every written document; fix structural failures.
+1. **Cold start & source preflight**:
+   - **Subcommands** (`register`, `unregister`, `ack`, `ack-all`, `issue`, `status`, `check`) require shell scripts (`bash "$R/lawyer-preflight.sh"`; stop on failure) using configured datalake auth or `LAWYER_SOURCE=arikratt` + `ARIKRATT_API_KEY`. Run only the matching section of `../../references/lawyer-operations.md`, report, and stop.
+   - **Topic runs**: If shell/CLI is configured, run `bash "$R/lawyer-preflight.sh"`. If shell is unavailable (MCP-only client) or unconfigured while a connected Ärikratt MCP server is available, discover MCP legal capabilities directly (do not require datalake API keys or shell credentials) and run in **MCP-native topic mode**. Stop if no authorized legal source is available; never silently fall back to an unauthorized source.
+2. **Registry check (topic runs)**:
+   - When shell preflight succeeded, run `bash "$R/lawyer-check.sh"` once, apply the disposition below, then the Analysis Workflow; a non-zero exit with lifecycle WARNINGs means incomplete coverage — continue and treat every warned slug as flagged for this run, re-verifying that slug from Tier A before using it, and a change-feed coverage WARNING means every registered entry the analysis relies on must be re-verified from Tier A this run.
+   - In **MCP-native topic mode** without CLI registry checks, explicitly report that registry checks are incomplete/unavailable, never edit registry files or auto-ack, and re-verify every relied-on provision from Tier A this run before continuing to the Analysis Workflow.
+3. Before reporting, `bash "$R/legal-verdict-gate.sh" --validate <doc>` for every written document; fix structural failures (if no shell is available in an MCP-only client, still enforce `references/verdict-frontmatter.md` and note that deterministic gate execution was unavailable).
 
 ### Non-interactive / autonomous disposition
 
@@ -40,25 +43,28 @@ For customer-facing legal, compliance, security, accessibility, privacy, trust, 
 Every legal claim carries its own verdict and evidence tier:
 
 - **Tier A** — primary sources such as Riigi Teataja and EUR-Lex.
-- **Tier B** — datalake corpus/feed.
+- **Tier B** — datalake or Ärikratt MCP corpus/feed.
 - **Tier C** — secondary sources.
 
 `CONFIRMED` requires Tier A evidence: the complete verbatim operative sentence and its HTTPS source URL. For an effective date, quote the jõustumissäte of the amending act, not a consolidated-text inference. `...`, `…`, `[...]`, and `[…]` are omissions, not verbatim evidence; fetch the full sentence or downgrade. Never reconstruct missing words.
 
-Datalake/corpus absence yields `UNVERIFIABLE-IN-CORPUS`; it never refutes a claim. Date coincidences and act-type assumptions are `INFERENCE`, never `CONFIRMED`.
+Datalake/corpus absence yields `UNVERIFIABLE-IN-CORPUS`; it never refutes a claim. Date coincidences and act-type assumptions are `INFERENCE`, never `CONFIRMED`. Never conflate `unknown`, `missing`, `expired`, `withheld` (e.g. MCP `eu_citation` metadata with text withheld and unverified), and `verified`.
 
 Riigi Teataja `/akt/{id}` is a client-rendered shell. For source text use its server-rendered public API `.../akt/{aktId}/blob-html` and verify whether the document is an algtekst or terviktekst.
 
-## Datalake contract
+## Legal Sources (Ärikratt MCP & Datalake)
 
-Use one topic-specific datalake RAG query before web research for Estonian-law claims. If it is empty, irrelevant, or marks coverage partial, record that boundary and move to targeted primary sources; do not retry broadly. A 200 does not mean the law is in force: require `status == "valid"` and `in_force == true` before relying on a provision. Municipal/KOV research must pass an explicit municipality filter; ordinary law search defaults to state law.
+Maintain both connected **Ärikratt MCP** (native topic research; standalone shell scripts also support `LAWYER_SOURCE=arikratt` + `ARIKRATT_API_KEY`) and **datalake** as supported paths. Distinguish direct MCP tool auth from shell auth; never ask the user to copy tokens between them or into chat, never print or persist credentials, and never silently fall back to an unauthorized source.
 
-Read `../../references/datalake-routing.md` when KOV, courts/case law, enforcement, named-company diligence, change monitoring, grants, political finance, or economic context may change the decision. Pure **state-law** statute work skips it; municipal/KOV work does not. Read `../../references/datalake-api.md` only when making API calls. Preserve superscript citation qualifiers because a bare digit can return a different clause with `200`. Use `--max-time 30`; never print or persist credentials. Risk signals (distress, enforcement practice, grants, ERJK) never alone make a claim `CONFIRMED`; attribute company facts only with confirmed registry-code links.
+- **Ärikratt MCP**: Discover connected tool capabilities and `coverage`/`sources` rather than assuming deployment. Start with one targeted search (`browse_catalog(kind=legal_search)` or `legal_evidence(action="search")` / `eu_search`); use vector search only if available, with no mandatory RAG for MCP. Be explicit on partial data, withheld text, and no exact matches; paginate long citations across `offset`/`next_offset`. Read `../../references/arikratt-legal.md` when calling `legal_evidence` or assessing EU law applicability to Estonia.
+- **Datalake**: Use one topic-specific datalake RAG query before web research for Estonian-law claims. If it is empty, irrelevant, or marks coverage partial, record that boundary and move to targeted primary sources; do not retry broadly. A 200 does not mean the law is in force: require `status == "valid"` and `in_force == true` before relying on a provision. Municipal/KOV research must pass an explicit municipality filter; ordinary law search defaults to state law.
+
+Read `../../references/datalake-routing.md` when KOV, courts/case law, enforcement, named-company diligence, change monitoring, grants, political finance, or economic context may change the decision. Pure **state-law** statute work skips it; municipal/KOV work does not. Read `../../references/datalake-api.md` only when making datalake HTTP API calls. Preserve superscript citation qualifiers because a bare digit can return a different clause with `200`. Use `--max-time 30`. Risk signals (distress, enforcement practice, grants, ERJK) never alone make a claim `CONFIRMED`; attribute company facts only with confirmed registry-code links.
 
 ## Analysis Workflow
 
 1. Define the requested decision, claim, or risk. Read only relevant sections of project context (e.g. `docs/business/brief.md`), named files, and targeted matches. Do not inventory or load the newest files across every docs area.
-2. Query the datalake once for Estonian law, then verify decisive claims at Tier A. Use primary EU sources for rules outside the national corpus.
+2. Run one targeted query on the active legal source (Ärikratt MCP search or datalake RAG/search) for Estonian law, then verify decisive claims at Tier A. For EU acts or whether an EU regulation, directive, or decision applies to Estonia, follow `../../references/arikratt-legal.md`: verify current EUR-Lex primary text and Riigi Teataja, separate territorial/date result from fact-specific business applicability, report `applies`/`does not apply`/`not yet applies`/`uncertain` with as-of date, article, source, reasons, and missing facts, and never infer applicability from title/metadata, lifecycle, or absence alone.
 3. Activate extra research only when the topic needs it. For municipal, courts, enforcement, diligence, change-monitor, grants, political finance, or economic evidence, follow `../../references/datalake-routing.md`. Also: checklist for a broad audit; dependencies/code only for licensing/IP implementation.
 4. Stop when the requested decision has enough evidence.
 5. Write one decision-first Estonian `docs/legal/õiguslik-*.md` document by default. Include the AI-analysis/not-legal-advice disclaimer. When intelligence sources were used, prefer the body sections in `datalake-routing.md` (`Kinnitatud õigus` / `Tõendav materjal` / `Lüngad` / required `Inimülesanded`); optional non-blocking `Järgmised sammud` never replaces `Inimülesanded`. Sections count against the 150-line cap.

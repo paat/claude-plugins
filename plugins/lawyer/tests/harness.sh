@@ -10,7 +10,7 @@ failed_tests=()
 
 for t in "$TESTS_DIR"/test-*.sh; do
   [[ -f "$t" ]] || continue
-  if bash "$t"; then
+  if LAWYER_SKIP_INTEGRATION=1 bash "$t"; then
     pass=$((pass + 1))
   else
     fail=$((fail + 1))

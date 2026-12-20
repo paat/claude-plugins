@@ -3,10 +3,12 @@
 ## Key Legislation
 
 ### Data Protection
-- **Isikuandmete kaitse seadus (IKS)** — Personal Data Protection Act
-  - Implements GDPR in Estonian national law
-  - Defines AKI authority and enforcement powers
-  - Special provisions for children's data (age of consent: 13 in Estonia)
+- **GDPR ([CELEX:32016R0679](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32016R0679))** & **Isikuandmete kaitse seadus (IKS)** — Personal Data Protection Act (sources verified 2026-12-20)
+  - IKS implements GDPR in Estonian national law, defines AKI powers, and sets children's digital consent age at 13
+  - Conditional GDPR compliance duties (no general AKI processing registration):
+    - **Records of processing activities (Art. 30)**: required unless the Art. 30(5) SME (<250 employees) exemption applies (does not apply to non-occasional processing, risky processing, or Art. 9/10 data)
+    - **DPIA (Art. 35)**: required when processing is likely to result in a high risk (e.g., large-scale special categories under Art. 35(3)(b)); prior AKI consultation (Art. 36) only if high risk remains unmitigated
+    - **DPO notification to AKI (Art. 37(7))**: publish and communicate DPO contact details to AKI only when a DPO is required (Art. 37(1)) or designated
 
 ### E-Commerce
 - **Infoühiskonna teenuse seadus (InfoTS)** — Information Society Services Act
@@ -15,11 +17,12 @@
   - Service provider must display: name, registry code, address, email, VAT number
 
 ### Consumer Protection
+- **Võlaõigusseadus (VÕS)** — Law of Obligations Act ([Riigi Teataja](https://www.riigiteataja.ee/akt/117112026013), [TTJA consumer contracts](https://ttja.ee/eraklient/tarbijaoiguste-valdkond/tarbija-oigused-ja-kohustused/tarbijalepingud); verified 2026-12-20)
+  - 14-day consumer distance-contract withdrawal right under **VÕS §§ 53, 56**, subject to statutory exceptions (e.g., digital content/services with prior express consent and acknowledgement of losing withdrawal right)
 - **Tarbijakaitseseadus (TKS)** — Consumer Protection Act
-  - 14-day withdrawal right for distance contracts (EU requirement)
-  - Clear pricing and automatic renewal disclosure
+  - Clear pricing and contract/renewal disclosure
   - Unfair commercial practices prohibition
-  - Complaint handling procedure mandatory
+  - Complaint handling procedure and TTJA supervision
 
 ### Commercial Code
 - **Äriseadustik (ÄS)** — Commercial Code
@@ -62,7 +65,7 @@
 | Body | Abbreviation | Jurisdiction |
 |------|-------------|-------------|
 | Andmekaitse Inspektsioon | AKI | Data protection, GDPR enforcement |
-| Tarbijakaitseamet | TKA | Consumer protection |
+| Tarbijakaitse ja Tehnilise Järelevalve Amet | TTJA | Consumer protection |
 | Maksu- ja Tolliamet | EMTA | Tax administration |
 | Äriregistri osakond | RIK | Company registration |
 | Finantsinspektsioon | FI | Financial services regulation |
@@ -70,9 +73,9 @@
 ## Common Compliance Gaps for SaaS Startups
 
 1. **Missing InfoTS disclosures** — SaaS landing page must display provider identity, registry code, VAT number
-2. **No withdrawal right disclosure** — Consumer SaaS must inform about 14-day right
+2. **No withdrawal right disclosure** — Consumer distance SaaS must disclose the 14-day withdrawal right under VÕS §§ 53, 56 (subject to statutory exceptions)
 3. **Automatic renewal traps** — Must clearly disclose subscription renewal terms
-4. **Missing AKI registration** — If processing special categories, may need to register
+4. **Missing conditional GDPR documentation/notifications** — Missing Art. 30 records of processing, Art. 35 DPIA where high-risk, or Art. 37(7) DPO notification to AKI when a DPO is designated
 5. **VAT miscalculation** — EU digital services: VAT at customer's country rate via OSS scheme
 6. **No Estonian-language policies** — If targeting Estonian market, policies must be in Estonian
 
@@ -82,4 +85,4 @@
 - AKI (Data Protection): https://www.aki.ee/
 - EMTA (Tax Board): https://www.emta.ee/
 - Äriregister (Business Register): https://ariregister.rik.ee/
-- Tarbijakaitseamet (Consumer Protection): https://www.tarbijakaitseamet.ee/
+- Tarbijakaitse ja Tehnilise Järelevalve Amet (TTJA, Consumer Protection): https://ttja.ee/
