@@ -337,7 +337,9 @@ fi
 if [ ! -s "$FINALIZE_OUT" ] && [ -s "$INSPECT_OUT" ]; then
   LAST_OUT="$INSPECT_OUT"
   LAST_ERR="$INSPECT_ERR"
-  LAST_RC=$rc
+  if [ "$GROK_FINALIZE_INTERRUPTED" -eq 0 ] && [ "$frc" -eq 0 ]; then
+    LAST_RC=$rc
+  fi
 fi
 
 if [ "$GROK_GRACE_INTERRUPTED" -eq 1 ]; then

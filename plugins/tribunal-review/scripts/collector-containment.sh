@@ -48,6 +48,7 @@ cleanup() {
   local rc=$? review_worktree pid leftovers=0
   stop_wait_timer
   for pid in ${REVIEW_PIDS[@]+"${REVIEW_PIDS[@]}"}; do kill_leg "$pid"; done
+  for pid in $(jobs -pr); do kill -KILL "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done
   check_git_surface || rc=1
   if [ "$SURFACE_FAILED" -eq 0 ] && [ -n "$REVIEW_SOURCE" ]; then
     for review_worktree in "${REVIEW_WORKTREES[@]}"; do
@@ -79,34 +80,41 @@ write_failed_provider() {
   jq -S -n --arg p "$provider" --arg e "$message" '{provider:$p,error:$e}' > "$out"
 }
 
-fail_mutated_providers() {
-  local expected_head="$1" dir="$2" provider name worktree_var worktree artifact actual_head dirty paths message changed_paths
+provider_worktree_mutation_message() {
+  local provider="$1" expected_head="$2" name worktree_var worktree actual_head dirty paths message changed_paths
   local -x GIT_DIR GIT_COMMON_DIR="$SURFACE_COMMON" GIT_WORK_TREE
+  name="$provider"
+  worktree_var="${name}_worktree"; worktree="${!worktree_var}"
+  GIT_DIR="${review_gitdirs[$worktree]}"; GIT_WORK_TREE="$worktree"
+  actual_head="$(git -C "$worktree" rev-parse --verify 'HEAD^{commit}' 2>/dev/null)" \
+    || actual_head=unresolvable
+  dirty="$(git -C "$worktree" status --porcelain --untracked-files=all 2>/dev/null)" \
+    || dirty="git status failed"
+  [ "$actual_head" != "$expected_head" ] || [ -n "$dirty" ] || return 0
+  message="provider mutated its review worktree"
+  paths="$dirty"
+  if [ "$actual_head" != "$expected_head" ]; then
+    message="$message: HEAD moved from $expected_head to $actual_head"
+    if [ "$actual_head" != unresolvable ]; then
+      changed_paths="$(git -C "$worktree" diff --no-ext-diff --no-textconv --name-status "$expected_head" "$actual_head" 2>/dev/null)" \
+        || changed_paths="git diff failed"
+      paths="$paths"$'\n'"$changed_paths"
+    fi
+  fi
+  paths="$(printf '%s\n' "$paths" | sed '/^$/d' | sed -n '1,20p')"
+  [ -z "$paths" ] || message="$message: $paths"
+  printf '%s' "$message"
+}
+
+fail_mutated_providers() {
+  local expected_head="$1" dir="$2" provider artifact message
   # Worktree variables, review_gitdirs and mutation_errors belong to the active collect invocation.
   for provider in $PROVIDERS; do
     artifact="$dir/providers/$provider.json"
     [ "$(provider_status "$artifact")" != disabled ] || continue
     [ -z "${mutation_errors[$provider]:-}" ] || continue
-    name="$provider"
-    worktree_var="${name}_worktree"; worktree="${!worktree_var}"
-    GIT_DIR="${review_gitdirs[$worktree]}"; GIT_WORK_TREE="$worktree"
-    actual_head="$(git -C "$worktree" rev-parse --verify 'HEAD^{commit}' 2>/dev/null)" \
-      || actual_head=unresolvable
-    dirty="$(git -C "$worktree" status --porcelain --untracked-files=all 2>/dev/null)" \
-      || dirty="git status failed"
-    [ "$actual_head" != "$expected_head" ] || [ -n "$dirty" ] || continue
-    message="provider mutated its review worktree"
-    paths="$dirty"
-    if [ "$actual_head" != "$expected_head" ]; then
-      message="$message: HEAD moved from $expected_head to $actual_head"
-      if [ "$actual_head" != unresolvable ]; then
-        changed_paths="$(git -C "$worktree" diff --no-ext-diff --no-textconv --name-status "$expected_head" "$actual_head" 2>/dev/null)" \
-          || changed_paths="git diff failed"
-        paths="$paths"$'\n'"$changed_paths"
-      fi
-    fi
-    paths="$(printf '%s\n' "$paths" | sed '/^$/d' | sed -n '1,20p')"
-    [ -z "$paths" ] || message="$message: $paths"
+    message="$(provider_worktree_mutation_message "$provider" "$expected_head")"
+    [ -n "$message" ] || continue
     mutation_errors[$provider]="$message"
     write_failed_provider "$provider" "$message" "$artifact"
     printf 'tribunal evidence: %s: %s\n' "$provider" "${message//$'\n'/; }" >&2
@@ -197,8 +205,8 @@ leg_probe_status() {
 wait_wrappers() {
   local quorum_needed="${1:-0}" want_base="${2:-}" want_head="${3:-}" grok_recovery="${4:-permit}" grace_seconds="${5:-off}"
   local index pid name rc running reaped remaining="${#REVIEW_PIDS[@]}" elapsed leg_status
-  local ok_count=0 grace_deadline="" grace_signaled=0 active_remaining active_names next_deadline wait_s dl fin_budget
-  local -A kill_deadlines=()
+  local ok_count=0 grace_deadline="" grace_signaled=0 active_remaining active_names next_deadline wait_s dl fin_budget cand mut_msg
+  local -A kill_deadlines=() quorum_ok_legs=() quorum_checked_legs=()
   while [ "$remaining" -gt 0 ]; do
     running="$(jobs -pr)"
     reaped=0
@@ -222,7 +230,7 @@ wait_wrappers() {
       if [ "$leg_status" != disabled ]; then
         printf 'tribunal evidence: %s: %s (%ds)\n' "$name" "$leg_status" "$elapsed" >&2
       fi
-      if [ "$leg_status" = ok ]; then ok_count=$((ok_count + 1)); fi
+      if [ "$leg_status" = ok ]; then ok_count=$((ok_count + 1)); quorum_ok_legs[$name]=1; fi
     done
     if [ "$quorum_needed" -gt 0 ] && [ "$grace_seconds" != off ]; then
       active_remaining=0; active_names=""
@@ -231,6 +239,18 @@ wait_wrappers() {
         [ "${LEG_ACTIVE[$name]:-1}" = 1 ] || continue
         active_remaining=$((active_remaining + 1)); active_names="$active_names $name"
       done
+      if [ "$ok_count" -ge "$quorum_needed" ] && [ -z "$grace_deadline" ] && [ "$active_remaining" -gt 0 ] && [ -n "$want_head" ]; then
+        check_git_surface || die "git surface changed; collection rejected"
+        for cand in "${!quorum_ok_legs[@]}"; do
+          [ -z "${quorum_checked_legs[$cand]:-}" ] || continue
+          quorum_checked_legs[$cand]=1
+          mut_msg="$(provider_worktree_mutation_message "$cand" "$want_head")"
+          if [ -n "$mut_msg" ]; then
+            unset 'quorum_ok_legs[$cand]'
+            ok_count=$((ok_count - 1))
+          fi
+        done
+      fi
       if [ "$ok_count" -ge "$quorum_needed" ] && [ -z "$grace_deadline" ] && [ "$active_remaining" -gt 0 ]; then
         grace_deadline=$((SECONDS + grace_seconds))
         if [ "$grace_seconds" -gt 0 ]; then
@@ -243,7 +263,13 @@ wait_wrappers() {
         grace_signaled=1
         printf 'tribunal evidence: post-quorum grace (%ss) expired; signaling stragglers:%s\n' "$grace_seconds" "$active_names" >&2
         fin_budget="${TRIBUNAL_GROK_FINALIZE_TIMEOUT_SECONDS:-120}"
-        case "$fin_budget" in ''|*[!0-9]*) fin_budget=120 ;; esac
+        case "$fin_budget" in
+          ''|*[!0-9]*) fin_budget=120 ;;
+          *)
+            if [ "${#fin_budget}" -gt 6 ]; then fin_budget=600
+            else fin_budget=$((10#$fin_budget))
+            fi ;;
+        esac
         [ "$fin_budget" -ge 15 ] || fin_budget=15
         [ "$fin_budget" -le 600 ] || fin_budget=600
         fin_budget=$((fin_budget + 25))

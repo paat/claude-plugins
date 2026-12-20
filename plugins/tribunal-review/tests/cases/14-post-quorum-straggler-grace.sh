@@ -15,7 +15,7 @@ test_post_quorum_straggler_grace() {
     git remote add origin https://github.com/example/fixture.git
   )
   base="$(git -C "$repo" rev-parse HEAD~1)"; head="$(git -C "$repo" rev-parse HEAD)"
-  # Fixture legs: FIXTURE_<P>_MODE = ok | fail | sleep (ignores TERM) | slow2 (ok after 2s)
+  # Fixture legs: FIXTURE_<P>_MODE = ok | fail | sleep (ignores TERM) | slow2 (ok after 2s) | mutate (dirties worktree, then ok)
   cat > "$plugin/scripts/fixture-leg.sh" <<'EOF'
 #!/usr/bin/env bash
 p="$1"; modevar="FIXTURE_${p^^}_MODE"; mode="${!modevar:-ok}"
@@ -27,6 +27,7 @@ case "$mode" in
   fail) jq -nc --arg p "$p" '{provider:$p,error:"fixture failure"}'; exit 0 ;;
   sleep) trap '' TERM; sleep 60; exit 0 ;;
   slow2) sleep 2 ;;
+  mutate) printf 'scratch\n' > scratch.txt ;;
 esac
 base="$(git rev-parse --verify "${TRIBUNAL_BASE_REF}^{commit}")"; head="$(git rev-parse --verify 'HEAD^{commit}')"
 jq -nc --arg p "$p" --arg b "$TRIBUNAL_BASE_REF" --arg bo "$base" --arg ho "$head" \
@@ -139,6 +140,47 @@ EOF
     jq -e '(has("error")|not) and .grok_execution.verdict_phase == "finalize" and .grok_execution.inspect_exit_code >= 0 and .grok_execution.inspect_exit_code <= 255' "$work/grok-standalone.json" >/dev/null
   }
   tr_check "standalone Grok SIGTERM during inspect finalizes from the session" standalone_recovers
+
+  # Mutating leg must not count toward post-quorum grace.
+  run_collect TRIBUNAL_POST_QUORUM_GRACE_SECONDS=0 TRIBUNAL_MUSE=on FIXTURE_MUSE_MODE=slow2 FIXTURE_CODEX_MODE=mutate
+  mutated_not_counted() {
+    [ "$ec" -eq 0 ] && [ "$(status_of codex)" = failed ] && [ "$(status_of claude)" = ok ] && [ "$(status_of muse)" = ok ] \
+      && err_of codex | grep -Fq 'provider mutated its review worktree'
+  }
+  tr_check "mutating leg does not count toward post-quorum grace" mutated_not_counted
+
+  # Leading-zero finalize timeout must parse as base 10.
+  run_collect TRIBUNAL_POST_QUORUM_GRACE_SECONDS=1 TRIBUNAL_MUSE=on FIXTURE_MUSE_MODE=sleep TRIBUNAL_GROK_FINALIZE_TIMEOUT_SECONDS=089
+  leading_zero_ok() {
+    [ "$ec" -eq 0 ] && [ "$(status_of codex)" = ok ] && [ "$(status_of claude)" = ok ] && [ "$(status_of muse)" = failed ] \
+      && ! grep -Fq 'value too great for base' "$work/collect-$n.err"
+  }
+  tr_check "leading-zero TRIBUNAL_GROK_FINALIZE_TIMEOUT_SECONDS is parsed as decimal" leading_zero_ok
+
+  # Standalone Grok: exit-0 progress-only inspect, SIGTERM while finalize is blocked.
+  mkdir -p "$work/bin2"
+  cat > "$work/bin2/grok" <<'GROKEOF'
+#!/usr/bin/env bash
+case " $* " in
+  *" --session-id "*) printf '{"type":"progress","message":"working"}\n'; exit 0 ;;
+esac
+printf 'started\n' > "$FIXTURE_STATE/grok.finalize.started"; exec sleep 60
+GROKEOF
+  chmod +x "$work/bin2/grok"
+  rm -f "$state/grok.finalize.started"
+  (
+    cd "$repo"
+    env -u TRIBUNAL_REVIEW_INPUT_DIR PATH="$work/bin2:$fake:$PATH" GROK_HOME="$hostgrok" FIXTURE_STATE="$state" TRIBUNAL_BASE_REF=HEAD~1 \
+      bash "$plugin/scripts/run-grok-review.sh" > "$work/grok-final-int.json" 2> "$work/grok-final-int.err" &
+    gpid=$!
+    until [ -e "$state/grok.finalize.started" ]; do sleep 0.1; done
+    kill -TERM "$gpid"
+    wait "$gpid" || true
+  )
+  finalize_rc_preserved() {
+    jq -e '(.error | contains("finalize_rc=143")) and (.error | contains("exit=143")) and (.error | contains("exit=0") | not)' "$work/grok-final-int.json" >/dev/null
+  }
+  tr_check "interrupted finalize without output keeps exit code 143 in the error" finalize_rc_preserved
 
   rm -f "$state/grok.inspect.started"
   run_collect TRIBUNAL_GROK=on TRIBUNAL_POST_QUORUM_GRACE_SECONDS=1
