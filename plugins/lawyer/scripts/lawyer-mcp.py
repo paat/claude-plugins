@@ -78,6 +78,13 @@ def _change_item_matches_rt_id(item: dict[str, Any], target_rt_id: str) -> bool:
     return isinstance(redaction_id, str) and redaction_id == target_rt_id
 
 
+def _act_matches_rt_id(act: dict[str, Any], target_rt_id: str) -> bool:
+    if act["rt_id"] == target_rt_id:
+        return True
+    redaction_id = act.get("redaction_id")
+    return isinstance(redaction_id, str) and bool(redaction_id.strip()) and redaction_id == target_rt_id
+
+
 def _coords_match(payload: dict[str, Any], params: dict[str, Any]) -> bool:
     if not (_is_int(payload.get("act_id")) and payload["act_id"] == params["act_id"]):
         return False
@@ -200,7 +207,7 @@ def decode_mcp_response(resp: HttpResponse, expected_id: int, secret: str | None
             raise ClientError(EXIT_ERROR, "MCP response is not valid JSON") from exc
     elif media == "text/event-stream":
         events, buf, matched = [], [], []
-        for line in body_text.splitlines() + [""]:
+        for line in re.split(r"\r\n|\r|\n", body_text) + [""]:
             if line == "":
                 if buf:
                     events.append("\n".join(buf)); buf = []
@@ -311,9 +318,20 @@ class LawyerMcpClient:
             p = self.call_tool({"action": action, **params})
             st = _check_status(p, action)
             nxt = p.get("next_offset")
+            if action == "act":
+                act = p.get("act")
+                if (
+                    st != "available"
+                    or not isinstance(act, dict)
+                    or not (_is_int(act.get("id")) and act["id"] >= 1)
+                    or not (isinstance(act.get("rt_id"), str) and act["rt_id"].strip())
+                    or ("act_id" in params and act["id"] != params["act_id"])
+                    or ("rt_id" in params and not _act_matches_rt_id(act, params["rt_id"]))
+                ):
+                    raise ClientError(EXIT_ERROR, "act: invalid response shape or mismatched act identity")
+                return p
             if (
-                (action == "act" and (st != "available" or not isinstance(p.get("act"), dict)))
-                or (action == "impact" and st not in ("available", "unknown"))
+                (action == "impact" and st not in ("available", "unknown"))
                 or (
                     action == "eu_citation"
                     and (
@@ -397,6 +415,7 @@ class LawyerMcpClient:
     def _resolve_changes(self, params: dict[str, Any]) -> dict[str, Any]:
         deadline, start_off, limit = self._clock() + TOTAL_TIMEOUT, params.get("offset", 0), params.get("limit", 10)
         offset, collected, first = start_off, [], None
+        seen_ids: set[str] = set()
         merged_warnings: list[Any] = []
         has_malformed_warnings, malformed_warnings = False, None
         for page_idx in range(MAX_CHANGES_PAGES):
@@ -433,6 +452,11 @@ class LawyerMcpClient:
                     merged_warnings.extend(w)
                 else:
                     has_malformed_warnings, malformed_warnings = True, w
+            for item in items:
+                ev_key = str(item["id"])
+                if ev_key in seen_ids:
+                    raise ClientError(EXIT_ERROR, "changes: duplicate event id in paginated query")
+                seen_ids.add(ev_key)
             collected.extend(items)
             if nxt is None or len(collected) >= limit or page_idx == MAX_CHANGES_PAGES - 1:
                 if nxt is None and start_off + len(collected) < total:

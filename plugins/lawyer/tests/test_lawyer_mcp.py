@@ -729,6 +729,153 @@ class TestActionsAndPagination(unittest.TestCase):
         self.assertEqual(rc_fail, lm.EXIT_UNAVAILABLE)
         self.assertEqual(out_fail, "")
 
+    def test_act_binds_requested_identity_and_requires_rt_id(self) -> None:
+        # Mismatched act.id when queried by act_id
+        t1 = FakeTransport([_json_resp({"status": "available", "act": {"id": 99, "rt_id": "12345", "title": "Wrong"}}, rpc_id=1)])
+        rc1, out1, _ = _run(["act", "act_id=42"], transport=t1)
+        self.assertEqual(rc1, lm.EXIT_ERROR)
+        self.assertEqual(out1, "")
+
+        # Mismatched act.rt_id when queried by rt_id
+        t2 = FakeTransport([_json_resp({"status": "available", "act": {"id": 42, "rt_id": "99999", "title": "Wrong"}}, rpc_id=1)])
+        rc2, out2, _ = _run(["act", "rt_id=12345"], transport=t2)
+        self.assertEqual(rc2, lm.EXIT_ERROR)
+        self.assertEqual(out2, "")
+
+        # Empty act.rt_id rejected
+        t3 = FakeTransport([_json_resp({"status": "available", "act": {"id": 42, "rt_id": "", "title": "No RT"}}, rpc_id=1)])
+        rc3, out3, _ = _run(["act", "act_id=42"], transport=t3)
+        self.assertEqual(rc3, lm.EXIT_ERROR)
+        self.assertEqual(out3, "")
+
+        # Matching rt_id lookup succeeds
+        t4 = FakeTransport([_json_resp({"status": "available", "act": {"id": 99, "rt_id": "12345", "title": "Right"}}, rpc_id=1)])
+        rc4, out4, err4 = _run(["act", "rt_id=12345"], transport=t4)
+        self.assertEqual(rc4, 0, err4)
+        self.assertEqual(json.loads(out4)["act"]["id"], 99)
+
+    def test_changes_rejects_duplicate_event_ids_within_or_across_pages(self) -> None:
+        # Duplicate event ID within a single page fails closed (T-003)
+        t_same = FakeTransport([
+            _json_resp(
+                {
+                    "status": "available",
+                    "items": [
+                        {"id": 101, "rt_id": "153569", "change_type": "amended"},
+                        {"id": 101, "rt_id": "153569", "change_type": "amended"},
+                    ],
+                    "total": 2,
+                    "next_offset": None,
+                    **_env_fields(),
+                },
+                rpc_id=1,
+            )
+        ])
+        rc_same, out_same, err_same = _run(["changes", "since=2026-07-01T00:00:00Z", "rt_id=153569", "limit=10"], transport=t_same)
+        self.assertEqual(rc_same, lm.EXIT_ERROR)
+        self.assertEqual(out_same, "")
+        self.assertIn("duplicate event id", err_same)
+
+        # Duplicate event ID across paginated pages fails closed (T-003)
+        t_cross = FakeTransport([
+            _json_resp(
+                {
+                    "status": "available",
+                    "items": [{"id": i, "rt_id": "153569", "change_type": "amended"} for i in range(1, 26)],
+                    "total": 30,
+                    "next_offset": 25,
+                    **_env_fields(),
+                },
+                rpc_id=1,
+            ),
+            _json_resp(
+                {
+                    "status": "available",
+                    "items": [
+                        {"id": 25, "rt_id": "153569", "change_type": "amended"},
+                        {"id": 27, "rt_id": "153569", "change_type": "amended"},
+                        {"id": 28, "rt_id": "153569", "change_type": "amended"},
+                        {"id": 29, "rt_id": "153569", "change_type": "amended"},
+                        {"id": 30, "rt_id": "153569", "change_type": "amended"},
+                    ],
+                    "total": 30,
+                    "next_offset": None,
+                    **_env_fields(),
+                },
+                rpc_id=2,
+            ),
+        ])
+        rc_cross, out_cross, err_cross = _run(["changes", "since=2026-07-01T00:00:00Z", "rt_id=153569", "limit=50"], transport=t_cross)
+        self.assertEqual(rc_cross, lm.EXIT_ERROR)
+        self.assertEqual(out_cross, "")
+        self.assertIn("duplicate event id", err_cross)
+
+    def test_sse_preserves_unicode_line_separators_and_handles_cr_lf_crlf(self) -> None:
+        # Literal U+2028 / U+2029 inside JSON string must not split SSE lines (T-010)
+        text_with_u2028 = "Esimene lause\u2028teine lause\u2029kolmas lause."
+        payload = {
+            "status": "valid",
+            "in_force": True,
+            "act_id": 42,
+            "rt_id": "12345",
+            "paragraph": "1",
+            "text": text_with_u2028,
+            "url": "https://www.riigiteataja.ee/akt/12345",
+            **_env_fields(),
+        }
+        rpc = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": payload, "isError": False}}, ensure_ascii=False)
+        for sep in ("\n", "\r\n", "\r"):
+            sse_bytes = f": ping{sep}{sep}event: message{sep}data: {rpc}{sep}{sep}".encode("utf-8")
+            t = FakeTransport([lm.HttpResponse(200, "text/event-stream; charset=utf-8", sse_bytes)])
+            rc, out, err = _run(["citation", "act_id=42", "paragraph=1"], transport=t)
+            self.assertEqual(rc, 0, f"sep={sep!r} err={err}")
+            self.assertEqual(json.loads(out)["text"], text_with_u2028)
+
+    def test_act_rt_id_accepts_canonical_or_redaction_id_and_rejects_unrelated(self) -> None:
+        # Canonical rt_id lookup succeeds
+        t_canon = FakeTransport([
+            _json_resp({
+                "status": "available",
+                "act": {"id": 101, "rt_id": "130062026010", "redaction_id": "130062026010", "valid_from": "2026-01-01"},
+                "next_offset": None,
+                **_env_fields(),
+            })
+        ])
+        rc, out, err = _run(["act", "rt_id=130062026010"], transport=t_canon)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(json.loads(out)["act"]["id"], 101)
+
+        # Redaction rt_id lookup succeeds when .act.redaction_id matches requested id
+        t_red = FakeTransport([
+            _json_resp({
+                "status": "available",
+                "act": {"id": 102, "rt_id": "130062026010", "redaction_id": "130062027010", "valid_from": "2027-01-01"},
+                "next_offset": None,
+                **_env_fields(),
+            })
+        ])
+        rc, out, err = _run(["act", "rt_id=130062027010"], transport=t_red)
+        self.assertEqual(rc, 0, err)
+        parsed = json.loads(out)
+        self.assertEqual(parsed["act"]["id"], 102)
+        self.assertEqual(parsed["act"]["rt_id"], "130062026010")
+        self.assertEqual(parsed["act"]["redaction_id"], "130062027010")
+
+        # Unrelated/mismatched redaction_id or missing redaction_id must be rejected
+        for bad_act in (
+            {"id": 101, "rt_id": "130062026010", "redaction_id": "130062026010", "valid_from": "2026-01-01"},
+            {"id": 101, "rt_id": "130062026010", "valid_from": "2026-01-01"},
+            {"id": 102, "rt_id": "130062026010", "redaction_id": None, "valid_from": "2027-01-01"},
+            {"id": 102, "rt_id": "999999999999", "redaction_id": "888888888888", "valid_from": "2027-01-01"},
+        ):
+            t_bad = FakeTransport([
+                _json_resp({"status": "available", "act": bad_act, "next_offset": None, **_env_fields()})
+            ])
+            rc, out, err = _run(["act", "rt_id=130062027010"], transport=t_bad)
+            self.assertEqual(rc, lm.EXIT_ERROR, f"expected EXIT_ERROR for {bad_act}")
+            self.assertEqual(out, "")
+            self.assertIn("mismatched act identity", err)
+
 
 if __name__ == "__main__":
     unittest.main()
