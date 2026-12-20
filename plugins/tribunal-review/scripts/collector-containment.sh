@@ -46,6 +46,7 @@ probe_containment() {
 
 cleanup() {
   local rc=$? review_worktree pid leftovers=0
+  stop_wait_timer
   for pid in ${REVIEW_PIDS[@]+"${REVIEW_PIDS[@]}"}; do kill_leg "$pid"; done
   check_git_surface || rc=1
   if [ "$SURFACE_FAILED" -eq 0 ] && [ -n "$REVIEW_SOURCE" ]; then
@@ -121,6 +122,14 @@ run_wrapper() {
   local name="$1" script="$2" worktree="$3" base_oid="$4" dir="$5" pid
   local -a launch=()
   LEG_CONTAINMENT[$name]="$CONTAINMENT"
+  LEG_START_SECONDS[$name]="$SECONDS"
+  local active=1 toggle=""
+  if [[ "$name" =~ ^[A-Za-z0-9_]+$ ]]; then
+    toggle="TRIBUNAL_${name^^}"
+    [ "${!toggle:-on}" != off ] || active=0
+  fi
+  LEG_ACTIVE[$name]="$active"
+  unset 'STRAGGLER_REASON[$name]'
   if [ "$CONTAINMENT" = pid-namespace ]; then
     if [ "$name" = grok ] && [ "${TRIBUNAL_GROK_SANDBOX:-${GROK_SANDBOX:-none}}" = read-only ]; then
       # Grok's bwrap addresses /proc with namespace PIDs; without a private proc
@@ -140,8 +149,56 @@ run_wrapper() {
   if [ "${LEG_CONTAINMENT[$name]}" = pid-namespace ]; then NAMESPACE_PIDS[$pid]=yes; fi
 }
 
+signal_leg_term() {
+  local pid="$1" child children
+  if [ "${NAMESPACE_PIDS[$pid]:-}" = yes ]; then
+    # Never TERM unshare: its --kill-child would SIGKILL PID 1 and skip its TERM handler.
+    children="$(ps -o pid= --ppid "$pid" 2>/dev/null)" || children=""
+    for child in $children; do kill -TERM "$child" 2>/dev/null || true; done
+  else
+    kill -TERM "$pid" 2>/dev/null || true
+  fi
+}
+
+stop_wait_timer() {
+  [ -z "$WAIT_TIMER_PID" ] && return 0
+  kill -KILL "$WAIT_TIMER_PID" 2>/dev/null || true
+  wait "$WAIT_TIMER_PID" 2>/dev/null || true
+  WAIT_TIMER_PID=""
+}
+
+# Read-only classification of a finished leg: ok | failed | disabled (no git calls).
+leg_probe_status() {
+  local name="$1" raw="$2" rc="$3" want_base="${4:-}" want_head="${5:-}" grok_recovery="${6:-permit}" probe
+  if [ "$rc" -ne 0 ] || [ "$(jq -s 'length' "$raw" 2>/dev/null || printf 0)" != 1 ]; then
+    printf 'failed\n'; return 0
+  fi
+  if jq -e -s '.[0].status == "disabled"' "$raw" >/dev/null 2>&1; then printf 'disabled\n'; return 0; fi
+  if jq -e -s '.[0] | has("error")' "$raw" >/dev/null 2>&1; then printf 'failed\n'; return 0; fi
+  if [ -n "$want_head" ]; then
+    probe="$STAGING/wrappers/$name.probe.json"
+    if jq -S -s --arg p "$name" '.[0] | .provider = $p' "$raw" > "$probe" 2>/dev/null \
+        && validate_provider "$name" "$probe" "$want_base" "$want_head" \
+        && grok_recovery_allowed "$grok_recovery" "$probe"; then
+      rm -f "$probe"; printf 'ok\n'
+    else
+      rm -f "$probe"; printf 'failed\n'
+    fi
+    return 0
+  fi
+  if jq -e -s '.[0] | (has("error") | not) and .status != "disabled" and has("summary")' "$raw" >/dev/null 2>&1; then
+    printf 'ok\n'
+  else
+    printf 'failed\n'
+  fi
+}
+
+# wait_wrappers [quorum_needed] [want_base] [want_head] [grok_recovery] [grace_seconds|off]
 wait_wrappers() {
-  local index pid name rc running reaped remaining="${#REVIEW_PIDS[@]}"
+  local quorum_needed="${1:-0}" want_base="${2:-}" want_head="${3:-}" grok_recovery="${4:-permit}" grace_seconds="${5:-off}"
+  local index pid name rc running reaped remaining="${#REVIEW_PIDS[@]}" elapsed leg_status
+  local ok_count=0 grace_deadline="" grace_signaled=0 active_remaining active_names next_deadline wait_s dl fin_budget
+  local -A kill_deadlines=()
   while [ "$remaining" -gt 0 ]; do
     running="$(jobs -pr)"
     reaped=0
@@ -154,15 +211,96 @@ wait_wrappers() {
         # unshare waited for namespace teardown; never signal a reaped PID.
         unset 'NAMESPACE_PIDS[$pid]'
       else kill_leg "$pid"; fi
-      unset 'REVIEW_PIDS[index]' 'REVIEW_NAMES[index]'
+      unset 'REVIEW_PIDS[index]' 'REVIEW_NAMES[index]' 'kill_deadlines[index]'
       remaining=$((remaining - 1))
       reaped=1
       check_git_surface || die "git surface changed; collection rejected"
       printf '%s\n' "$rc" > "$STAGING/wrappers/$name.exit"
       printf '%s\n' "$(now)" > "$STAGING/wrappers/$name.finished"
+      elapsed=$((SECONDS - ${LEG_START_SECONDS[$name]:-$SECONDS}))
+      leg_status="$(leg_probe_status "$name" "$STAGING/wrappers/$name.raw" "$rc" "$want_base" "$want_head" "$grok_recovery")"
+      if [ "$leg_status" != disabled ]; then
+        printf 'tribunal evidence: %s: %s (%ds)\n' "$name" "$leg_status" "$elapsed" >&2
+      fi
+      if [ "$leg_status" = ok ]; then ok_count=$((ok_count + 1)); fi
     done
-    if [ "$remaining" -gt 0 ] && [ "$reaped" -eq 0 ]; then wait -n || true; fi
+    if [ "$quorum_needed" -gt 0 ] && [ "$grace_seconds" != off ]; then
+      active_remaining=0; active_names=""
+      for index in "${!REVIEW_PIDS[@]}"; do
+        name="${REVIEW_NAMES[$index]}"
+        [ "${LEG_ACTIVE[$name]:-1}" = 1 ] || continue
+        active_remaining=$((active_remaining + 1)); active_names="$active_names $name"
+      done
+      if [ "$ok_count" -ge "$quorum_needed" ] && [ -z "$grace_deadline" ] && [ "$active_remaining" -gt 0 ]; then
+        grace_deadline=$((SECONDS + grace_seconds))
+        if [ "$grace_seconds" -gt 0 ]; then
+          printf 'tribunal evidence: quorum reached (%d/%d ok); starting %ss post-quorum grace for:%s\n' \
+            "$ok_count" "$quorum_needed" "$grace_seconds" "$active_names" >&2
+        fi
+      fi
+      if [ -n "$grace_deadline" ] && [ "$grace_signaled" -eq 0 ] && [ "$SECONDS" -ge "$grace_deadline" ] \
+          && [ "$active_remaining" -gt 0 ]; then
+        grace_signaled=1
+        printf 'tribunal evidence: post-quorum grace (%ss) expired; signaling stragglers:%s\n' "$grace_seconds" "$active_names" >&2
+        fin_budget="${TRIBUNAL_GROK_FINALIZE_TIMEOUT_SECONDS:-120}"
+        case "$fin_budget" in ''|*[!0-9]*) fin_budget=120 ;; esac
+        [ "$fin_budget" -ge 15 ] || fin_budget=15
+        [ "$fin_budget" -le 600 ] || fin_budget=600
+        fin_budget=$((fin_budget + 25))
+        for index in "${!REVIEW_PIDS[@]}"; do
+          pid="${REVIEW_PIDS[$index]}"; name="${REVIEW_NAMES[$index]}"
+          [ "${LEG_ACTIVE[$name]:-1}" = 1 ] || continue
+          STRAGGLER_REASON[$name]="straggler terminated after post-quorum grace (${grace_seconds}s)"
+          signal_leg_term "$pid"
+          if [ "$name" = grok ] && [ "$grok_recovery" = permit ]; then
+            kill_deadlines[$index]=$((SECONDS + fin_budget))
+          else
+            kill_deadlines[$index]=$((SECONDS + 3))
+          fi
+        done
+      fi
+      if [ "$grace_signaled" -eq 1 ]; then
+        running="$(jobs -pr)"
+        for index in "${!REVIEW_PIDS[@]}"; do
+          [ -n "${kill_deadlines[$index]:-}" ] && [ "$SECONDS" -ge "${kill_deadlines[$index]}" ] || continue
+          pid="${REVIEW_PIDS[$index]}"; name="${REVIEW_NAMES[$index]}"
+          [[ $'\n'"$running"$'\n' = *$'\n'"$pid"$'\n'* ]] || continue
+          kill_leg "$pid"
+          unset 'REVIEW_PIDS[index]' 'REVIEW_NAMES[index]' 'kill_deadlines[index]'
+          remaining=$((remaining - 1))
+          reaped=1
+          check_git_surface || die "git surface changed; collection rejected"
+          printf '137\n' > "$STAGING/wrappers/$name.exit"
+          printf '%s\n' "$(now)" > "$STAGING/wrappers/$name.finished"
+          elapsed=$((SECONDS - ${LEG_START_SECONDS[$name]:-$SECONDS}))
+          printf 'tribunal evidence: %s: failed (%ds)\n' "$name" "$elapsed" >&2
+        done
+      fi
+    fi
+    if [ "$remaining" -gt 0 ] && [ "$reaped" -eq 0 ]; then
+      next_deadline=""
+      if [ "$grace_signaled" -eq 0 ] && [ -n "$grace_deadline" ]; then
+        next_deadline="$grace_deadline"
+      elif [ "$grace_signaled" -eq 1 ]; then
+        for index in "${!REVIEW_PIDS[@]}"; do
+          dl="${kill_deadlines[$index]:-}"
+          [ -n "$dl" ] || continue
+          if [ -z "$next_deadline" ] || [ "$dl" -lt "$next_deadline" ]; then next_deadline="$dl"; fi
+        done
+      fi
+      stop_wait_timer
+      if [ -n "$next_deadline" ]; then
+        wait_s=$((next_deadline - SECONDS))
+        [ "$wait_s" -gt 0 ] || continue
+        sleep "$wait_s" & WAIT_TIMER_PID=$!
+      fi
+      wait -n || true
+      if [ -n "$WAIT_TIMER_PID" ] && [[ $'\n'"$(jobs -pr)"$'\n' != *$'\n'"$WAIT_TIMER_PID"$'\n'* ]]; then
+        wait "$WAIT_TIMER_PID" 2>/dev/null || true; WAIT_TIMER_PID=""
+      fi
+    fi
   done
+  stop_wait_timer
   REVIEW_PIDS=(); REVIEW_NAMES=()
 }
 
@@ -181,11 +319,17 @@ normalize_single() {
   local provider="$1" raw="$2" rc="$3" out="$4" want_base="${5:-}" want_head="${6:-}" count
   local grok_recovery="${7:-permit}"
   if [ "$rc" -ne 0 ]; then
+    if [ -n "${STRAGGLER_REASON[$provider]:-}" ]; then
+      write_failed_provider "$provider" "${STRAGGLER_REASON[$provider]}" "$out"; return
+    fi
     write_failed_provider "$provider" "$(wrapper_exit_message "$rc")" "$out"
     return
   fi
   count="$(jq -s 'length' "$raw" 2>/dev/null || printf 0)"
   if [ "$count" != 1 ]; then
+    if [ -n "${STRAGGLER_REASON[$provider]:-}" ]; then
+      write_failed_provider "$provider" "${STRAGGLER_REASON[$provider]}" "$out"; return
+    fi
     write_failed_provider "$provider" "provider wrapper emitted malformed JSON" "$out"
     return
   fi

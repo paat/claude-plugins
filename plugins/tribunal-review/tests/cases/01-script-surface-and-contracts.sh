@@ -117,8 +117,8 @@ assert_grep "Grok marks non-EndTurn stop as dead_leg" "scripts/run-grok-review.s
 assert_grep "Grok fails loud on missing schema" "scripts/run-grok-review.sh" "review schema missing"
 assert_grep "Grok resolves schema via plugin root helper" "scripts/lib.sh" "tribunal_plugin_root"
 assert_grep "Grok finalize re-inlines the authoritative diff" "scripts/run-grok-review.sh" "Base the verdict on the unified diff"
-assert_grep "Grok clamps T3 inspect timeout upper bound" "scripts/run-grok-review.sh" "INSPECT_TIMEOUT=2400"
-assert_grep "Grok clamps non-T3 inspect timeout at 1800" "scripts/run-grok-review.sh" "INSPECT_TIMEOUT=1800"
+tr_check "Grok has no T3-only 2400s timeout ceiling" bash -c '! grep -q 2400 "$1"' _ "$PLUGIN_ROOT/scripts/run-grok-review.sh"
+assert_grep "Grok clamps inspect timeout at 1800 for every tier" "scripts/run-grok-review.sh" "INSPECT_TIMEOUT=1800"
 assert_grep "Grok extracts camelCase structuredOutput" "scripts/lib-output.sh" "structuredOutput"
 assert_grep "Grok payload completeness helper" "scripts/lib-output.sh" "tribunal_review_payload_complete"
 assert_grep "Grok payload requires enum verdict" "scripts/lib-output.sh" 'APPROVE" or $v == "NEEDS_WORK" or $v == "BLOCK"'

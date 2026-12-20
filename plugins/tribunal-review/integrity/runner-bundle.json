@@ -10,11 +10,11 @@
     },
     {
       "path": "scripts/collect-review-evidence.sh",
-      "sha256": "947e4a0fbdec2bcf06690246a42c3f8c0a5c61c7c464b0004ecc51abd184ebb4"
+      "sha256": "c9f40a063abcdd4e66b88d3182b45574b53feaac30824256e9f04339c81e622d"
     },
     {
       "path": "scripts/collector-containment.sh",
-      "sha256": "d077af84448b6663dc2c85ca4855406f41dc876fe4df70c83fae9cd475c2269c"
+      "sha256": "93cca469bbd99d557af049345911caa7b96b7ddaa817a7e6109c7743d361c817"
     },
     {
       "path": "scripts/collector-git-surface.sh",
@@ -86,7 +86,7 @@
     },
     {
       "path": "scripts/run-grok-review.sh",
-      "sha256": "6d5ed78e278669a642f3746b4f709e8d1d33b8e3d4c0107f14de26ed6bc8c068"
+      "sha256": "ada5b693e3a6e606a4a200241ba8128e9a7189616bafd6e3f19725defdd0c2a1"
     },
     {
       "path": "scripts/run-muse-review.sh",

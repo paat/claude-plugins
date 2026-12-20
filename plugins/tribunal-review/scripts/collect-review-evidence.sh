@@ -38,6 +38,8 @@ REVIEW_PIDS=()
 REVIEW_NAMES=()
 CONTAINMENT=session
 declare -A LEG_CONTAINMENT=() NAMESPACE_PIDS=()
+WAIT_TIMER_PID=""
+declare -A LEG_START_SECONDS=() LEG_ACTIVE=() STRAGGLER_REASON=()
 CONFIG_FILE=""
 CONFIG_SNAPSHOT=""
 SAFE_DIRECTORY_COUNT=0
@@ -94,7 +96,7 @@ collect() {
   local wrapper name rc provider status artifact stderr wrapper_name providers_json ignored_paths_json deleted_paths_json
   local mutation_gate_json sensitive_paths sensitive_paths_sha256="" source line path content
   local codex_worktree gemini_worktree deepseek_worktree qwen_worktree grok_worktree muse_worktree claude_worktree vibe_worktree review_worktree
-  local min_ok_legs panel_size panel_json backup_legs backups backup backup_worktree_var limited ok_count missing_ok needed grok_recovery
+  local min_ok_legs panel_size panel_json backup_legs backups backup backup_worktree_var limited ok_count missing_ok needed grok_recovery post_quorum_grace backup_quorum
   local prior_rejections="" prior_rejections_sha256=""
   local -x TRIBUNAL_PRIOR_REJECTIONS_FILE=""
   local -A mutation_errors=() review_gitdirs=()
@@ -116,6 +118,11 @@ collect() {
     permit|reject) ;;
     *) die "invalid TRIBUNAL_GROK_RECOVERY: $grok_recovery (allowed: permit, reject)" ;;
   esac
+  post_quorum_grace="${TRIBUNAL_POST_QUORUM_GRACE_SECONDS:-180}"
+  if [ "$post_quorum_grace" != off ]; then
+    [[ "$post_quorum_grace" =~ ^(0|[1-9][0-9]{0,3})$ ]] && [ "$post_quorum_grace" -le 1800 ] \
+      || die "invalid TRIBUNAL_POST_QUORUM_GRACE_SECONDS: $post_quorum_grace (allowed: off or 0..1800)"
+  fi
   # A relative VIBE_HOME must be resolved from this cwd. Worktree wrappers later
   # cd away, and a second normalization there would open a different directory.
   tribunal_vibe_normalize_home
@@ -221,7 +228,7 @@ collect() {
   run_wrapper muse "$SCRIPT_DIR/run-muse-review.sh" "$muse_worktree" "$base_oid" "$STAGING/wrappers"
   run_wrapper claude "$SCRIPT_DIR/run-claude-review.sh" "$claude_worktree" "$base_oid" "$STAGING/wrappers"
   run_wrapper vibe "$SCRIPT_DIR/run-vibe-review.sh" "$vibe_worktree" "$base_oid" "$STAGING/wrappers"
-  wait_wrappers
+  wait_wrappers "$min_ok_legs" "$base_oid" "$head_oid" "$grok_recovery" "$post_quorum_grace"
 
   for name in $PROVIDERS; do
     rc="$(cat "$STAGING/wrappers/$name.exit")"
@@ -269,7 +276,11 @@ collect() {
       export "TRIBUNAL_${backup^^}=on"
       run_wrapper "$backup" "$(wrapper_for_provider "$backup")" "${!backup_worktree_var}" "$base_oid" "$STAGING/wrappers"
     done
-    wait_wrappers
+    backup_quorum=0
+    if [ "$ok_count" -lt "$min_ok_legs" ]; then
+      backup_quorum=$((min_ok_legs - ok_count))
+    fi
+    wait_wrappers "$backup_quorum" "$base_oid" "$head_oid" "$grok_recovery" "$post_quorum_grace"
     for backup in $backups; do
       normalize_single "$backup" "$STAGING/wrappers/$backup.raw" "$(cat "$STAGING/wrappers/$backup.exit")" \
           "$STAGING/providers/$backup.json" "$base_oid" "$head_oid" "$grok_recovery"
