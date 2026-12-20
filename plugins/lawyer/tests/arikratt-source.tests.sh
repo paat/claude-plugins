@@ -1058,6 +1058,97 @@ assert_json_field "MCP33ai20: current-family remains unaffected" "$mcp_proj/.sta
 
 rm -f "$mcp_proj/.startup/laws/current-family.txt" "$mcp_proj/.startup/laws/future-family.txt"
 
+# 4r. Cross-catalog arikratt -> datalake ack fails closed when /graph cannot verify (Round 3 T-001)
+jq '
+  .entries = {
+    "arikratt-entry": {
+      act_id: 99,
+      act_id_source: "arikratt",
+      rt_id: "12345",
+      redaktsioon_id: "12345999",
+      redaktsioon_date: "2026-01-01",
+      next_redaktsioon_date: null,
+      status: "valid",
+      expected_effective_date: null,
+      act_title: "Test Law",
+      act_type: "seadus",
+      citation: "§ 1 lõige 2 punkt 3",
+      citation_parts: {paragraph: "1", paragraph_qualifier: "", section: "2", section_qualifier: "", point: "3", point_qualifier: ""},
+      rt_url: "https://www.riigiteataja.ee/akt/12345999",
+      registered_at: "2026-01-01T00:00:00Z",
+      verified_at: "2026-01-01T00:00:00Z",
+      registered_by: "lawyer",
+      purpose: "cross-catalog guard",
+      needs_review: true,
+      change_detected_at: "2026-12-20T00:00:00Z",
+      change: {type: "amendment"},
+      gh_issue_url: null
+    }
+  }
+' "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
+printf 'Arikatt baseline text.\n' > "$mcp_proj/.startup/laws/arikratt-entry.txt"
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=datalake DATALAKE_URL="https://datalake.example.test" \
+  bash "$mcp_scripts/lawyer-ack.sh" arikratt-entry 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33aj1: datalake ack fails closed when /graph verification fails" "$mcp_ec" 1
+assert_output_contains "MCP33aj2: datalake ack reports /graph verification failure" "$mcp_out" "/laws/99/graph"
+assert_json_field "MCP33aj3: cross-catalog datalake ack keeps needs_review=true" "$mcp_proj/.startup/law-registry.json" '.entries["arikratt-entry"].needs_review' "true"
+assert_equals "MCP33aj4: cross-catalog datalake ack leaves snapshot untouched" "$(cat "$mcp_proj/.startup/laws/arikratt-entry.txt")" "Arikatt baseline text."
+assert_output_not_contains "MCP33aj5: cross-catalog datalake ack never calls /citation before /graph passes" "$(cat "$mcp_root/curl.log")" "/citation"
+rm -f "$mcp_proj/.startup/laws/arikratt-entry.txt"
+
+# 4s. Legacy redaction alias in MCP act resolver (Round 3 T-003) + clearing expected_effective_date on ack (T-004)
+jq '
+  .entries = {
+    "legacy-alias": {
+      act_id: 42,
+      act_id_source: "datalake:https://datalake.r-53.com",
+      rt_id: "12345001",
+      redaktsioon_id: "12345001",
+      redaktsioon_date: "2026-01-01",
+      next_redaktsioon_date: null,
+      status: "future",
+      expected_effective_date: "2026-06-01",
+      act_title: "Test Seadus",
+      act_type: "seadus",
+      citation: "§ 1¹ lõige 2² punkt 3³",
+      citation_parts: {paragraph: "1", paragraph_qualifier: "1", section: "2", section_qualifier: "2", point: "3", point_qualifier: "3"},
+      rt_url: "https://www.riigiteataja.ee/akt/12345001",
+      registered_at: "2026-01-01T00:00:00Z",
+      verified_at: null,
+      registered_by: "lawyer",
+      purpose: "legacy redaction alias",
+      needs_review: true,
+      change_detected_at: "2026-12-20T00:00:00Z",
+      change: {type: "amendment"},
+      gh_issue_url: null
+    }
+  }
+' "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
+printf 'Legacy alias baseline.\n' > "$mcp_proj/.startup/laws/legacy-alias.txt"
+# Negative: citation returning unrelated rt_id=99999 must be rejected even for legacy alias
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-ack-key" \
+  MCP_CITE_RT_ID_OVERRIDE="99999" MCP_CITE_TEXT="Wrong act text." \
+  bash "$mcp_scripts/lawyer-ack.sh" legacy-alias 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ak1: legacy redaction alias still rejects unrelated citation rt_id" "$mcp_ec" 1
+assert_json_field "MCP33ak2: rejected alias keeps needs_review=true" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].needs_review' "true"
+assert_equals "MCP33ak3: rejected alias leaves snapshot untouched" "$(cat "$mcp_proj/.startup/laws/legacy-alias.txt")" "Legacy alias baseline."
+# Positive: MCP act resolves legacy alias rt_id=12345001 -> canonical rt_id=12345, ack succeeds and clears expected_effective_date
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-ack-key" \
+  MCP_ALT_CATALOG=1 MCP_CITE_TEXT="Verified canonical clause." MCP_CITE_REDACTION_ID="12345001" \
+  bash "$mcp_scripts/lawyer-ack.sh" legacy-alias 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ak4: legacy redaction alias binds to canonical rt_id and acks cleanly" "$mcp_ec" 0
+assert_json_field "MCP33ak5: ack updates act_id to resolved catalog id 99" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].act_id' "99"
+assert_json_field "MCP33ak6: ack records act_id_source=arikratt" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].act_id_source' "arikratt"
+assert_json_field "MCP33ak7: ack clears expected_effective_date after verified in-force ack (T-004)" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].expected_effective_date' "null"
+assert_json_field "MCP33ak8: ack clears needs_review" "$mcp_proj/.startup/law-registry.json" '.entries["legacy-alias"].needs_review' "false"
+assert_equals "MCP33ak9: ack writes verified canonical clause to snapshot" "$(cat "$mcp_proj/.startup/laws/legacy-alias.txt")" "Verified canonical clause."
+rm -f "$mcp_proj/.startup/laws/legacy-alias.txt"
+
 # 5. test-integration.sh in LAWYER_SOURCE=arikratt mode (skip without key, live path with fake MCP)
 mcp_reset_logs; mcp_ec=0
 mcp_out=$(mcp_run LAWYER_SOURCE=arikratt bash "$mcp_tests/test-integration.sh" 2>&1) || mcp_ec=$?

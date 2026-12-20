@@ -29,12 +29,12 @@ else
   FEED_SOURCE=$(lawyer_feed_source_id)
   STORED_CURSOR=$(jq -r '.last_feed_check_at // ""' "$REGISTRY")
   STORED_SOURCE=$(jq -r '.last_feed_check_source // ""' "$REGISTRY")
-  if [ -n "$STORED_CURSOR" ] && [ "$STORED_SOURCE" = "$FEED_SOURCE" ]; then
+  if [ -n "$STORED_CURSOR" ] && { [ "$STORED_SOURCE" = "$FEED_SOURCE" ] || { [ -z "$STORED_SOURCE" ] && ! lawyer_is_mcp_source; }; }; then
     SINCE="$STORED_CURSOR"
     PREV_CURSOR="$STORED_CURSOR"
   else
-    # First run, legacy cursor without recorded source, or backend/datalake switch —
-    # replay the 90-day lookback so amendments from the new feed are not skipped.
+    # First run or backend/datalake switch — replay the 90-day lookback so
+    # amendments from the new feed are not skipped.
     SINCE=$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
     PREV_CURSOR=""
   fi
@@ -274,15 +274,19 @@ print("ok|" + target.strftime("%Y-%m-%dT%H:%M:%SZ"))
 
   # Re-detection while an issue is open (gh_issue_url != null) updates change info
   # but does NOT re-create an issue — surfaced as a reminder elsewhere.
-  updated=$(jq --slurpfile matched_wrap "$matched_file" --arg feed_source "$FEED_SOURCE" "$PREV_DEF"'
+  allow_legacy_source=true
+  lawyer_is_mcp_source && allow_legacy_source=false
+  updated=$(jq --slurpfile matched_wrap "$matched_file" --arg feed_source "$FEED_SOURCE" --argjson allow_legacy "$allow_legacy_source" "$PREV_DEF"'
+    def same_source($s):
+      ($s == $feed_source) or ($allow_legacy and (($s // "") == ""));
     reduce (($matched_wrap[0] // []) | sort_by(.detected_at, .id))[] as $e (.;
       .entries |= with_entries(
         if (
             .value.rt_id == $e.rt_id
             or (($e.redaction_id? | type) == "string" and $e.redaction_id != "" and .value.rt_id == $e.redaction_id)
           )
-          and ((.value.change.feed_event_id? == $e.id and .value.change.feed_source? == $feed_source) | not)
-          and (([.value.change.previous[]? | select(.feed_event_id? == $e.id and .feed_source? == $feed_source)] | length) == 0) then
+          and ((.value.change.feed_event_id? == $e.id and same_source(.value.change.feed_source?)) | not)
+          and (([.value.change.previous[]? | select(.feed_event_id? == $e.id and same_source(.feed_source?))] | length) == 0) then
           .value.change as $old
           | .value.needs_review = true
           | .value.change_detected_at = $e.detected_at

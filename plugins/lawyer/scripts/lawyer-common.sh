@@ -73,6 +73,7 @@ else:
 lawyer_mcp_resolve_act_id() {
   local rt_id="${1:-}" red_id="${2:-}" query_id act_body act_err_file act_err act_rc=0
   RESOLVED_ACT_ID=""
+  RESOLVED_ACT_RT_ID=""
   RESOLVED_ACT_BODY=""
   if [ -z "$rt_id" ]; then
     CITE_FAILURE="registry entry missing rt_id for MCP act verification"
@@ -87,15 +88,16 @@ lawyer_mcp_resolve_act_id() {
     CITE_FAILURE="${act_err:-MCP act lookup failed for rt_id=${query_id} (exit $act_rc)}"
     return 1
   fi
-  RESOLVED_ACT_ID=$(printf '%s' "$act_body" | jq -r --arg rt "$rt_id" --arg red "$red_id" '
+  IFS='|' read -r RESOLVED_ACT_ID RESOLVED_ACT_RT_ID <<< "$(printf '%s' "$act_body" | jq -r --arg rt "$rt_id" --arg red "$red_id" '
     if (.act | type) == "object"
        and (.act.id | type) == "number" and (.act.id == (.act.id | floor)) and .act.id >= 1
-       and (.act.rt_id | type) == "string" and .act.rt_id == $rt
+       and (.act.rt_id | type) == "string" and ((.act.rt_id | gsub("^\\s+|\\s+$"; "")) | length) > 0
+       and (.act.rt_id == $rt or ((.act.redaction_id | type) == "string" and .act.redaction_id == $rt))
        and ($red == "" or ((.act.redaction_id | type) == "string" and .act.redaction_id == $red))
-    then (.act.id | tostring)
-    else ""
+    then (.act.id | tostring) + "|" + .act.rt_id
+    else "|"
     end
-  ' 2>/dev/null || true)
+  ' 2>/dev/null || echo "|")"
   if [ -z "$RESOLVED_ACT_ID" ]; then
     if [ -n "$red_id" ]; then
       CITE_FAILURE="MCP act lookup returned mismatched or invalid act identity for rt_id=${rt_id} redaction_id=${red_id}"
@@ -106,6 +108,105 @@ lawyer_mcp_resolve_act_id() {
   fi
   RESOLVED_ACT_BODY="$act_body"
   return 0
+}
+
+# In datalake mode, verify that numeric act_id in the active datalake catalog
+# actually corresponds to expected_rt_id (directly via /laws/{act_id}/graph or
+# as a legacy redaction alias via /laws/{act_id}/redactions). Sets
+# RESOLVED_ACT_ID and RESOLVED_ACT_RT_ID on success, or CITE_FAILURE on failure.
+lawyer_dl_verify_act_id() {
+  local act_id="${1:-}" expected_rt_id="${2:-}"
+  local graph_resp graph_code graph_body graph_state graph_rt_id
+  local red_resp red_code red_body red_matched
+  RESOLVED_ACT_ID=""
+  RESOLVED_ACT_RT_ID=""
+  if ! [[ "$act_id" =~ ^[1-9][0-9]*$ ]]; then
+    CITE_FAILURE="registry entry has invalid act_id (${act_id:-missing}) for datalake act verification"
+    return 1
+  fi
+  if [ -z "$expected_rt_id" ]; then
+    CITE_FAILURE="registry entry missing rt_id for datalake act verification"
+    return 1
+  fi
+  graph_resp=$(lawyer_dl_curl --max-time 30 -s -w '\n%{http_code}' \
+    "$DATALAKE_URL/api/v1/laws/${act_id}/graph") || {
+    CITE_FAILURE="datalake /laws/${act_id}/graph verification failed (transport failure)"
+    return 1
+  }
+  graph_code=$(printf '%s' "$graph_resp" | tail -n1)
+  graph_body=$(printf '%s' "$graph_resp" | sed '$d')
+  if ! [[ "$graph_code" =~ ^2[0-9][0-9]$ ]]; then
+    CITE_FAILURE="datalake /laws/${act_id}/graph verification failed (HTTP ${graph_code:-unknown})"
+    return 1
+  fi
+  IFS='|' read -r graph_state graph_rt_id <<< "$(printf '%s' "$graph_body" | jq -r \
+    --argjson act "$act_id" --arg rt "$expected_rt_id" '
+    if (.act | type) != "object" then "invalid|"
+    elif (.act.id != null) and (((.act.id | type) != "number") or (.act.id != $act)) then "id_mismatch|"
+    elif (.act.rt_id | type) != "string" or ((.act.rt_id | gsub("^\\s+|\\s+$"; "")) | length) == 0 then "invalid|"
+    elif .act.rt_id == $rt
+      or ((.act.global_id | type) == "string" and .act.global_id == $rt)
+      or ((.act.redaction_id | type) == "string" and .act.redaction_id == $rt)
+    then "match|" + .act.rt_id
+    else "mismatch|" + .act.rt_id
+    end
+  ' 2>/dev/null || echo "invalid|")"
+  case "$graph_state" in
+    match)
+      RESOLVED_ACT_ID="$act_id"
+      RESOLVED_ACT_RT_ID="$graph_rt_id"
+      return 0
+      ;;
+    id_mismatch)
+      CITE_FAILURE="datalake /laws/${act_id}/graph returned mismatched .act.id"
+      return 1
+      ;;
+    invalid)
+      CITE_FAILURE="datalake /laws/${act_id}/graph returned invalid act metadata"
+      return 1
+      ;;
+    mismatch)
+      # Legacy redaction alias fallback: check /laws/{act_id}/redactions for a
+      # redaction binding expected_rt_id to this act_id and graph_rt_id.
+      red_resp=$(lawyer_dl_curl --max-time 30 -s -w '\n%{http_code}' \
+        "$DATALAKE_URL/api/v1/laws/${act_id}/redactions") || red_resp=""
+      if [ -n "$red_resp" ]; then
+        red_code=$(printf '%s' "$red_resp" | tail -n1)
+        red_body=$(printf '%s' "$red_resp" | sed '$d')
+        if [[ "$red_code" =~ ^2[0-9][0-9]$ ]]; then
+          red_matched=$(printf '%s' "$red_body" | jq -r \
+            --argjson act "$act_id" --arg expected "$expected_rt_id" --arg graph_rt "$graph_rt_id" '
+            if (.redactions | type) != "array" then "no"
+            elif ([ .redactions[]
+              | select(type == "object")
+              | select(.act_id == null or ((.act_id | type) == "number" and .act_id == $act))
+              | select(
+                  ((.rt_id | type) == "string" and .rt_id == $expected)
+                  or ((.global_id | type) == "string" and .global_id == $expected)
+                  or ((.redaction_id | type) == "string" and .redaction_id == $expected)
+                )
+              | select(
+                  ((.global_id | type) == "string" and .global_id == $graph_rt)
+                  or ((.rt_id | type) == "string" and .rt_id == $graph_rt)
+                  or ((.global_id == null or .global_id == "") and (.act_id | type) == "number" and .act_id == $act)
+                )
+            ] | length) > 0 then "yes"
+            else "no"
+            end
+          ' 2>/dev/null || echo "no")
+          if [ "$red_matched" = "yes" ]; then
+            RESOLVED_ACT_ID="$act_id"
+            RESOLVED_ACT_RT_ID="$graph_rt_id"
+            return 0
+          fi
+        fi
+      fi
+      CITE_FAILURE="datalake act_id=${act_id} identity mismatch (expected rt_id=${expected_rt_id}, catalog has rt_id=${graph_rt_id})"
+      return 1
+      ;;
+  esac
+  CITE_FAILURE="datalake /laws/${act_id}/graph verification failed"
+  return 1
 }
 
 # True only when DATALAKE_URL is the exact hosted default (no custom hosts,
@@ -273,9 +374,10 @@ lawyer_slug_cite_url() {
   local s="$1" act cit stored parsed i
   local -a st pa
   SLUG_CITE_URL="" SLUG_CITE_ERROR=""
-  SLUG_ACT_ID="" SLUG_RT_ID="" SLUG_REDAKTSIOON_ID="" SLUG_EXPECTED_EFFECTIVE_DATE=""
+  SLUG_ACT_ID="" SLUG_ACT_ID_SOURCE="" SLUG_RT_ID="" SLUG_REDAKTSIOON_ID="" SLUG_EXPECTED_EFFECTIVE_DATE=""
   SLUG_PARAGRAPH="" SLUG_SECTION="" SLUG_POINT=""
   act=$(jq -r --arg s "$s" '.entries[$s].act_id' "$REGISTRY")
+  SLUG_ACT_ID_SOURCE=$(jq -r --arg s "$s" '.entries[$s].act_id_source // empty' "$REGISTRY")
   SLUG_RT_ID=$(jq -r --arg s "$s" '.entries[$s].rt_id // empty' "$REGISTRY")
   SLUG_REDAKTSIOON_ID=$(jq -r --arg s "$s" '.entries[$s].redaktsioon_id // empty' "$REGISTRY")
   SLUG_EXPECTED_EFFECTIVE_DATE=$(jq -r --arg s "$s" '.entries[$s].expected_effective_date // empty' "$REGISTRY")
@@ -397,7 +499,10 @@ lawyer_cite_redaction_date() {
 # or call with no args after lawyer_slug_cite_url to use SLUG_* globals.
 # In datalake mode: pass a citation URL or call with no args for SLUG_CITE_URL.
 lawyer_fetch_citation() {
-  local resp code url act_id para sec pt mcp_err_file mcp_err mcp_rc=0 expected_rt_id="" expected_red_id="" cite_rt_id="" cite_red_id=""
+  local resp code url act_id para sec pt mcp_err_file mcp_err mcp_rc=0
+  local expected_act_id="" expected_rt_id="" resolved_rt_id="" expected_red_id=""
+  local cite_act_id="" cite_rt_id="" cite_red_id=""
+  local active_source="" reg_feed_source="" need_verify=0
   local -a mcp_args
   CITE_BODY="" CITE_STATUS="" CITE_IN_FORCE=""
   CITE_LIFECYCLE=unknown CITE_FAILURE="transport failure"
@@ -412,6 +517,7 @@ lawyer_fetch_citation() {
       if ! lawyer_mcp_resolve_act_id "$expected_rt_id" "$expected_red_id"; then
         return 0
       fi
+      expected_rt_id="${RESOLVED_ACT_RT_ID:-$expected_rt_id}"
       SLUG_ACT_ID="$RESOLVED_ACT_ID"
       act_id="$RESOLVED_ACT_ID"
       para="${SLUG_PARAGRAPH:-}"
@@ -437,6 +543,31 @@ lawyer_fetch_citation() {
       return 0
     fi
   else
+    if [ "$#" -eq 0 ]; then
+      expected_act_id="${SLUG_ACT_ID:-}"
+      expected_rt_id="${SLUG_RT_ID:-}"
+      active_source=$(lawyer_feed_source_id)
+      if [ "${LAWYER_VERIFY_ACT_ID:-0}" = "1" ]; then
+        need_verify=1
+      elif [ -n "${SLUG_ACT_ID_SOURCE:-}" ] && [ "$SLUG_ACT_ID_SOURCE" != "$active_source" ]; then
+        need_verify=1
+      elif [ -z "${SLUG_ACT_ID_SOURCE:-}" ]; then
+        if [ -n "$expected_rt_id" ]; then
+          need_verify=1
+        else
+          reg_feed_source=$(jq -r '.last_feed_check_source // empty' "$REGISTRY" 2>/dev/null || true)
+          if [ -n "$reg_feed_source" ] && [ "$reg_feed_source" != "$active_source" ]; then
+            need_verify=1
+          fi
+        fi
+      fi
+      if [ "$need_verify" -eq 1 ]; then
+        if ! lawyer_dl_verify_act_id "$expected_act_id" "$expected_rt_id"; then
+          return 0
+        fi
+        resolved_rt_id="${RESOLVED_ACT_RT_ID:-}"
+      fi
+    fi
     url="${1:-${SLUG_CITE_URL:-}}"
     if [ -z "$url" ]; then
       CITE_FAILURE="missing citation URL"
@@ -465,16 +596,26 @@ lawyer_fetch_citation() {
     end
   ' 2>/dev/null) || CITE_LIFECYCLE=unknown
   [ "$CITE_LIFECYCLE" != unknown ] || return 0
-  if lawyer_is_mcp_source && [ -n "$expected_rt_id" ]; then
-    cite_rt_id=$(printf '%s' "$CITE_BODY" | jq -r 'if (.rt_id | type) == "string" then .rt_id else "" end' 2>/dev/null || true)
-    if [ -n "$cite_rt_id" ] && [ "$cite_rt_id" != "$expected_rt_id" ]; then
+  if ! lawyer_is_mcp_source && [ -n "$expected_act_id" ]; then
+    cite_act_id=$(printf '%s' "$CITE_BODY" | jq -r 'if (.act_id | type) == "number" then (.act_id | tostring) else "" end' 2>/dev/null || true)
+    if [ -n "$cite_act_id" ] && [ "$cite_act_id" != "$expected_act_id" ]; then
       CITE_LIFECYCLE=unknown
       CITE_STATUS=""
       CITE_IN_FORCE=""
-      CITE_FAILURE="citation rt_id mismatch (expected ${expected_rt_id}, got ${cite_rt_id})"
+      CITE_FAILURE="citation act_id mismatch (expected ${expected_act_id}, got ${cite_act_id})"
       return 0
     fi
-    if [ -n "$expected_red_id" ]; then
+  fi
+  if [ -n "$expected_rt_id" ]; then
+    cite_rt_id=$(printf '%s' "$CITE_BODY" | jq -r 'if (.rt_id | type) == "string" then .rt_id else "" end' 2>/dev/null || true)
+    if [ -n "$cite_rt_id" ] && [ "$cite_rt_id" != "$expected_rt_id" ] && { [ -z "$resolved_rt_id" ] || [ "$cite_rt_id" != "$resolved_rt_id" ]; }; then
+      CITE_LIFECYCLE=unknown
+      CITE_STATUS=""
+      CITE_IN_FORCE=""
+      CITE_FAILURE="citation rt_id mismatch (expected ${resolved_rt_id:-$expected_rt_id}, got ${cite_rt_id})"
+      return 0
+    fi
+    if lawyer_is_mcp_source && [ -n "$expected_red_id" ]; then
       cite_red_id=$(lawyer_cite_redaction_id "$CITE_BODY")
       if [ -z "$cite_red_id" ] || [ "$cite_red_id" != "$expected_red_id" ]; then
         CITE_LIFECYCLE=unknown
@@ -496,7 +637,8 @@ lawyer_fetch_citation() {
 # 4 snapshot-write-failed (registry left untouched), 5 unknown lifecycle,
 # 6 citation_parts irreconcilable with the citation (SLUG_CITE_ERROR; no fetch).
 lawyer_ack_one() {
-  local SLUG="$1" resp text cite_url_resp red ack_red_date ack_next_red_date ack_has_next NOW normalised
+  local SLUG="$1" resp text cite_url_resp red ack_red_date ack_next_red_date ack_has_next ack_act_source NOW normalised
+  local LAWYER_VERIFY_ACT_ID=1
   ACK_ACT_ID=$(jq -r --arg s "$SLUG" '.entries[$s].act_id' "$REGISTRY")
   lawyer_slug_cite_url "$SLUG" || return 6
   lawyer_fetch_citation
@@ -521,13 +663,18 @@ lawyer_ack_one() {
   printf '%s\n' "$normalised" > "${LAWS_DIR}/${SLUG}.txt" || return 4
 
   NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  ack_act_source=$(lawyer_feed_source_id)
   jq --arg slug "$SLUG" --arg now "$NOW" --arg red "$red" --arg rturl "$cite_url_resp" \
      --arg st "$ACK_STATUS" --arg reddate "$ack_red_date" --arg nextdate "$ack_next_red_date" \
-     --arg nexthas "$ack_has_next" --arg actid "$ACK_ACT_ID" '
-    .entries[$slug].act_id = (if ($actid | test("^[1-9][0-9]*$")) then ($actid | tonumber) else .entries[$slug].act_id end)
+     --arg nexthas "$ack_has_next" --arg actid "$ACK_ACT_ID" --arg actsrc "$ack_act_source" '
+    (if ($actid | test("^[1-9][0-9]*$")) then
+       .entries[$slug].act_id = ($actid | tonumber)
+       | .entries[$slug].act_id_source = $actsrc
+     else . end)
     | .entries[$slug].needs_review = false
     | .entries[$slug].change = null
     | .entries[$slug].change_detected_at = null
+    | .entries[$slug].expected_effective_date = null
     | .entries[$slug].verified_at = $now
     | .entries[$slug].redaktsioon_id = (if $red == "" then null else $red end)
     | .entries[$slug].redaktsioon_date = (if $reddate == "" then .entries[$slug].redaktsioon_date else $reddate end)

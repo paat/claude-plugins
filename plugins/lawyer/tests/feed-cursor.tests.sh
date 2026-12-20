@@ -42,6 +42,15 @@ case "$url" in
     fi
     code="${FEED_CODE:-200}"
     ;;
+  */graph*)
+    case "$url" in
+      */laws/1/graph)   body='{"act":{"id":1,"rt_id":"111","title":"Pending law","act_type":"seadus"}}' ;;
+      */laws/123/graph) body='{"act":{"id":123,"rt_id":"456","title":"Open law","act_type":"seadus"}}' ;;
+      */laws/888/graph) body='{"act":{"id":888,"rt_id":"777","title":"Extra law","act_type":"seadus"}}' ;;
+      *)                body='{"act":{"rt_id":"456","title":"Sample law","act_type":"seadus"}}' ;;
+    esac
+    code=200
+    ;;
   */citation*)
     if [ -n "${CITE_URL_LOG:-}" ]; then
       printf '%s\n' "$url" >> "$CITE_URL_LOG"

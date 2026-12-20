@@ -66,6 +66,14 @@ else
     echo "       Try: $DATALAKE_URL/api/v1/laws/search?q=<act-name> to find the correct .id"
     exit 1
   fi
+  if ! printf '%s' "$graph_body" | jq -e --argjson act "$ACT_ID" '
+    (.act | type) == "object"
+    and (.act.id == null or ((.act.id | type) == "number" and .act.id == $act))
+    and (.act.rt_id | type) == "string" and ((.act.rt_id | gsub("^\\s+|\\s+$"; "")) | length) > 0
+  ' >/dev/null 2>&1; then
+    echo "Error: /laws/${ACT_ID}/graph returned mismatched or invalid act identity" >&2
+    exit 1
+  fi
 fi
 RT_ID=$(echo "$graph_body" | jq -r '.act.rt_id // empty')
 ACT_TITLE=$(echo "$graph_body" | jq -r '.act.title // "Teadmata seadus"')
@@ -95,12 +103,15 @@ if [ "$CITE_LIFECYCLE" = unknown ]; then
   exit 1
 fi
 cite_body="$CITE_BODY"
-if lawyer_is_mcp_source; then
-  cite_rt_id=$(printf '%s' "$cite_body" | jq -r 'if (.rt_id | type) == "string" then .rt_id else "" end' 2>/dev/null || true)
-  if [ -n "$cite_rt_id" ] && [ "$cite_rt_id" != "$RT_ID" ]; then
-    echo "Error: citation rt_id mismatch for '$SLUG' (expected ${RT_ID}, got ${cite_rt_id}) — refusing to register; no entry or snapshot was written." >&2
-    exit 1
-  fi
+cite_rt_id=$(printf '%s' "$cite_body" | jq -r 'if (.rt_id | type) == "string" then .rt_id else "" end' 2>/dev/null || true)
+if [ -n "$cite_rt_id" ] && [ "$cite_rt_id" != "$RT_ID" ]; then
+  echo "Error: citation rt_id mismatch for '$SLUG' (expected ${RT_ID}, got ${cite_rt_id}) — refusing to register; no entry or snapshot was written." >&2
+  exit 1
+fi
+cite_act_id=$(printf '%s' "$cite_body" | jq -r 'if (.act_id | type) == "number" then (.act_id | tostring) else "" end' 2>/dev/null || true)
+if [ -n "$cite_act_id" ] && [ "$cite_act_id" != "$ACT_ID" ]; then
+  echo "Error: citation act_id mismatch for '$SLUG' (expected ${ACT_ID}, got ${cite_act_id}) — refusing to register; no entry or snapshot was written." >&2
+  exit 1
 fi
 text=$(echo "$cite_body" | jq -r '.text // empty')
 REDAKTSIOON_URL=$(echo "$cite_body" | jq -r '.url // empty')
@@ -145,8 +156,10 @@ printf '%s\n' "$normalised" > "${LAWS_DIR}/${SLUG}.txt" \
   || { echo "Error: could not write snapshot ${LAWS_DIR}/${SLUG}.txt — no registry entry written."; exit 1; }
 
 NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+ACT_ID_SOURCE=$(lawyer_feed_source_id)
 entry=$(jq -n \
   --argjson act "$ACT_ID" \
+  --arg actsrc "$ACT_ID_SOURCE" \
   --arg rt "$RT_ID" \
   --arg red "$REDAKTSIOON_ID" \
   --arg title "$ACT_TITLE" \
@@ -169,6 +182,7 @@ entry=$(jq -n \
   --arg expeff "$EXPECTED_EFFECTIVE_DATE" \
   '{
     act_id: $act,
+    act_id_source: $actsrc,
     rt_id: $rt,
     redaktsioon_id: (if $red == "" then null else $red end),
     redaktsioon_date: (if $reddate == "" then null else $reddate end),

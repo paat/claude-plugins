@@ -36,6 +36,7 @@ case "$url" in
     body='{"items":[{"id":1,"change_type":"amendment","act_title":"Test","rt_id":"100","detected_at":"2026-01-01T00:00:00Z","domains":["law"]}],"total":1,"partial":false}'
     [ "$emit_code" -eq 1 ] && printf '%s\n200' "$body" || printf '%s' "$body" ;;
   */api/v1/laws/search*) printf '{"items":[{"id":42,"rt_id":"100","title":"Test Act"}]}' ;;
+  */api/v1/laws/43/graph) printf '{"act":{"id":43,"rt_id":"999","title":"Sample Act","act_type":"seadus"}}\n200' ;;
   */api/v1/laws/*/graph) printf '{"act":{"id":42,"rt_id":"100","title":"Test Act","act_type":"seadus"}}\n200' ;;
   */api/v1/laws/*/citation*) printf '{"status":"valid","in_force":true,"text":"Sample text","url":"https://www.riigiteataja.ee/akt/100"}\n200' ;;
   */api/v1/compliance/checklist) printf '{"detail":"missing"}\n422' ;;
@@ -224,7 +225,7 @@ dla_reset
 mkdir -p "$dla_proj/.startup/laws"
 printf 'Sample text\n' > "$dla_proj/.startup/laws/sample.txt"
 cat > "$dla_proj/.startup/law-registry.json" <<'JSON'
-{"version":2,"last_feed_check_at":"2026-01-01T00:00:00Z","entries":{"sample":{"act_id":42,"rt_id":"999","citation":"§ 1","citation_parts":{"paragraph":"1","paragraph_qualifier":"","section":"","section_qualifier":"","point":"","point_qualifier":""},"status":"valid","needs_review":false,"gh_issue_url":null}}}
+{"version":2,"last_feed_check_at":"2026-01-01T00:00:00Z","entries":{"sample":{"act_id":43,"act_id_source":"datalake:https://datalake.r-53.com","rt_id":"999","citation":"§ 1","citation_parts":{"paragraph":"1","paragraph_qualifier":"","section":"","section_qualifier":"","point":"","point_qualifier":""},"status":"valid","needs_review":false,"gh_issue_url":null}}}
 JSON
 dla_ec=0
 (cd "$dla_proj" && dla_env PATH="$dla_bin:$dla_nohelper_bin" bash "$PLUGIN_ROOT/scripts/lawyer-check.sh" >/dev/null 2>&1) || dla_ec=$?
