@@ -31,7 +31,7 @@ url="${@: -1}" emit_code=0
 for a in "$@"; do [ "$a" = "-w" ] || [ "$a" = "--write-out" ] && emit_code=1; done
 case "$url" in
   */api/v1/health/ready) printf '200' ;;
-  */api/v1/laws/search?q=preflight*) printf '%s' "${DLA_AUTH_CODE:-200}" ;;
+  */api/v1/changes/feed?limit=1) printf '%s' "${DLA_AUTH_CODE:-200}" ;;
   */api/v1/changes/feed*)
     body='{"items":[{"id":1,"change_type":"amendment","act_title":"Test","rt_id":"100","detected_at":"2026-01-01T00:00:00Z","domains":["law"]}],"total":1,"partial":false}'
     [ "$emit_code" -eq 1 ] && printf '%s\n200' "$body" || printf '%s' "$body" ;;
@@ -81,7 +81,15 @@ dla_out=$(cd "$dla_proj" && dla_env PATH="$dla_bin:$dla_nohelper_bin" DLA_AUTH_C
 assert_exit_code "DLA8: preflight succeeds via with-datalake" "$dla_ec" 0
 assert_output_contains "DLA9: preflight reports with-datalake mode" "$dla_out" "lawyer preflight: ok (with-datalake)"
 assert_equals "DLA10: preflight uses helper only for auth probe" "$(cat "$dla_root/hits")" "1"
+assert_output_contains "DLA10b: preflight probes changes/feed?limit=1" "$(cat "$dla_root/args")" "/api/v1/changes/feed?limit=1"
+assert_output_not_contains "DLA10c: preflight avoids laws/search" "$(cat "$dla_root/args")" "/api/v1/laws/search"
 assert_output_not_contains "DLA11: preflight never echoes helper key" "$dla_out" "syn-pf"
+
+dla_reset; dla_ec=0
+dla_out=$(cd "$dla_proj" && dla_env PATH="$dla_bin:$dla_nohelper_bin" DLA_AUTH_CODE=000 bash "$PLUGIN_ROOT/scripts/lawyer-preflight.sh" 2>&1) || dla_ec=$?
+assert_exit_code "DLA11b: preflight HTTP 000 exits 2" "$dla_ec" 2
+assert_output_contains "DLA11c: preflight HTTP 000 classifies transport failure" "$dla_out" "transport failure"
+assert_output_not_contains "DLA11d: preflight HTTP 000 does not blame authentication" "$dla_out" "authentication"
 
 dla_reset; dla_ec=0
 dla_out=$(cd "$dla_proj" && dla_env PATH="$dla_bin:$dla_nohelper_bin" DLA_AUTH_CODE=401 bash "$PLUGIN_ROOT/scripts/lawyer-preflight.sh" 2>&1) || dla_ec=$?

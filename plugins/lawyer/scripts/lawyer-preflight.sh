@@ -46,17 +46,25 @@ code=$(curl -q --max-time 10 -s -o /dev/null -w '%{http_code}' \
 
 auth_mode=$(lawyer_dl_auth_mode)
 auth_code=$(lawyer_dl_curl --max-time 10 -s -o /dev/null -w '%{http_code}' \
-  "$DATALAKE_URL/api/v1/laws/search?q=preflight&limit=1" || true)
+  "$DATALAKE_URL/api/v1/changes/feed?limit=1" || true)
+[ "$auth_code" != 000 ] \
+  || die "datalake auth probe transport failure at $DATALAKE_URL (HTTP 000)"
 case "$auth_mode" in
   env)
     mode="API key"
-    [ "$auth_code" = 200 ] \
-      || die "datalake authentication failed (HTTP ${auth_code:-unreachable})"
+    case "$auth_code" in
+      200) ;;
+      401|403) die "datalake authentication failed (HTTP $auth_code)" ;;
+      *) die "datalake auth probe failed (HTTP ${auth_code:-unreachable})" ;;
+    esac
     ;;
   helper)
     mode="with-datalake"
-    [ "$auth_code" = 200 ] \
-      || die "datalake authentication via with-datalake failed (HTTP ${auth_code:-unreachable})"
+    case "$auth_code" in
+      200) ;;
+      401|403) die "datalake authentication via with-datalake failed (HTTP $auth_code)" ;;
+      *) die "datalake auth probe via with-datalake failed (HTTP ${auth_code:-unreachable})" ;;
+    esac
     ;;
   *)
     mode="no API key"
@@ -69,7 +77,7 @@ case "$auth_mode" in
           die "$DATALAKE_URL requires EST_DATALAKE_API_KEY (HTTP $auth_code)"
         fi
         ;;
-      *) die "datalake search probe failed without an API key (HTTP ${auth_code:-unreachable})" ;;
+      *) die "datalake auth probe failed without an API key (HTTP ${auth_code:-unreachable})" ;;
     esac
     ;;
 esac
