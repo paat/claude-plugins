@@ -124,11 +124,12 @@ class TestCliParsing(unittest.TestCase):
             ("citation", {"act_id": 30087, "paragraph": "1¹", "section": "2²", "point": "3"}),
         )
         self.assertEqual(lm.parse_cli(["changes", "since=2026-07-01T00:00:00Z", "limit=500"]), ("changes", {"since": "2026-07-01T00:00:00Z", "limit": 500}))
+        self.assertEqual(lm.parse_cli(["changes", "since=2026-07-01T00:00:00Z", "rt_id=1045568", "limit=500"]), ("changes", {"since": "2026-07-01T00:00:00Z", "rt_id": "1045568", "limit": 500}))
         self.assertEqual(lm.parse_cli(["impact", "change_id=99"]), ("impact", {"change_id": 99}))
         self.assertEqual(lm.parse_cli(["eu_search", "query=GDPR"]), ("eu_search", {"query": "GDPR"}))
         self.assertEqual(lm.parse_cli(["eu_search", "query=GDPR", "language=et", "limit=25"]), ("eu_search", {"query": "GDPR", "language": "ET", "limit": 25}))
         self.assertEqual(lm.parse_cli(["eu_citation", "celex=32016R0679", "article=6"]), ("eu_citation", {"celex": "32016R0679", "article": "6", "language": "EN"}))
-        self.assertEqual(lm.parse_cli(["eu_citation", "celex=32016R0679", "article=6", "language=et"]), ("eu_citation", {"celex": "32016R0679", "article": "6", "language": "ET"}))
+        self.assertEqual(lm.parse_cli(["eu_citation", "celex=32016R0679", "article=6", "language=et", "offset=10"]), ("eu_citation", {"celex": "32016R0679", "article": "6", "language": "ET", "offset": 10}))
 
     def test_invalid_cli_rejected(self) -> None:
         bad_cases = [
@@ -136,11 +137,13 @@ class TestCliParsing(unittest.TestCase):
             ["search", "query=a", "query=b"], ["search", "query=a", "foo=bar"],
             ["search", "query=a", "limit=26"], ["eu_search", "query=GDPR", "limit=26"],
             ["eu_search", "query=GDPR", "language=123"],
-            ["changes", "rt_id=1045568"], ["changes", "limit=1001"],
+            ["changes", "rt_id="], ["changes", "rt_id=   "], ["changes", "limit=1001"],
             ["act"], ["act", "act_id=1", "rt_id=2"],
             ["act", "act_id=0"], ["act", "act_id=-5"], ["impact", "change_id=abc"],
             ["search", "query=a", "limit=0"], ["search", "query=a", "offset=-1"],
             ["changes", "since=not-a-date"], ["eu_citation", "celex=32016R0679", "article=6", "language=123"],
+            ["eu_citation", "celex=32016R0679", "article=6", "offset=-1"],
+            ["eu_citation", "celex=32016R0679", "article=6", "offset=abc"],
             ["search", "query=bad\nline"],
         ]
         for argv in bad_cases:
@@ -307,6 +310,17 @@ class TestActionsAndPagination(unittest.TestCase):
         rc, out, _ = _run(["eu_citation", "celex=32016R0679", "article=6"], transport=FakeTransport([_json_resp(eu_unknown)]))
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(out), eu_unknown)
+
+        # eu_citation forwards optional offset and preserves valid next_offset; rejects invalid next_offset
+        eu_paged = {**eu_payload, "next_offset": 20}
+        t_eup = FakeTransport([_json_resp(eu_paged)])
+        rc, out, _ = _run(["eu_citation", "celex=32016R0679", "article=6", "offset=10"], transport=t_eup)
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out), eu_paged)
+        self.assertEqual(t_eup.calls[0]["req"]["params"]["arguments"], {"action": "eu_citation", "celex": "32016R0679", "article": "6", "language": "EN", "offset": 10})
+
+        bad_eu_paged = {**eu_payload, "next_offset": 10}
+        self.assertEqual(_run(["eu_citation", "celex=32016R0679", "article=6", "offset=10"], transport=FakeTransport([_json_resp(bad_eu_paged)]))[0], lm.EXIT_ERROR)
 
         # impact unknown status preserved; not_found, unavailable, ambiguous mapped to exit codes
         imp_unknown = _env_fields(status="unknown", change_id=7, affected_acts=[], next_offset=None)
@@ -580,6 +594,140 @@ class TestActionsAndPagination(unittest.TestCase):
             with self.subTest(bad_item=bad_item):
                 bad_ev_payload = _env_fields(status="available", items=[bad_item], total=1, next_offset=None)
                 self.assertEqual(_run(["changes", "since=2026-07-01T00:00:00Z", "limit=10"], transport=FakeTransport([_json_resp(bad_ev_payload)]))[0], lm.EXIT_ERROR)
+
+        # Native rt_id filter is forwarded on every page and rejects mismatched rt_id items
+        f1 = {"id": 10, "rt_id": "1045568", "change_type": "amended", "act_title": "VÕS", "detected_at": "2026-07-01T00:00:00Z", "domains": ["law"]}
+        f2 = {"id": 11, "rt_id": "1045568", "change_type": "amended", "act_title": "VÕS", "detected_at": "2026-07-02T00:00:00Z", "domains": ["law"]}
+        t_rt = FakeTransport([
+            _json_resp(_env_fields(status="available", items=[f1], total=2, next_offset=1), rpc_id=1),
+            _json_resp(_env_fields(status="available", items=[f2], total=2, next_offset=None), rpc_id=2),
+        ])
+        rc, out, _ = _run(["changes", "since=2026-07-01T00:00:00Z", "rt_id=1045568", "limit=10"], transport=t_rt)
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["items"], [f1, f2])
+        for call in t_rt.calls:
+            self.assertEqual(call["req"]["params"]["arguments"]["rt_id"], "1045568")
+
+        # Unfiltered changes omits rt_id from wire arguments
+        self.assertNotIn("rt_id", t.calls[0]["req"]["params"]["arguments"])
+
+        # Mismatched rt_id item in filtered response is rejected fail-closed
+        wrong_rt = _env_fields(status="available", items=[c1], total=1, next_offset=None)
+        self.assertEqual(
+            _run(["changes", "since=2026-07-01T00:00:00Z", "rt_id=1045568", "limit=10"], transport=FakeTransport([_json_resp(wrong_rt)]))[0],
+            lm.EXIT_ERROR,
+        )
+
+        # Native rt_id filter matches either canonical rt_id or exact redaction_id string
+        alias_item = {
+            "id": 901,
+            "rt_id": "153569",
+            "redaction_id": "153569001",
+            "change_type": "amended",
+            "act_title": "Test Act",
+            "detected_at": "2026-07-01T00:00:00Z",
+            "domains": ["law"],
+        }
+        for filter_id in ("153569001", "153569"):
+            with self.subTest(filter_id=filter_id):
+                rc, out, _ = _run(
+                    ["changes", "since=2026-07-01T00:00:00Z", f"rt_id={filter_id}", "limit=10"],
+                    transport=FakeTransport([_json_resp(_env_fields(status="available", items=[alias_item], total=1, next_offset=None))]),
+                )
+                self.assertEqual(rc, 0)
+                self.assertEqual(json.loads(out)["items"], [alias_item])
+
+        # Rejects non-matching redaction_id, non-string redaction_id, or missing canonical rt_id
+        for bad_alias in (
+            {**alias_item, "redaction_id": "153569002"},
+            {**alias_item, "redaction_id": 153569001},
+            {**alias_item, "rt_id": ""},
+            {"id": 902, "redaction_id": "153569001", "change_type": "amended"},
+        ):
+            with self.subTest(bad_alias=bad_alias):
+                self.assertEqual(
+                    _run(
+                        ["changes", "since=2026-07-01T00:00:00Z", "rt_id=153569001", "limit=10"],
+                        transport=FakeTransport([_json_resp(_env_fields(status="available", items=[bad_alias], total=1, next_offset=None))]),
+                    )[0],
+                    lm.EXIT_ERROR,
+                )
+
+    def test_changes_returns_validated_batch_with_next_offset_at_page_cap(self) -> None:
+        title_127 = "A" * 127
+        total_events = 605
+        per_page = 10
+
+        def _make_pages(start_off: int, page_count: int, *, warn_on: int | None = None) -> list[lm.HttpResponse]:
+            resps = []
+            off = start_off
+            for idx in range(page_count):
+                cnt = min(per_page, total_events - off)
+                items = [
+                    {
+                        "id": off + i + 1,
+                        "rt_id": "153569",
+                        "redaction_id": "153569001",
+                        "change_type": "amended",
+                        "act_title": title_127,
+                        "detected_at": "2026-07-01T00:00:00Z",
+                        "domains": ["law"],
+                    }
+                    for i in range(cnt)
+                ]
+                nxt = None if off + cnt >= total_events else off + cnt
+                warnings = ["page-cap-warning"] if warn_on == idx else []
+                resps.append(
+                    _json_resp(
+                        _env_fields(
+                            status="available",
+                            items=items,
+                            total=total_events,
+                            next_offset=nxt,
+                            warnings=warnings,
+                        ),
+                        rpc_id=idx + 1,
+                    )
+                )
+                off += cnt
+            return resps
+
+        # Batch 1: 40 valid 10-item pages hit MAX_CHANGES_PAGES before limit=500 -> returns 400 items + next_offset=400
+        t1 = FakeTransport(_make_pages(0, lm.MAX_CHANGES_PAGES, warn_on=39))
+        rc1, out1, err1 = _run(["changes", "since=2026-07-01T00:00:00Z", "rt_id=153569", "limit=500"], transport=t1)
+        self.assertEqual(rc1, 0, err1)
+        got1 = json.loads(out1)
+        self.assertEqual(len(got1["items"]), 400)
+        self.assertEqual(got1["items"][0]["id"], 1)
+        self.assertEqual(got1["items"][-1]["id"], 400)
+        self.assertEqual(got1["total"], 605)
+        self.assertEqual(got1["next_offset"], 400)
+        self.assertEqual(got1["snapshot_id"], "snap-2026-07-01")
+        self.assertEqual(got1["as_of"], "2026-07-01T10:00:00Z")
+        self.assertEqual(got1["warnings"], ["page-cap-warning"])
+        self.assertEqual(len(t1.calls), lm.MAX_CHANGES_PAGES)
+
+        # Batch 2: caller continues from offset=400 -> completes remaining 205 items in 21 pages with next_offset=None
+        t2 = FakeTransport(_make_pages(400, 21))
+        rc2, out2, err2 = _run(["changes", "since=2026-07-01T00:00:00Z", "rt_id=153569", "offset=400", "limit=500"], transport=t2)
+        self.assertEqual(rc2, 0, err2)
+        got2 = json.loads(out2)
+        self.assertEqual(len(got2["items"]), 205)
+        self.assertEqual(got2["items"][0]["id"], 401)
+        self.assertEqual(got2["items"][-1]["id"], 605)
+        self.assertEqual(got2["total"], 605)
+        self.assertIsNone(got2["next_offset"])
+        self.assertEqual(got2["snapshot_id"], "snap-2026-07-01")
+        self.assertEqual(got2["as_of"], "2026-07-01T10:00:00Z")
+
+        # Actual failure before cap still fails hard with no partial output
+        t_fail = FakeTransport([
+            *_make_pages(0, 2),
+            lm.HttpResponse(503, "application/json", b"{}"),
+        ])
+        rc_fail, out_fail, _ = _run(["changes", "since=2026-07-01T00:00:00Z", "rt_id=153569", "limit=500"], transport=t_fail)
+        self.assertEqual(rc_fail, lm.EXIT_UNAVAILABLE)
+        self.assertEqual(out_fail, "")
 
 
 if __name__ == "__main__":

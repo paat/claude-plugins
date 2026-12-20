@@ -54,88 +54,98 @@ else
     FEED_MAX_BATCHES=10
     events_file=$(mktemp)
     printf '[]\n' > "$events_file"
-    mcp_offset=0
-    mcp_batch=0
-    mcp_drained=0
-    mcp_failed=0
     mcp_snap_id=""
     mcp_as_of=""
-    mcp_total=""
-    item_count=0
     warn_flag="no"
-    while [ "$mcp_batch" -lt "$FEED_MAX_BATCHES" ]; do
-      mcp_err_file=$(mktemp)
-      mcp_rc=0
-      if [ "$mcp_offset" -gt 0 ]; then
-        body=$(lawyer_mcp changes "since=${SINCE}" "offset=${mcp_offset}" "limit=${FEED_LIMIT}" 2>"$mcp_err_file") || mcp_rc=$?
-      else
-        body=$(lawyer_mcp changes "since=${SINCE}" "limit=${FEED_LIMIT}" 2>"$mcp_err_file") || mcp_rc=$?
-      fi
-      mcp_err=$(tr '\n' ' ' < "$mcp_err_file" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')
-      rm -f "$mcp_err_file"
-      if [ "$mcp_rc" -ne 0 ]; then
-        feed_add_reason "${mcp_err:-MCP changes failed (exit $mcp_rc)}"
-        mcp_failed=1
-        break
-      fi
-      if ! printf '%s' "$body" | jq -e 'type == "object" and (.items | type) == "array"' >/dev/null 2>&1; then
-        feed_add_reason "malformed or schema-invalid feed"
-        mcp_failed=1
-        break
-      fi
-      batch_snap=$(printf '%s' "$body" | jq -r 'if (.snapshot_id | type) == "string" then .snapshot_id else "" end')
-      batch_as_of=$(printf '%s' "$body" | jq -r 'if (.as_of | type) == "string" then .as_of else "" end')
-      batch_total=$(printf '%s' "$body" | jq -r 'if (.total | type) == "number" then (.total | tostring) else "" end')
-      batch_next_offset=$(printf '%s' "$body" | jq -r 'if .next_offset == null then "" else (.next_offset | tostring) end')
-      batch_warn=$(printf '%s' "$body" | jq -r 'if .warnings == null then "no" elif (.warnings | type) != "array" then "yes" elif (.warnings | length) > 0 then "yes" else "no" end')
-      batch_count=$(printf '%s' "$body" | jq -r '.items | length')
-      [ "$batch_warn" = "yes" ] && warn_flag="yes"
-      if [ "$mcp_batch" -eq 0 ]; then
-        mcp_snap_id="$batch_snap"
-        mcp_as_of="$batch_as_of"
-        mcp_total="$batch_total"
-        feed_fetch_ok=1
-      elif [ "$batch_snap" != "$mcp_snap_id" ] || [ "$batch_as_of" != "$mcp_as_of" ] || [ "$batch_total" != "$mcp_total" ]; then
-        feed_add_reason "MCP snapshot drifted across change-feed batches"
-        mcp_failed=1
-        break
-      fi
-      batch_items_file=$(mktemp)
-      printf '%s' "$body" | jq -c '.items' > "$batch_items_file"
-      if jq -s -c '.[0] + .[1]' "$events_file" "$batch_items_file" > "${events_file}.tmp"; then
-        mv "${events_file}.tmp" "$events_file"
-      else
-        rm -f "${events_file}.tmp" "$batch_items_file"
-        feed_add_reason "feed item aggregation failed"
-        mcp_failed=1
-        break
-      fi
-      rm -f "$batch_items_file"
-      item_count=$((item_count + batch_count))
-      if [ -z "$batch_next_offset" ]; then
-        if [ -n "$mcp_total" ] && [ "$item_count" -lt "$mcp_total" ]; then
-          feed_add_reason "incomplete MCP feed (${item_count}/${mcp_total} events without next_offset)"
+    while IFS= read -r target_rt_id; do
+      [ -z "$target_rt_id" ] && continue
+      mcp_offset=0
+      mcp_batch=0
+      mcp_drained=0
+      mcp_failed=0
+      mcp_rt_total=""
+      rt_item_count=0
+      while [ "$mcp_batch" -lt "$FEED_MAX_BATCHES" ]; do
+        mcp_err_file=$(mktemp)
+        mcp_rc=0
+        if [ "$mcp_offset" -gt 0 ]; then
+          body=$(lawyer_mcp changes "since=${SINCE}" "rt_id=${target_rt_id}" "offset=${mcp_offset}" "limit=${FEED_LIMIT}" 2>"$mcp_err_file") || mcp_rc=$?
+        else
+          body=$(lawyer_mcp changes "since=${SINCE}" "rt_id=${target_rt_id}" "limit=${FEED_LIMIT}" 2>"$mcp_err_file") || mcp_rc=$?
         fi
-        mcp_drained=1
-        break
-      fi
-      if ! [[ "$batch_next_offset" =~ ^[1-9][0-9]*$ ]] || [ "$batch_next_offset" -ne $((mcp_offset + batch_count)) ]; then
-        feed_add_reason "invalid MCP pagination cursor (next_offset=${batch_next_offset})"
-        mcp_failed=1
-        break
-      fi
-      mcp_offset="$batch_next_offset"
-      mcp_batch=$((mcp_batch + 1))
-    done
-    if [ "$feed_fetch_ok" = 1 ]; then
-      [ "$warn_flag" = "yes" ] && feed_add_reason "warnings"
+        mcp_err=$(tr '\n' ' ' < "$mcp_err_file" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')
+        rm -f "$mcp_err_file"
+        if [ "$mcp_rc" -ne 0 ]; then
+          feed_add_reason "rt_id=${target_rt_id}: ${mcp_err:-MCP changes failed (exit $mcp_rc)}"
+          mcp_failed=1
+          break
+        fi
+        if ! printf '%s' "$body" | jq -e 'type == "object" and (.items | type) == "array"' >/dev/null 2>&1; then
+          feed_add_reason "rt_id=${target_rt_id}: malformed or schema-invalid feed"
+          mcp_failed=1
+          break
+        fi
+        batch_snap=$(printf '%s' "$body" | jq -r 'if (.snapshot_id | type) == "string" then .snapshot_id else "" end')
+        batch_as_of=$(printf '%s' "$body" | jq -r 'if (.as_of | type) == "string" then .as_of else "" end')
+        batch_total=$(printf '%s' "$body" | jq -r 'if (.total | type) == "number" then (.total | tostring) else "" end')
+        batch_next_offset=$(printf '%s' "$body" | jq -r 'if .next_offset == null then "" else (.next_offset | tostring) end')
+        batch_warn=$(printf '%s' "$body" | jq -r 'if .warnings == null then "no" elif (.warnings | type) != "array" then "yes" elif (.warnings | length) > 0 then "yes" else "no" end')
+        batch_count=$(printf '%s' "$body" | jq -r '.items | length')
+        [ "$batch_warn" = "yes" ] && warn_flag="yes"
+        if [ "$feed_fetch_ok" -eq 0 ]; then
+          mcp_snap_id="$batch_snap"
+          mcp_as_of="$batch_as_of"
+          feed_fetch_ok=1
+          [ -z "$mcp_snap_id" ] && feed_add_reason "missing snapshot_id"
+        elif [ "$batch_snap" != "$mcp_snap_id" ] || [ "$batch_as_of" != "$mcp_as_of" ]; then
+          feed_add_reason "MCP snapshot drifted across change-feed queries (rt_id=${target_rt_id})"
+          mcp_failed=1
+          break
+        fi
+        if [ "$mcp_batch" -eq 0 ]; then
+          mcp_rt_total="$batch_total"
+        elif [ "$batch_total" != "$mcp_rt_total" ]; then
+          feed_add_reason "MCP total drifted across change-feed batches (rt_id=${target_rt_id})"
+          mcp_failed=1
+          break
+        fi
+        batch_items_file=$(mktemp)
+        printf '%s' "$body" | jq -c '.items' > "$batch_items_file"
+        if jq -s -c '.[0] + .[1]' "$events_file" "$batch_items_file" > "${events_file}.tmp"; then
+          mv "${events_file}.tmp" "$events_file"
+        else
+          rm -f "${events_file}.tmp" "$batch_items_file"
+          feed_add_reason "feed item aggregation failed (rt_id=${target_rt_id})"
+          mcp_failed=1
+          break
+        fi
+        rm -f "$batch_items_file"
+        rt_item_count=$((rt_item_count + batch_count))
+        if [ -z "$batch_next_offset" ]; then
+          if [ -n "$mcp_rt_total" ] && [ "$rt_item_count" -lt "$mcp_rt_total" ]; then
+            feed_add_reason "incomplete MCP feed for rt_id=${target_rt_id} (${rt_item_count}/${mcp_rt_total} events without next_offset)"
+          fi
+          mcp_drained=1
+          break
+        fi
+        if ! [[ "$batch_next_offset" =~ ^[1-9][0-9]*$ ]] || [ "$batch_next_offset" -ne $((mcp_offset + batch_count)) ]; then
+          feed_add_reason "invalid MCP pagination cursor for rt_id=${target_rt_id} (next_offset=${batch_next_offset})"
+          mcp_failed=1
+          break
+        fi
+        mcp_offset="$batch_next_offset"
+        mcp_batch=$((mcp_batch + 1))
+      done
       if [ "$mcp_drained" -eq 0 ] && [ "$mcp_failed" -eq 0 ]; then
         if [ -z "$PREV_CURSOR" ]; then
-          feed_add_reason "feed limit reached (${item_count}/${mcp_total:-?} events, next_offset=${mcp_offset}) on initial 90-day lookback — cursor not advanced; narrow last_feed_check_at or inspect recent changes manually"
+          feed_add_reason "feed limit reached for rt_id=${target_rt_id} (${rt_item_count}/${mcp_rt_total:-?} events, next_offset=${mcp_offset}) on initial 90-day lookback — cursor not advanced; narrow last_feed_check_at or inspect recent changes manually"
         else
-          feed_add_reason "paginated: feed limit reached (${item_count}/${mcp_total:-?} events, next_offset=${mcp_offset}) — more events remain; cursor not advanced"
+          feed_add_reason "paginated: feed limit reached for rt_id=${target_rt_id} (${rt_item_count}/${mcp_rt_total:-?} events, next_offset=${mcp_offset}) — more events remain; cursor not advanced"
         fi
       fi
+    done <<< "$RT_IDS"
+    if [ "$feed_fetch_ok" = 1 ]; then
+      [ "$warn_flag" = "yes" ] && feed_add_reason "warnings"
       IFS='|' read -r mcp_cursor_state mcp_cursor_val <<< "$(python3 -c '
 import datetime as dt, sys
 as_of_raw, req_raw, prev_raw = sys.argv[1:4]
@@ -209,28 +219,43 @@ print("ok|" + target.strftime("%Y-%m-%dT%H:%M:%SZ"))
     fi
   fi
 
-  # Match feed events against registered rt_ids (domain ignored — rt_id is identity).
+  # Match feed events against registered rt_ids (domain ignored — canonical rt_id or redaction_id alias is identity).
+  # Write matched events to a temp file and pass via --slurpfile to avoid ARG_MAX on large matches.
   rt_ids_json=$(printf '%s\n' "$RT_IDS" | jq -R . | jq -s .)
+  matched_file=$(mktemp)
   if [ -n "$events_file" ]; then
-    matched=$(jq -c --argjson rts "$rt_ids_json" '[.[] | select(.rt_id as $r | $rts | index($r))]' "$events_file") || {
-      matched='[]'
+    if ! jq -c --argjson rts "$rt_ids_json" '
+      [.[] | . as $e | select(
+        (($e.rt_id | type) == "string" and ($rts | index($e.rt_id) != null))
+        or (($e.redaction_id? | type) == "string" and $e.redaction_id != "" and ($rts | index($e.redaction_id) != null))
+      )] | unique_by(.id)
+    ' "$events_file" > "$matched_file"; then
+      printf '[]\n' > "$matched_file"
       feed_add_reason "feed item match failed"
-    }
+    fi
     rm -f "$events_file"
   else
-    matched=$(printf '%s' "$events" | jq -c --argjson rts "$rt_ids_json" '[.[] | select(.rt_id as $r | $rts | index($r))]') || {
-      matched='[]'
+    if ! printf '%s' "$events" | jq -c --argjson rts "$rt_ids_json" '
+      [.[] | . as $e | select(
+        (($e.rt_id | type) == "string" and ($rts | index($e.rt_id) != null))
+        or (($e.redaction_id? | type) == "string" and $e.redaction_id != "" and ($rts | index($e.redaction_id) != null))
+      )]
+    ' > "$matched_file"; then
+      printf '[]\n' > "$matched_file"
       # A failed match is not an empty page: keep the cursor so the event is not skipped.
       feed_add_reason "feed item match failed"
-    }
+    fi
   fi
 
   # Re-detection while an issue is open (gh_issue_url != null) updates change info
   # but does NOT re-create an issue — surfaced as a reminder elsewhere.
-  updated=$(jq --argjson matched "$matched" "$PREV_DEF"'
-    reduce ($matched | sort_by(.detected_at, .id))[] as $e (.;
+  updated=$(jq --slurpfile matched_wrap "$matched_file" "$PREV_DEF"'
+    reduce (($matched_wrap[0] // []) | sort_by(.detected_at, .id))[] as $e (.;
       .entries |= with_entries(
-        if .value.rt_id == $e.rt_id
+        if (
+            .value.rt_id == $e.rt_id
+            or (($e.redaction_id? | type) == "string" and $e.redaction_id != "" and .value.rt_id == $e.redaction_id)
+          )
           and (.value.change.feed_event_id? != $e.id)
           and (([.value.change.previous[]?.feed_event_id] | index($e.id)) == null) then
           .value.change as $old
@@ -246,6 +271,7 @@ print("ok|" + target.strftime("%Y-%m-%dT%H:%M:%SZ"))
       )
     )
   ' "$REGISTRY") || updated=""
+  rm -f "$matched_file"
 
   if [ -z "$updated" ]; then
     feed_add_reason "registry update failed"
@@ -460,6 +486,12 @@ while IFS= read -r lcslug; do
       lc_flag "$lcslug" text_change "Tsiteeritud tekst erineb hetktõmmisest — tuvastatud /citation otsevõrdlusega, mitte feed-sündmusega$next_note" "" "tsiteeritud tekst erineb hetktõmmisest — märgitud läbivaatamiseks"
       continue ;;
   esac
+  if lawyer_is_mcp_source && [ "$CITE_LIFECYCLE" = verified-invalid ] && [ "$CITE_STATUS" = future ] && [ "$CITE_IN_FORCE" = false ]; then
+    lc_expected_eff=$(jq -r --arg s "$lcslug" '.entries[$s].expected_effective_date // empty' "$REGISTRY")
+    if [ -n "$lc_expected_eff" ]; then
+      continue
+    fi
+  fi
   lc_status="$CITE_STATUS"
   lc_flag "$lcslug" lifecycle "Akt ei ole enam jõus (status=${lc_status:-not_in_force}) — tuvastatud /citation elutsükli-kontrolliga, mitte feed-sündmusega" "" "akt $lc_act ei ole enam jõus (status=${lc_status:-not_in_force}) — märgitud läbivaatamiseks" "$lc_status"
 done <<< "$LC_SLUGS"

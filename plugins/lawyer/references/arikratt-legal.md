@@ -62,10 +62,10 @@ legal_evidence(action, query=None, act_id=None, rt_id=None, paragraph=None,
 | `search` | `query` (title/id) | `items` (`id`, `rt_id`, `title`), `total`, `next_offset` |
 | `act` | `act_id` or `rt_id` | `.act` (`{id, rt_id, title, ...}`) |
 | `citation` | `act_id`, `paragraph`, opt. `section`/`point` | `text`, `status`, `in_force`, `url`, `next_redaktsioon_date`, identifiers; no ambiguous matches; mandatory pagination of long text |
-| `changes` | `since` (ISO) | `items` (`id`, `rt_id`, `change_type`, `act_title`, `detected_at`, `domains`, ...), `total`, `next_offset` |
+| `changes` | `since` (ISO), opt. `rt_id` | `items` (`id`, `rt_id`, `change_type`, `act_title`, `detected_at`, `domains`, ...), `total`, `next_offset` |
 | `impact` | `change_id` | evidence for affected act (available scope only) |
 | `eu_search` | `query` | `items`, `total`, `next_offset` |
-| `eu_citation` | `celex`, `article`, `language='EN'` | official article locator + metadata (**text withheld; locator alone remains unverified**) + `estonia_evidence` |
+| `eu_citation` | `celex`, `article`, `language='EN'`, opt. `offset` | official article locator + metadata (**text withheld; locator alone remains unverified**) + `estonia_evidence`, `next_offset` |
 
 ### Envelope, Pagination & Status Discipline
 
@@ -84,7 +84,14 @@ legal_evidence(action, query=None, act_id=None, rt_id=None, paragraph=None,
   `dataset_measure_status`, `territorial_scope`, `events` (`kind`, `date`,
   `partial`, `qualifier`, `article`), and `addressees`; `instrument_kind` may
   appear on `act` (or known `estonia_evidence`) and may be absent when
-  `estonia_evidence` is unknown.
+  `estonia_evidence` is unknown. When `events` or `addressees` are truncated,
+  the server emits `next_offset` and accepts optional `offset` to page the
+  remaining items; never invent applicability from truncated or missing lists.
+- **Registry change checks filter by `rt_id`**: in `LAWYER_SOURCE=arikratt`
+  mode, registry checks query `changes` per distinct tracked `rt_id` (rather
+  than paging the entire national feed), holding a consistent `snapshot_id` /
+  `as_of` across queries; unfiltered `changes` remains available for explicit
+  calls.
 - **EU article locator alone remains unverified**: `eu_citation` withholds
   operative text; neither the locator nor `estonia_evidence` substitutes for
   verified primary operative text, so a locator alone cannot make a claim

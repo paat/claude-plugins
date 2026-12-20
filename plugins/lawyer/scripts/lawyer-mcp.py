@@ -31,10 +31,10 @@ ACTIONS = {
     "search": ({"query"}, {"offset", "limit"}),
     "act": (set(), {"act_id", "rt_id"}),
     "citation": ({"act_id", "paragraph"}, {"section", "point", "offset"}),
-    "changes": (set(), {"since", "offset", "limit"}),
+    "changes": (set(), {"since", "rt_id", "offset", "limit"}),
     "impact": ({"change_id"}, set()),
     "eu_search": ({"query"}, {"language", "offset", "limit"}),
-    "eu_citation": ({"celex", "article"}, {"language"}),
+    "eu_citation": ({"celex", "article"}, {"language", "offset"}),
 }
 _INT_RES = {0: re.compile(r"^(?:0|[1-9][0-9]*)$"), 1: re.compile(r"^[1-9][0-9]*$")}
 _LANG_RE, _BEARER_RE = re.compile(r"^[A-Za-z]{2,3}$"), re.compile(r"Bearer\s+\S+", re.IGNORECASE)
@@ -69,6 +69,13 @@ def _sanitize(text: str, secret: str | None = None, max_len: int = 200) -> str:
 def _normalize_coord(value: str) -> str:
     s = unicodedata.normalize("NFC", value.strip())
     return _SUPERSCRIPT_RUN_RE.sub(lambda m: "^" + m.group(1).translate(_SUPERSCRIPT_MAP), s)
+
+
+def _change_item_matches_rt_id(item: dict[str, Any], target_rt_id: str) -> bool:
+    if item["rt_id"] == target_rt_id:
+        return True
+    redaction_id = item.get("redaction_id")
+    return isinstance(redaction_id, str) and redaction_id == target_rt_id
 
 
 def _coords_match(payload: dict[str, Any], params: dict[str, Any]) -> bool:
@@ -303,10 +310,17 @@ class LawyerMcpClient:
         if action in ("act", "impact", "eu_citation"):
             p = self.call_tool({"action": action, **params})
             st = _check_status(p, action)
+            nxt = p.get("next_offset")
             if (
                 (action == "act" and (st != "available" or not isinstance(p.get("act"), dict)))
                 or (action == "impact" and st not in ("available", "unknown"))
-                or (action == "eu_citation" and st not in EU_CITATION_STATUSES)
+                or (
+                    action == "eu_citation"
+                    and (
+                        st not in EU_CITATION_STATUSES
+                        or (nxt is not None and not (_is_int(nxt) and nxt > params.get("offset", 0)))
+                    )
+                )
             ):
                 raise ClientError(EXIT_ERROR, f"{action}: invalid response shape")
             return p
@@ -396,6 +410,7 @@ class LawyerMcpClient:
                 or not all(
                     isinstance(x, dict)
                     and isinstance(x.get("rt_id"), str) and bool(x["rt_id"].strip())
+                    and ("rt_id" not in params or _change_item_matches_rt_id(x, params["rt_id"]))
                     and (_is_int(x.get("id")) or (isinstance(x.get("id"), str) and bool(x["id"].strip())))
                     for x in items
                 )
@@ -419,11 +434,11 @@ class LawyerMcpClient:
                 else:
                     has_malformed_warnings, malformed_warnings = True, w
             collected.extend(items)
-            if nxt is None or len(collected) >= limit:
+            if nxt is None or len(collected) >= limit or page_idx == MAX_CHANGES_PAGES - 1:
                 if nxt is None and start_off + len(collected) < total:
                     raise ClientError(EXIT_ERROR, "changes: incomplete result reported without next_offset")
-                if page_idx > 0:
-                    first["items"], first["next_offset"] = collected, (None if nxt is None else nxt)
+                first["items"] = collected
+                first["next_offset"] = None if nxt is None else nxt
                 if has_malformed_warnings:
                     first["warnings"] = malformed_warnings
                 elif merged_warnings:

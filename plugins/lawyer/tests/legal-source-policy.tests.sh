@@ -190,6 +190,11 @@ MD
   local agent_ok=1
   [ "$agent_bytes" -le 3392 ] && agent_ok=0
   record "LSP64: agents/lawyer.md stays within 3392-byte budget ($agent_bytes bytes)" "$agent_ok" "got $agent_bytes bytes"
+
+  assert_file_contains "LSP65: agents/lawyer.md restricts built-in tools via disallowedTools" "$agent" 'disallowedTools:'
+  assert_file_contains "LSP66: agents/lawyer.md constrains inherited MCP tools to read-only legal/catalog set" "$agent" 'legal_evidence'
+  assert_file_contains "LSP67: arikratt-legal.md documents changes rt_id server filter" "$ref" 'opt. `rt_id`'
+  assert_file_contains "LSP68: arikratt-legal.md documents eu_citation offset/next_offset pagination" "$ref" 'opt. `offset`'
 }
 
 test_legal_source_policy
