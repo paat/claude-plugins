@@ -55,12 +55,18 @@ Direct `eur-lex.europa.eu` page fetches can return HTTP 202 with an empty body (
 
 - `GET /eurlex/search` — required `q`; optional `doc_type`, `in_force`, `limit`,
   `offset`
-- `GET /eurlex/{celex}` — metadata
+- `GET /eurlex/{celex}` — metadata and `estonia_evidence`
 - `GET /eurlex/{celex}/citation?article=N&language=EN` — optional `paragraph`,
-  `point`. Require `in_force == true`; preserve the returned HTTPS `source_url`.
-  Metadata is not article text.
+  `point`. Require `in_force == true`; preserve the returned HTTPS `source_url`;
+  also returns `estonia_evidence` where available. Metadata is not article text.
 - `GET /eurlex/transpositions` — query `celex`
 - `GET /eurlex/changes`, `GET /eurlex/upcoming`
+
+`estonia_evidence` shares the core fields in [`arikratt-legal.md`](arikratt-legal.md).
+Always use the active backend's precomputed evidence for EU scope; if absent or
+`checked_at` is missing, explicitly report unknown/unchecked — never reconstruct
+from title, `in_force` alone, or absence of links, and never switch backends.
+Distinguish date events (including directive deadlines); Tier A full text is still required.
 
 ## Courts
 
