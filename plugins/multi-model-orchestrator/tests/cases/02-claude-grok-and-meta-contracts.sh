@@ -332,6 +332,8 @@ contains "$META_REFS/leg-liveness.md" '75 (EX_TEMPFAIL)' 'Leg liveness reference
 contains "$META_REFS/leg-liveness.md" '77 (EX_NOPERM)' 'Leg liveness reference names exit 77 auth rule'
 contains "$META_REFS/leg-liveness.md" 'gh pr checks <pr> --watch' 'Leg liveness waits on CI with one gh pr checks --watch'
 contains "$META_REFS/leg-liveness.md" 'never run concurrent `gh run watch`' 'Leg liveness forbids concurrent gh run watch loops'
+contains "$META_REFS/leg-liveness.md" 'required-checks.sh' 'Leg liveness takes the CI verdict from required checks, not the watch exit'
+contains "$META_REFS/leg-liveness.md" 'Retry-After' 'Leg liveness backs off on the secondary-limit 403'
 contains "$META_SKILL" 'Leg and CI waits per' 'Meta skill points reliability rules at leg and CI waits'
 contains "$META_REFS/leg-liveness.md" 'Wait at least 60s' 'Leg liveness reference requires 60s wait before transient retry'
 contains "$META_REFS/leg-liveness.md" 'OPERATOR ACTIONS REQUIRED' 'Leg liveness reference queues auth under operator actions'
