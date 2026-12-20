@@ -224,10 +224,12 @@ class TestAuthTransportAndProtocol(unittest.TestCase):
             self.assertNotIn(FAKE_KEY, ctx.exception.message)
 
     def test_http_status_sse_text_content_and_errors(self) -> None:
-        for status, code in ((302, lm.EXIT_ERROR), (401, lm.EXIT_AUTH), (403, lm.EXIT_AUTH), (429, lm.EXIT_AUTH), (404, lm.EXIT_NOT_FOUND), (503, lm.EXIT_UNAVAILABLE)):
+        for status, code in ((302, lm.EXIT_ERROR), (401, lm.EXIT_AUTH), (403, lm.EXIT_AUTH), (429, lm.EXIT_UNAVAILABLE), (404, lm.EXIT_NOT_FOUND), (503, lm.EXIT_UNAVAILABLE)):
             with self.assertRaises(lm.ClientError) as ctx:
                 lm.decode_mcp_response(lm.HttpResponse(status, "application/json", b"{}"), 1, FAKE_KEY)
             self.assertEqual(ctx.exception.code, code)
+            if status == 429:
+                self.assertIn("rate limited", ctx.exception.message)
 
         payload = _env_fields(status="available", items=[{"id": 1, "rt_id": "100", "title": "Act"}], total=1, next_offset=None)
         self.assertEqual(lm.decode_mcp_response(_sse_resp(payload), 1, FAKE_KEY), payload)
@@ -277,9 +279,13 @@ class TestActionsAndPagination(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertNotIn("language", t_eus_nolang.calls[0]["req"]["params"]["arguments"])
 
-        # search rejects skipping next_offset != offset + len(items)
+        # search/eu_search reject skipping next_offset != offset + len(items) or short page with null next_offset
         bad_search = _env_fields(status="available", items=[{"id": 1, "rt_id": "100", "title": "A"}], total=5, next_offset=3)
         self.assertEqual(_run(["search", "query=seadus"], transport=FakeTransport([_json_resp(bad_search)]))[0], lm.EXIT_ERROR)
+        short_search = _env_fields(status="available", items=[{"id": 1, "rt_id": "100", "title": "A"}], total=5, next_offset=None)
+        self.assertEqual(_run(["search", "query=seadus"], transport=FakeTransport([_json_resp(short_search)]))[0], lm.EXIT_ERROR)
+        short_eu_search = _env_fields(status="available", items=[{"celex": "32016R0679", "title": "GDPR"}], total=5, next_offset=None)
+        self.assertEqual(_run(["eu_search", "query=GDPR"], transport=FakeTransport([_json_resp(short_eu_search)]))[0], lm.EXIT_ERROR)
 
         # eu_citation preserves real estonia_evidence shape including unknown status verbatim
         eu_payload = _env_fields(
@@ -406,6 +412,15 @@ class TestActionsAndPagination(unittest.TestCase):
             (["citation", "act_id=101", "paragraph=3¹", "section=2", "point=2"], {**base, "act_id": 101, "paragraph": "3^1", "section": "1", "point": "2"}),
             (["citation", "act_id=10", "paragraph=1"], {**base, "paragraph": "1", "section": "2"}),
             (["citation", "act_id=10", "paragraph=1"], {**base, "paragraph": "1", "point": "1"}),
+            # Missing or null act_id or requested coordinates must not pass unbound
+            (["citation", "act_id=10", "paragraph=1"], {k: v for k, v in {**base, "paragraph": "1"}.items() if k != "act_id"}),
+            (["citation", "act_id=10", "paragraph=1"], {**base, "act_id": None, "paragraph": "1"}),
+            (["citation", "act_id=10", "paragraph=1"], {**base}),
+            (["citation", "act_id=10", "paragraph=1"], {**base, "paragraph": None}),
+            (["citation", "act_id=10", "paragraph=1", "section=2"], {**base, "paragraph": "1"}),
+            (["citation", "act_id=10", "paragraph=1", "section=2"], {**base, "paragraph": "1", "section": None}),
+            (["citation", "act_id=10", "paragraph=1", "section=2", "point=3"], {**base, "paragraph": "1", "section": "2"}),
+            (["citation", "act_id=10", "paragraph=1", "section=2", "point=3"], {**base, "paragraph": "1", "section": "2", "point": None}),
         ]
         for argv, resp in mismatch_cases:
             with self.subTest(argv=argv, resp=resp):
@@ -472,6 +487,17 @@ class TestActionsAndPagination(unittest.TestCase):
         bad_pag = {**base, "status": "future", "in_force": False, "text_status": "withheld_noncurrent", "text": None, "next_offset": 10}
         self.assertEqual(_run(["citation", "act_id=10", "paragraph=1"], transport=FakeTransport([_json_resp(bad_pag)]))[0], lm.EXIT_ERROR)
 
+        # DEV live MCP contract: status=unavailable + text_status=provision_withheld exits EXIT_UNVERIFIED (6), not EXIT_UNAVAILABLE (3)
+        prov_withheld = _env_fields(
+            status="unavailable", in_force=True, act_id=10, rt_id="rt1", paragraph="1",
+            text_status="provision_withheld", text=None, next_offset=None,
+        )
+        rc, out, err = _run(["citation", "act_id=10", "paragraph=1"], transport=FakeTransport([_json_resp(prov_withheld)]))
+        self.assertEqual(rc, lm.EXIT_UNVERIFIED)
+        self.assertEqual(out, "")
+        self.assertIn("provision_withheld", err)
+        self.assertNotIn("service unavailable", err)
+
     def test_changes_aggregates_in_25_item_pages_and_enforces_strict_contract(self) -> None:
         def _mk_items(start: int, count: int) -> list[dict[str, Any]]:
             return [
@@ -524,6 +550,36 @@ class TestActionsAndPagination(unittest.TestCase):
                     _json_resp({**_env_fields(status="available", items=[c2], total=2, next_offset=None), **drift}, rpc_id=2),
                 ])
                 self.assertEqual(_run(["changes", "since=2026-07-01T00:00:00Z", "limit=10"], transport=t_drift)[0], lm.EXIT_ERROR)
+
+        # Preserves warnings from later pages (both list and malformed non-list warnings)
+        t_warn = FakeTransport([
+            _json_resp(_env_fields(status="available", items=[c1], total=2, next_offset=1, warnings=[]), rpc_id=1),
+            _json_resp(_env_fields(status="available", items=[c2], total=2, next_offset=None, warnings=["late warning"]), rpc_id=2),
+        ])
+        rc, out, _ = _run(["changes", "since=2026-07-01T00:00:00Z", "limit=10"], transport=t_warn)
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["warnings"], ["late warning"])
+
+        t_bad_warn = FakeTransport([
+            _json_resp(_env_fields(status="available", items=[c1], total=2, next_offset=1, warnings=[]), rpc_id=1),
+            _json_resp(_env_fields(status="available", items=[c2], total=2, next_offset=None, warnings="malformed-warning"), rpc_id=2),
+        ])
+        rc, out, _ = _run(["changes", "since=2026-07-01T00:00:00Z", "limit=10"], transport=t_bad_warn)
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["warnings"], "malformed-warning")
+
+        # Rejects malformed change-event identities (missing/non-string/empty rt_id or missing/bool/empty id)
+        for bad_item in (
+            {"id": 1, "change_type": "amended"},
+            {"id": 1, "rt_id": 12345, "change_type": "amended"},
+            {"id": 1, "rt_id": "   ", "change_type": "amended"},
+            {"rt_id": "r1", "change_type": "amended"},
+            {"id": True, "rt_id": "r1", "change_type": "amended"},
+            {"id": "", "rt_id": "r1", "change_type": "amended"},
+        ):
+            with self.subTest(bad_item=bad_item):
+                bad_ev_payload = _env_fields(status="available", items=[bad_item], total=1, next_offset=None)
+                self.assertEqual(_run(["changes", "since=2026-07-01T00:00:00Z", "limit=10"], transport=FakeTransport([_json_resp(bad_ev_payload)]))[0], lm.EXIT_ERROR)
 
 
 if __name__ == "__main__":

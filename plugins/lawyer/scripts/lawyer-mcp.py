@@ -72,22 +72,22 @@ def _normalize_coord(value: str) -> str:
 
 
 def _coords_match(payload: dict[str, Any], params: dict[str, Any]) -> bool:
-    if "act_id" in payload and payload["act_id"] is not None:
-        if not (_is_int(payload["act_id"]) and payload["act_id"] == params["act_id"]):
-            return False
+    if not (_is_int(payload.get("act_id")) and payload["act_id"] == params["act_id"]):
+        return False
     for key in ("paragraph", "section", "point"):
         val = payload.get(key)
-        if val is None:
-            continue
-        if not isinstance(val, str):
-            return False
         if key in params:
-            if _normalize_coord(val) != _normalize_coord(params[key]):
+            if not (isinstance(val, str) and val.strip()) or _normalize_coord(val) != _normalize_coord(params[key]):
                 return False
-        elif key == "section" and "point" in params:
-            continue
-        elif val.strip():
-            return False
+        else:
+            if val is None:
+                continue
+            if not isinstance(val, str):
+                return False
+            if key == "section" and "point" in params:
+                continue
+            if val.strip():
+                return False
     return True
 
 
@@ -176,8 +176,9 @@ def decode_mcp_response(resp: HttpResponse, expected_id: int, secret: str | None
         raise ClientError(EXIT_ERROR, "MCP response exceeded byte limit")
     s = resp.status
     if s != 200:
-        code = EXIT_AUTH if s in (401, 403, 429) else EXIT_NOT_FOUND if s == 404 else EXIT_UNAVAILABLE if 500 <= s < 600 else EXIT_ERROR
-        raise ClientError(code, f"MCP HTTP {s}" + (" (redirect refused)" if 300 <= s < 400 else ""))
+        code = EXIT_AUTH if s in (401, 403) else EXIT_NOT_FOUND if s == 404 else EXIT_UNAVAILABLE if (s == 429 or 500 <= s < 600) else EXIT_ERROR
+        note = " (rate limited)" if s == 429 else " (redirect refused)" if 300 <= s < 400 else ""
+        raise ClientError(code, f"MCP HTTP {s}{note}")
     try:
         body_text = resp.body.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -241,6 +242,8 @@ def _check_status(p: dict[str, Any], action: str) -> str:
     if not isinstance(st, str) or not st:
         raise ClientError(EXIT_ERROR, f"{action}: missing status")
     if st == "unavailable":
+        if action == "citation" and p.get("text_status") == "provision_withheld":
+            raise ClientError(EXIT_UNVERIFIED, "withheld: citation text withheld by source (provision_withheld)")
         raise ClientError(EXIT_UNAVAILABLE, f"unavailable: {action} service unavailable")
     if st == "not_found":
         raise ClientError(EXIT_NOT_FOUND, f"not_found: {action} returned no match")
@@ -293,6 +296,7 @@ class LawyerMcpClient:
                 or not all(isinstance(x, dict) for x in items)
                 or not (_is_int(total) and total >= 0)
                 or (nxt is not None and not (_is_int(nxt) and len(items) > 0 and nxt == start_off + len(items)))
+                or (nxt is None and start_off + len(items) < total)
             ):
                 raise ClientError(EXIT_ERROR, f"{action}: invalid response shape")
             return p
@@ -332,7 +336,7 @@ class LawyerMcpClient:
             )
             if (
                 st not in CITATION_STATUSES
-                or (isinstance(text_status, str) and text_status.startswith("withheld") and not is_noncurrent_withheld)
+                or (isinstance(text_status, str) and (text_status.startswith("withheld") or text_status == "provision_withheld") and not is_noncurrent_withheld)
                 or (st != "unknown" and not isinstance(in_force, bool))
                 or (st == "unknown" and in_force is not None and not isinstance(in_force, bool))
                 or (st != "unknown" and not is_noncurrent_withheld and not isinstance(text, str))
@@ -379,6 +383,8 @@ class LawyerMcpClient:
     def _resolve_changes(self, params: dict[str, Any]) -> dict[str, Any]:
         deadline, start_off, limit = self._clock() + TOTAL_TIMEOUT, params.get("offset", 0), params.get("limit", 10)
         offset, collected, first = start_off, [], None
+        merged_warnings: list[Any] = []
+        has_malformed_warnings, malformed_warnings = False, None
         for page_idx in range(MAX_CHANGES_PAGES):
             rem = limit - len(collected)
             page_limit = min(rem, MAX_CHANGES_PAGE_LIMIT)
@@ -387,30 +393,41 @@ class LawyerMcpClient:
             if (
                 _check_status(p, "changes") != "available"
                 or not isinstance(items, list)
-                or not all(isinstance(x, dict) for x in items)
+                or not all(
+                    isinstance(x, dict)
+                    and isinstance(x.get("rt_id"), str) and bool(x["rt_id"].strip())
+                    and (_is_int(x.get("id")) or (isinstance(x.get("id"), str) and bool(x["id"].strip())))
+                    for x in items
+                )
                 or len(items) > page_limit
                 or not (_is_int(total) and total >= 0)
                 or not (isinstance(snapshot_id, str) and snapshot_id.strip())
                 or not (isinstance(as_of, str) and as_of.strip())
                 or (nxt is not None and not (_is_int(nxt) and len(items) > 0 and nxt == offset + len(items)))
             ):
-                raise ClientError(EXIT_ERROR, "changes: invalid response shape, pagination, or missing snapshot_id/as_of")
+                raise ClientError(EXIT_ERROR, "changes: invalid response shape, event identity, pagination, or missing snapshot_id/as_of")
             if first is None:
                 first = dict(p)
             elif snapshot_id != first["snapshot_id"] or as_of != first["as_of"] or total != first["total"]:
                 raise ClientError(EXIT_ERROR, "changes: snapshot_id, as_of, or total changed during pagination")
             if p.get("partial") is True:
                 first["partial"] = True
+            w = p.get("warnings")
+            if w is not None:
+                if isinstance(w, list):
+                    merged_warnings.extend(w)
+                else:
+                    has_malformed_warnings, malformed_warnings = True, w
             collected.extend(items)
-            if nxt is None:
-                if start_off + len(collected) < total:
+            if nxt is None or len(collected) >= limit:
+                if nxt is None and start_off + len(collected) < total:
                     raise ClientError(EXIT_ERROR, "changes: incomplete result reported without next_offset")
                 if page_idx > 0:
-                    first["items"], first["next_offset"] = collected, None
-                return first
-            if len(collected) >= limit:
-                if page_idx > 0:
-                    first["items"], first["next_offset"] = collected, nxt
+                    first["items"], first["next_offset"] = collected, (None if nxt is None else nxt)
+                if has_malformed_warnings:
+                    first["warnings"] = malformed_warnings
+                elif merged_warnings:
+                    first["warnings"] = merged_warnings
                 return first
             offset = nxt
         raise ClientError(EXIT_ERROR, "changes: exceeded maximum page limit without completion")
