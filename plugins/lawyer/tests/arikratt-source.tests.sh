@@ -64,36 +64,154 @@ if action == "search":
     print(json.dumps({"status": "available", "items": [{"id": 42, "rt_id": "12345", "title": "Test Seadus"}], "total": 1, "next_offset": None}))
     sys.exit(0)
 
-if action == "act" and params.get("act_id") in ("42", "43"):
+if action == "act":
     if os.environ.get("MCP_ACT_FAIL") == "1":
         print("unavailable: act service unavailable", file=sys.stderr)
         sys.exit(3)
+    # RT family 130062026010: act 101 current (2026-01-01) + act 102 future redaction 130062027010 (2027-01-01)
+    if params.get("act_id") == "101" or params.get("rt_id") == "130062026010":
+        print(json.dumps({
+            "status": "available",
+            "act": {
+                "id": 101,
+                "rt_id": "130062026010",
+                "redaction_id": "130062026010",
+                "title": "Tuleviku Seadus",
+                "act_type": "seadus",
+                "valid_from": "2026-01-01",
+            },
+            "next_offset": None,
+        }))
+        sys.exit(0)
+    if params.get("act_id") == "102" or params.get("rt_id") == "130062027010":
+        fmode = os.environ.get("MCP_FUTURE_ACT_MODE", "ok")
+        if fmode == "not_found":
+            print("not_found: act returned no match", file=sys.stderr)
+            sys.exit(4)
+        if fmode == "wrong_redaction":
+            print(json.dumps({
+                "status": "available",
+                "act": {
+                    "id": 101,
+                    "rt_id": "130062026010",
+                    "redaction_id": "130062026010",
+                    "title": "Tuleviku Seadus",
+                    "act_type": "seadus",
+                    "valid_from": "2026-01-01",
+                },
+                "next_offset": None,
+            }))
+            sys.exit(0)
+        if fmode == "wrong_family":
+            print(json.dumps({
+                "status": "available",
+                "act": {
+                    "id": 102,
+                    "rt_id": "999999999999",
+                    "redaction_id": "130062027010",
+                    "title": "Vale Pere Seadus",
+                    "act_type": "seadus",
+                    "valid_from": "2027-01-01",
+                },
+                "next_offset": None,
+            }))
+            sys.exit(0)
+        print(json.dumps({
+            "status": "available",
+            "act": {
+                "id": 102,
+                "rt_id": "130062026010",
+                "redaction_id": "130062027010",
+                "title": "Tuleviku Seadus",
+                "act_type": "seadus",
+                "valid_from": os.environ.get("MCP_FUTURE_ACT_VALID_FROM", "2027-01-01"),
+            },
+            "next_offset": None,
+        }))
+        sys.exit(0)
+    red_to_rt = {"12345001": "12345", "12345200": "12345", "12345999": "12345"}
+    if params.get("act_id") in ("42", "43", "99") or params.get("rt_id") in ("12345", "67890", "99999") or params.get("rt_id") in red_to_rt:
+        rt_to_id = {"12345": 42, "67890": 43, "99999": 99}
+        id_to_rt = {42: "12345", 43: "67890", 99: "99999"}
+        if os.environ.get("MCP_ALT_CATALOG") == "1":
+            # Catalog where act_id=42 belongs to a different act (99999) and rt_id=12345 has act_id=99.
+            rt_to_id = {"12345": 99, "99999": 42, "67890": 43}
+            id_to_rt = {42: "99999", 99: "12345", 43: "67890"}
+        if "act_id" in params:
+            aid = int(params["act_id"])
+            default_rt = id_to_rt[aid]
+            red_id = f"{default_rt}001"
+        else:
+            req_rt = params["rt_id"]
+            default_rt = red_to_rt.get(req_rt, req_rt)
+            aid = rt_to_id[default_rt]
+            red_id = req_rt if req_rt in red_to_rt else f"{default_rt}001"
+        act_obj = {
+            "id": int(os.environ.get("MCP_ACT_ID_OVERRIDE", str(aid))),
+            "rt_id": os.environ.get("MCP_ACT_RT_ID_OVERRIDE", default_rt),
+            "redaction_id": red_id,
+            "title": "Test Seadus" if default_rt == "12345" else ("Teine Seadus" if default_rt == "67890" else "Muu Seadus"),
+            "act_type": "seadus",
+        }
+        if os.environ.get("MCP_ACT_VALID_FROM"):
+            act_obj["valid_from"] = os.environ["MCP_ACT_VALID_FROM"]
+        print(json.dumps({"status": "available", "act": act_obj, "next_offset": None}))
+        sys.exit(0)
+
+if action == "citation" and params.get("act_id") in ("101", "102") and params.get("paragraph"):
     aid = int(params["act_id"])
-    default_rt = "12345" if aid == 42 else "67890"
-    act_obj = {
-        "id": int(os.environ.get("MCP_ACT_ID_OVERRIDE", str(aid))),
-        "rt_id": os.environ.get("MCP_ACT_RT_ID_OVERRIDE", default_rt),
-        "title": "Test Seadus" if aid == 42 else "Teine Seadus",
-        "act_type": "seadus",
-    }
-    if os.environ.get("MCP_ACT_VALID_FROM"):
-        act_obj["valid_from"] = os.environ["MCP_ACT_VALID_FROM"]
-    print(json.dumps({"status": "available", "act": act_obj, "next_offset": None}))
+    if aid == 101:
+        print(json.dumps({
+            "act_id": 101,
+            "rt_id": "130062026010",
+            "paragraph": params["paragraph"],
+            "section": params.get("section", ""),
+            "point": params.get("point", ""),
+            "status": "valid",
+            "in_force": True,
+            "text": "Current 2026 clause.",
+            "url": "https://www.riigiteataja.ee/akt/130062026010",
+            "valid_from": "2026-01-01",
+            "redaction_id": "130062026010",
+            "snapshot_id": "s1",
+            "as_of": "2026-12-20T10:00:00Z",
+        }))
+        sys.exit(0)
+    print(json.dumps({
+        "act_id": 102,
+        "rt_id": "130062026010",
+        "paragraph": params["paragraph"],
+        "section": params.get("section", ""),
+        "point": params.get("point", ""),
+        "status": "future",
+        "in_force": False,
+        "text": "Future 2027 clause.",
+        "url": "https://www.riigiteataja.ee/akt/130062027010",
+        "valid_from": os.environ.get("MCP_FUTURE_ACT_VALID_FROM", "2027-01-01"),
+        "redaction_id": "130062027010",
+        "snapshot_id": "s1",
+        "as_of": "2026-12-20T10:00:00Z",
+    }))
     sys.exit(0)
 
-if action == "citation" and params.get("act_id") in ("42", "43") and params.get("paragraph"):
+if action == "citation" and params.get("act_id") in ("42", "43", "99") and params.get("paragraph"):
     if os.environ.get("MCP_CITE_UNVERIFIED") == "1":
         print("withheld: citation text withheld", file=sys.stderr)
         sys.exit(6)
     aid = int(params["act_id"])
-    rt = "12345" if aid == 42 else "67890"
+    id_to_rt = {42: "12345", 43: "67890", 99: "99999"}
+    if os.environ.get("MCP_ALT_CATALOG") == "1":
+        id_to_rt = {42: "99999", 99: "12345", 43: "67890"}
+    rt = os.environ.get("MCP_CITE_RT_ID_OVERRIDE", id_to_rt[aid])
     status = os.environ.get("MCP_CITE_STATUS", "valid")
     in_force = os.environ.get("MCP_CITE_IN_FORCE", "true").lower() == "true"
-    text = None if os.environ.get("MCP_CITE_NULL_TEXT") == "1" else os.environ.get("MCP_CITE_TEXT", "Sample clause text.")
+    default_text = "Wrong act text." if (os.environ.get("MCP_ALT_CATALOG") == "1" and aid == 42) else "Sample clause text."
+    text = None if os.environ.get("MCP_CITE_NULL_TEXT") == "1" else os.environ.get("MCP_CITE_TEXT", default_text)
     valid_from = os.environ.get("MCP_CITE_VALID_FROM", "2026-01-01")
     redaction_id = os.environ.get("MCP_CITE_REDACTION_ID", f"{rt}001")
     print(json.dumps({
         "act_id": aid,
+        "rt_id": rt,
         "paragraph": params["paragraph"],
         "section": params.get("section", ""),
         "point": params.get("point", ""),
@@ -127,6 +245,17 @@ if action == "changes":
     }
     if mode == "warnings" or (mode == "multi_warn_second" and req_rt == "67890"):
         resp["warnings"] = ["incomplete"]
+    elif mode == "source_dedup_id7":
+        if req_rt == "12345":
+            resp["items"] = [{
+                "id": 7,
+                "rt_id": "12345",
+                "change_type": "amendment",
+                "description": "Arikratt amendment event 7",
+                "detected_at": "2026-12-20T09:00:00Z",
+                "effective_date": "2027-01-01",
+            }]
+            resp["total"] = 1
     elif mode == "alias_match":
         if req_rt in ("153569", "153569001"):
             resp["items"] = [{
@@ -175,6 +304,22 @@ if action == "changes":
                 resp["warnings"] = ["late-batch-warning"]
             if mode == "paginated_drift":
                 resp["snapshot_id"] = "s2-drifted"
+    elif mode == "paginated_dup_batch":
+        off = int(params.get("offset", "0"))
+        ev_rt = req_rt or "12345"
+        if off == 0:
+            resp["items"] = [
+                {"id": i, "rt_id": ev_rt, "change_type": "amended", "act_title": "Test Seadus", "detected_at": "2026-12-18T00:00:00Z", "domains": []}
+                for i in range(1, 501)
+            ]
+            resp["total"] = 501
+            resp["next_offset"] = 500
+        else:
+            resp["items"] = [
+                {"id": 500, "rt_id": ev_rt, "change_type": "amended", "act_title": "Test Seadus", "detected_at": "2026-12-18T00:00:00Z", "domains": []}
+            ]
+            resp["total"] = 501
+            resp["next_offset"] = None
     elif mode == "paginated":
         off = int(params.get("offset", "0"))
         ev_rt = req_rt or "12345"
@@ -342,7 +487,7 @@ assert_json_field "MCP22f: ack updates redaktsioon_date from MCP valid_from" "$m
 assert_json_field "MCP22g: ack updates redaktsioon_id from MCP redaction_id" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].redaktsioon_id' "12345100"
 
 # fixplan-collect fetches citation + impact via direct MCP actions, and reports impact gaps
-jq '.entries["test-law"].needs_review = true | .entries["test-law"].change = {feed_event_id: 77, type: "amendment", summary: "Changed", effective_date: null}' \
+jq '.entries["test-law"].needs_review = true | .entries["test-law"].change = {feed_event_id: 77, feed_source: "arikratt", type: "amendment", summary: "Changed", effective_date: null}' \
   "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
 mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
 git -C "$mcp_proj" init -q
@@ -379,7 +524,7 @@ rm -rf "$mcp_fp_tmp"
 # 4. Feed cursor protection in lawyer-check.sh (partial coverage descriptor allowed,
 #    ceiling at as_of, no backward movement, no legacy saturated lifecycle shortcut,
 #    first-time 90d limit message, and lifecycle vs unknown null-text distinction)
-jq '.entries["test-law"].needs_review = false | .entries["test-law"].change = null | .last_feed_check_at = "2026-12-10T00:00:00Z"' \
+jq '.entries["test-law"].needs_review = false | .entries["test-law"].change = null | .last_feed_check_at = "2026-12-10T00:00:00Z" | .last_feed_check_source = "arikratt"' \
   "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
 mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
 
@@ -532,8 +677,8 @@ jq '.entries["test-law"].needs_review = false | .entries["test-law"].change = nu
   "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
 mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
 
-# 4g1. Unavailable / missing valid_from / mismatched id or rt_id fails incomplete without modifying entry
-for fe_case in "fail|MCP_ACT_FAIL=1" "missing_valid_from|" "id_mismatch|MCP_ACT_ID_OVERRIDE=99 MCP_ACT_VALID_FROM=2999-08-01" "rt_mismatch|MCP_ACT_RT_ID_OVERRIDE=99999 MCP_ACT_VALID_FROM=2999-08-01"; do
+# 4g1. Unavailable / missing valid_from / invalid id or mismatched rt_id fails incomplete without modifying entry
+for fe_case in "fail|MCP_ACT_FAIL=1" "missing_valid_from|" "invalid_id|MCP_ACT_ID_OVERRIDE=0 MCP_ACT_VALID_FROM=2999-08-01" "rt_mismatch|MCP_ACT_RT_ID_OVERRIDE=99999 MCP_ACT_VALID_FROM=2999-08-01"; do
   fe_name="${fe_case%%|*}"
   fe_env="${fe_case#*|}"
   mcp_reset_logs; mcp_ec=0
@@ -555,7 +700,7 @@ mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn
   MCP_FEED_AS_OF="2026-12-18T13:00:00Z" MCP_ACT_VALID_FROM="2999-08-01" \
   bash "$mcp_scripts/lawyer-check.sh" 2>&1) || mcp_ec=$?
 assert_exit_code "MCP33t: future effective date check succeeds via MCP act" "$mcp_ec" 0
-assert_output_contains "MCP33u: future check calls native MCP act with stored act_id" "$(cat "$mcp_root/calls.log")" "act act_id=42"
+assert_output_contains "MCP33u: future check calls native MCP act with tracked redaction_id" "$(cat "$mcp_root/calls.log")" "act rt_id=12345200"
 assert_json_field "MCP33v: postponement flags needs_review" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].needs_review' "true"
 assert_json_field "MCP33w: postponement sets change.type" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].change.type' "postponement"
 assert_json_field "MCP33x: postponement updates expected_effective_date from act.valid_from" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].expected_effective_date' "2999-08-01"
@@ -572,11 +717,11 @@ mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.j
 # Same date -> stays unflagged, calls MCP act, rc 0, zero curl
 mcp_reset_logs; mcp_ec=0
 (cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
-  MCP_CITE_STATUS="future" MCP_CITE_IN_FORCE="false" MCP_CITE_NULL_TEXT="1" \
+  MCP_CITE_STATUS="future" MCP_CITE_IN_FORCE="false" MCP_CITE_NULL_TEXT="1" MCP_CITE_REDACTION_ID="12345200" \
   MCP_FEED_AS_OF="2026-12-18T14:00:00Z" MCP_ACT_VALID_FROM="2999-05-01" \
   bash "$mcp_scripts/lawyer-check.sh" >/dev/null 2>&1) || mcp_ec=$?
 assert_exit_code "MCP33z1: tracked future act with unchanged valid_from exits 0" "$mcp_ec" 0
-assert_output_contains "MCP33z2: tracked future act queries native MCP act" "$(cat "$mcp_root/calls.log")" "act act_id=42"
+assert_output_contains "MCP33z2: tracked future act queries native MCP act with tracked redaction_id" "$(cat "$mcp_root/calls.log")" "act rt_id=12345200"
 assert_json_field "MCP33z3: unchanged future date stays unflagged (no false lifecycle alert)" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].needs_review' "false"
 assert_json_field "MCP33z4: unchanged future date keeps expected_effective_date" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].expected_effective_date' "2999-05-01"
 assert_equals "MCP33z5: tracked future act check makes zero curl calls" "$(wc -l < "$mcp_root/curl.log" | tr -d ' ')" "0"
@@ -584,7 +729,7 @@ assert_equals "MCP33z5: tracked future act check makes zero curl calls" "$(wc -l
 # Failed act lookup on tracked future act -> incomplete (rc 1), stays unflagged
 mcp_reset_logs; mcp_ec=0
 (cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
-  MCP_CITE_STATUS="future" MCP_CITE_IN_FORCE="false" MCP_CITE_NULL_TEXT="1" \
+  MCP_CITE_STATUS="future" MCP_CITE_IN_FORCE="false" MCP_CITE_NULL_TEXT="1" MCP_CITE_REDACTION_ID="12345200" \
   MCP_FEED_AS_OF="2026-12-18T14:05:00Z" MCP_ACT_FAIL="1" \
   bash "$mcp_scripts/lawyer-check.sh" >/dev/null 2>&1) || mcp_ec=$?
 assert_exit_code "MCP33z6: tracked future act with failed MCP act exits 1" "$mcp_ec" 1
@@ -594,7 +739,7 @@ assert_equals "MCP33z8: failed tracked future act check makes zero curl calls" "
 # Accelerated date -> acceleration flag
 mcp_reset_logs; mcp_ec=0
 (cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
-  MCP_CITE_STATUS="future" MCP_CITE_IN_FORCE="false" MCP_CITE_NULL_TEXT="1" \
+  MCP_CITE_STATUS="future" MCP_CITE_IN_FORCE="false" MCP_CITE_NULL_TEXT="1" MCP_CITE_REDACTION_ID="12345200" \
   MCP_FEED_AS_OF="2026-12-18T14:10:00Z" MCP_ACT_VALID_FROM="2999-02-01" \
   bash "$mcp_scripts/lawyer-check.sh" >/dev/null 2>&1) || mcp_ec=$?
 assert_exit_code "MCP33z9: tracked future act acceleration exits 0" "$mcp_ec" 0
@@ -607,7 +752,7 @@ jq '.entries["test-law"].needs_review = false | .entries["test-law"].change = nu
 mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
 mcp_reset_logs; mcp_ec=0
 (cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
-  MCP_CITE_STATUS="future" MCP_CITE_IN_FORCE="false" MCP_CITE_NULL_TEXT="1" \
+  MCP_CITE_STATUS="future" MCP_CITE_IN_FORCE="false" MCP_CITE_NULL_TEXT="1" MCP_CITE_REDACTION_ID="12345200" \
   MCP_FEED_AS_OF="2026-12-18T14:15:00Z" MCP_ACT_VALID_FROM="2999-09-01" \
   bash "$mcp_scripts/lawyer-check.sh" >/dev/null 2>&1) || mcp_ec=$?
 assert_exit_code "MCP33z12: tracked future act postponement exits 0" "$mcp_ec" 0
@@ -620,7 +765,7 @@ jq '.entries["test-law"].needs_review = false | .entries["test-law"].change = nu
 mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
 mcp_reset_logs; mcp_ec=0
 (cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
-  MCP_CITE_STATUS="repealed" MCP_CITE_IN_FORCE="false" MCP_CITE_NULL_TEXT="1" \
+  MCP_CITE_STATUS="repealed" MCP_CITE_IN_FORCE="false" MCP_CITE_NULL_TEXT="1" MCP_CITE_REDACTION_ID="12345200" \
   MCP_FEED_AS_OF="2026-12-18T14:20:00Z" MCP_ACT_VALID_FROM="2999-09-01" \
   bash "$mcp_scripts/lawyer-check.sh" >/dev/null 2>&1) || mcp_ec=$?
 assert_exit_code "MCP33z15: repealed act with expected_effective_date exits 0" "$mcp_ec" 0
@@ -669,6 +814,249 @@ jq 'del(.entries["alias-redaction"], .entries["alias-canonical"]) | .entries["te
   "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
 mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
 rm -f "$mcp_proj/.startup/laws/alias-redaction.txt" "$mcp_proj/.startup/laws/alias-canonical.txt"
+
+# 4k. Cross-catalog ack regression (tribunal T-001): registry has act_id=42/rt_id=12345 from another
+# catalog, while active MCP catalog maps act_id=42 -> rt_id=99999 and rt_id=12345 -> act_id=99.
+jq '.entries["test-law"].act_id = 42 | .entries["test-law"].rt_id = "12345" | .entries["test-law"].needs_review = true | .entries["test-law"].change = {"type":"amended"}' \
+  "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
+printf 'Original baseline text.\n' > "$mcp_proj/.startup/laws/test-law.txt"
+# First: citation returning conflicting rt_id must refuse ack and preserve snapshot + needs_review
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-ack-key" \
+  MCP_ALT_CATALOG=1 MCP_CITE_RT_ID_OVERRIDE="99999" MCP_CITE_TEXT="Wrong act text." \
+  bash "$mcp_scripts/lawyer-ack.sh" test-law 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ab1: ack refuses citation with mismatched rt_id" "$mcp_ec" 1
+assert_json_field "MCP33ab2: mismatched citation rt_id keeps needs_review=true" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].needs_review' "true"
+assert_equals "MCP33ab3: mismatched citation rt_id leaves snapshot untouched" "$(cat "$mcp_proj/.startup/laws/test-law.txt")" "Original baseline text."
+# Second: active catalog resolves rt_id=12345 -> act_id=99 and acks the right act
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-ack-key" \
+  MCP_ALT_CATALOG=1 MCP_CITE_TEXT="Resolved right-act text." MCP_CITE_REDACTION_ID="12345999" \
+  bash "$mcp_scripts/lawyer-ack.sh" test-law 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ab4: ack resolves active catalog act_id from rt_id" "$mcp_ec" 0
+assert_output_contains "MCP33ab5: ack queries citation with resolved act_id=99 (not stale 42)" "$(cat "$mcp_root/calls.log")" "citation act_id=99 paragraph=1¹ section=2² point=3³"
+assert_json_field "MCP33ab6: ack updates registry act_id to resolved 99" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].act_id' "99"
+assert_json_field "MCP33ab7: ack clears needs_review after verified rt_id match" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].needs_review' "false"
+assert_equals "MCP33ab8: ack writes verified act text to snapshot" "$(cat "$mcp_proj/.startup/laws/test-law.txt")" "Resolved right-act text."
+jq '.entries["test-law"].act_id = 42' "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
+
+# 4k2. Cross-catalog check & fixplan regression (tribunal T-001): check and fixplan resolve rt_id=12345 -> act_id=99
+jq '.entries["test-law"].act_id = 42 | .entries["test-law"].rt_id = "12345" | .entries["test-law"].needs_review = false | .entries["test-law"].change = null | .entries["test-law"].redaktsioon_id = "12345999" | .entries["test-law"].expected_effective_date = "2999-05-01" | .last_feed_check_at = "2026-12-18T00:00:00Z" | .last_feed_check_source = "arikratt"' \
+  "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
+printf 'Resolved right-act text.\n' > "$mcp_proj/.startup/laws/test-law.txt"
+mcp_reset_logs; mcp_ec=0
+(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
+  MCP_ALT_CATALOG=1 MCP_CITE_TEXT="Resolved right-act text." MCP_CITE_REDACTION_ID="12345999" \
+  MCP_ACT_VALID_FROM="2999-05-01" MCP_FEED_AS_OF="2026-12-19T00:00:00Z" \
+  bash "$mcp_scripts/lawyer-check.sh" >/dev/null 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ac1: check resolves active catalog act_id from rt_id" "$mcp_ec" 0
+assert_output_contains "MCP33ac2: check queries citation with resolved act_id=99" "$(cat "$mcp_root/calls.log")" "citation act_id=99 paragraph=1¹ section=2² point=3³"
+assert_output_not_contains "MCP33ac3: check never queries citation with stale act_id=42" "$(cat "$mcp_root/calls.log")" "citation act_id=42"
+jq '.entries["test-law"].needs_review = true | .entries["test-law"].expected_effective_date = null | .entries["test-law"].change = {feed_event_id: 77, feed_source: "arikratt", type: "amendment", summary: "Changed", effective_date: null}' \
+  "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
+mcp_fp_alt=$(mktemp -d)
+mcp_reset_logs; mcp_ec=0
+(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-fp-key" \
+  MCP_ALT_CATALOG=1 MCP_CITE_TEXT="Updated right-act text." \
+  bash "$mcp_scripts/lawyer-fixplan-collect.sh" "$mcp_fp_alt" >/dev/null 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ac4: fixplan resolves active catalog act_id from rt_id" "$mcp_ec" 0
+assert_output_contains "MCP33ac5: fixplan queries citation with resolved act_id=99" "$(cat "$mcp_root/calls.log")" "citation act_id=99 paragraph=1¹ section=2² point=3³"
+assert_output_not_contains "MCP33ac6: fixplan never queries citation with stale act_id=42" "$(cat "$mcp_root/calls.log")" "citation act_id=42"
+assert_json_field "MCP33ac7: fixplan captures verified right-act text" "$mcp_fp_alt/test-law.json" '.new_text' "Updated right-act text."
+rm -rf "$mcp_fp_alt"
+
+# 4l. Backend switch & legacy cursor reset (tribunal T-002)
+jq '.entries["test-law"].needs_review = false | .entries["test-law"].change = null | .last_feed_check_at = "2026-12-19T00:00:00Z" | .last_feed_check_source = "datalake:https://datalake.r-53.com"' \
+  "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
+mcp_reset_logs; mcp_ec=0
+(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
+  MCP_CITE_TEXT="Resolved right-act text." MCP_CITE_REDACTION_ID="12345999" \
+  MCP_FEED_AS_OF="2026-12-18T10:00:00Z" \
+  bash "$mcp_scripts/lawyer-check.sh" >/dev/null 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ad1: backend switch resets cursor and succeeds even if new as_of < old datalake cursor" "$mcp_ec" 0
+assert_output_not_contains "MCP33ad2: backend switch does not send previous datalake cursor as since" "$(cat "$mcp_root/calls.log")" "since=2026-12-19T00:00:00Z"
+assert_json_field "MCP33ad3: backend switch updates last_feed_check_at to new feed as_of" "$mcp_proj/.startup/law-registry.json" '.last_feed_check_at' "2026-12-18T10:00:00Z"
+assert_json_field "MCP33ad4: backend switch records last_feed_check_source=arikratt" "$mcp_proj/.startup/law-registry.json" '.last_feed_check_source' "arikratt"
+
+# Legacy cursor without last_feed_check_source also replays lookback
+jq 'del(.last_feed_check_source) | .last_feed_check_at = "2026-12-19T00:00:00Z"' \
+  "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
+mcp_reset_logs; mcp_ec=0
+(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
+  MCP_CITE_TEXT="Resolved right-act text." MCP_CITE_REDACTION_ID="12345999" \
+  MCP_FEED_AS_OF="2026-12-18T11:00:00Z" \
+  bash "$mcp_scripts/lawyer-check.sh" >/dev/null 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ad5: legacy cursor without source replays lookback cleanly" "$mcp_ec" 0
+assert_output_not_contains "MCP33ad6: legacy cursor without source is not sent as since" "$(cat "$mcp_root/calls.log")" "since=2026-12-19T00:00:00Z"
+assert_json_field "MCP33ad7: legacy check records last_feed_check_source=arikratt" "$mcp_proj/.startup/law-registry.json" '.last_feed_check_source' "arikratt"
+
+# 4m. Duplicate event ID across CLI batches fails closed and holds cursor (tribunal T-003)
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
+  MCP_CITE_TEXT="Resolved right-act text." MCP_CITE_REDACTION_ID="12345999" \
+  MCP_FEED_MODE="paginated_dup_batch" MCP_FEED_AS_OF="2026-12-19T00:00:00Z" \
+  bash "$mcp_scripts/lawyer-check.sh" 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ae1: duplicate event id across batches fails incomplete" "$mcp_ec" 1
+assert_output_contains "MCP33ae2: duplicate event id emits warning" "$mcp_out" "duplicate event id"
+assert_json_field "MCP33ae3: duplicate event id holds cursor" "$mcp_proj/.startup/law-registry.json" '.last_feed_check_at' "2026-12-18T11:00:00Z"
+
+# 4n. Fixplan skips impact when event feed_source is unknown or mismatched (tribunal T-004)
+for fp_orig_case in "unknown|del(.entries[\"test-law\"].change.feed_source)" "mismatch|.entries[\"test-law\"].change.feed_source = \"datalake:https://datalake.r-53.com\""; do
+  fp_orig_name="${fp_orig_case%%|*}"
+  fp_orig_jq="${fp_orig_case#*|}"
+  jq ".entries[\"test-law\"].needs_review = true | .entries[\"test-law\"].change = {feed_event_id: 77, type: \"amendment\", summary: \"From other feed\", effective_date: null} | $fp_orig_jq" \
+    "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+  mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
+  mcp_fp_orig=$(mktemp -d)
+  mcp_reset_logs; mcp_ec=0
+  mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-fp-key" \
+    bash "$mcp_scripts/lawyer-fixplan-collect.sh" "$mcp_fp_orig" 2>&1) || mcp_ec=$?
+  assert_exit_code "MCP33af1-$fp_orig_name: fixplan succeeds while skipping impact" "$mcp_ec" 0
+  assert_json_field "MCP33af2-$fp_orig_name: skipped impact is null" "$mcp_fp_orig/test-law.json" '.impact' "null"
+  assert_output_contains "MCP33af3-$fp_orig_name: skipped impact emits WARNING" "$mcp_out" "impact analysis skipped"
+  assert_output_not_contains "MCP33af4-$fp_orig_name: skipped impact makes zero MCP impact call" "$(cat "$mcp_root/calls.log")" "impact change_id=77"
+  rm -rf "$mcp_fp_orig"
+done
+
+# 4o. Registration deduplicates by canonical (rt_id, citation), not numeric act_id (tribunal T-005)
+jq '.entries["test-law"].act_id = 42 | .entries["test-law"].rt_id = "12345" | .entries["test-law"].needs_review = false | .entries["test-law"].change = null' \
+  "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-reg-key" \
+  MCP_ALT_CATALOG=1 \
+  bash "$mcp_scripts/lawyer-register.sh" other-act 42 "§ 1¹ lõige 2² punkt 3³" "Other act with same numeric act_id" 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ag1: register with colliding numeric act_id registers distinct rt_id" "$mcp_ec" 0
+assert_json_field "MCP33ag2: other-act registered with resolved rt_id=99999" "$mcp_proj/.startup/law-registry.json" '.entries["other-act"].rt_id' "99999"
+assert_json_field "MCP33ag3: existing test-law keeps rt_id=12345 untouched" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].rt_id' "12345"
+# Same canonical rt_id=12345 (now act_id=99 in alt catalog) with same citation DOES reuse test-law
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-reg-key" \
+  MCP_ALT_CATALOG=1 \
+  bash "$mcp_scripts/lawyer-register.sh" dup-same-rt 99 "§ 1¹ lõige 2² punkt 3³" "Same canonical act" 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ag4: register with same canonical rt_id+citation reuses existing slug" "$mcp_ec" 0
+assert_output_contains "MCP33ag5: reuse message names existing test-law slug" "$mcp_out" "already registered as 'test-law'"
+assert_json_field "MCP33ag6: dup-same-rt was not created" "$mcp_proj/.startup/law-registry.json" '.entries | has("dup-same-rt")' "false"
+jq 'del(.entries["other-act"])' "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
+rm -f "$mcp_proj/.startup/laws/other-act.txt"
+
+# 4p. Source-qualified feed event dedup + sanitized DATALAKE_URL in lawyer_feed_source_id
+# Pending id=7 from another feed (datalake) or legacy (no feed_source) must NOT suppress
+# active arikratt event id=7; previous history is retained; same (source, id) still dedups.
+for dedup_case in \
+  "other_feed|.entries[\"test-law\"].change = {feed_event_id: 7, feed_source: \"datalake:https://datalake.r-53.com\", type: \"amendment\", summary: \"Old datalake event 7\", effective_date: null}" \
+  "legacy|.entries[\"test-law\"].change = {feed_event_id: 7, type: \"amendment\", summary: \"Legacy event 7\", effective_date: null}" \
+  "prev_other|.entries[\"test-law\"].change = {feed_event_id: 99, feed_source: \"arikratt\", type: \"amendment\", summary: \"Later event\", effective_date: null, previous: [{feed_event_id: 7, feed_source: \"datalake:https://datalake.r-53.com\", type: \"amendment\", summary: \"Prev datalake 7\", effective_date: null}]}"; do
+  d_name="${dedup_case%%|*}"
+  d_jq="${dedup_case#*|}"
+  jq ".entries[\"test-law\"].needs_review = true | .entries[\"test-law\"].expected_effective_date = null | $d_jq | .last_feed_check_at = \"2026-12-19T00:00:00Z\" | .last_feed_check_source = \"arikratt\"" \
+    "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+  mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
+  mcp_reset_logs; mcp_ec=0
+  (cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
+    MCP_FEED_MODE="source_dedup_id7" MCP_FEED_AS_OF="2026-12-20T09:00:00Z" \
+    bash "$mcp_scripts/lawyer-check.sh" >/dev/null 2>&1) || mcp_ec=$?
+  assert_exit_code "MCP33ah1-$d_name: arikratt event id=7 applies despite pending id=7 from $d_name" "$mcp_ec" 0
+  assert_json_field "MCP33ah2-$d_name: new change records feed_source=arikratt" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].change.feed_source' "arikratt"
+  assert_json_field "MCP33ah3-$d_name: new change records arikratt summary" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].change.summary' "Arikratt amendment event 7"
+  assert_json_field "MCP33ah4-$d_name: previous history retains earlier event" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].change.previous | length >= 1' "true"
+  # Re-running same (arikratt, 7) must dedup cleanly (idempotent)
+  prev_before=$(jq -c '.entries["test-law"].change' "$mcp_proj/.startup/law-registry.json")
+  mcp_reset_logs; mcp_ec=0
+  (cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
+    MCP_FEED_MODE="source_dedup_id7" MCP_FEED_AS_OF="2026-12-20T09:05:00Z" \
+    bash "$mcp_scripts/lawyer-check.sh" >/dev/null 2>&1) || mcp_ec=$?
+  assert_exit_code "MCP33ah5-$d_name: duplicate (arikratt, 7) exits 0" "$mcp_ec" 0
+  assert_equals "MCP33ah6-$d_name: duplicate (arikratt, 7) is idempotent" "$(jq -c '.entries["test-law"].change' "$mcp_proj/.startup/law-registry.json")" "$prev_before"
+done
+
+# Custom DATALAKE_URL with userinfo, query, and fragment must never persist private parts in source id
+sanitized_src=$(LAWYER_SOURCE=datalake DATALAKE_URL="https://user:s3cr3t@custom.example.com:8443/api/v1/?token=private#frag" \
+  bash -c 'source "$1"; lawyer_feed_source_id' _ "$mcp_scripts/lawyer-common.sh")
+assert_equals "MCP33ah7: custom DATALAKE_URL strips userinfo, query, and fragment" "$sanitized_src" "datalake:https://custom.example.com:8443/api/v1"
+
+# 4q. Future watch date regression: RT family 130062026010 with act 101 current (2026-01-01)
+#     + act 102 future redaction 130062027010 (2027-01-01).
+jq '.entries = {
+  "current-family": {
+    act_id: 101, rt_id: "130062026010", redaktsioon_id: "130062026010",
+    redaktsioon_date: "2026-01-01", next_redaktsioon_date: null, status: "valid",
+    expected_effective_date: null, act_title: "Tuleviku Seadus", act_type: "seadus",
+    citation: "§ 10", citation_parts: {paragraph: "10", paragraph_qualifier: "", section: "", section_qualifier: "", point: "", point_qualifier: ""},
+    rt_url: "https://www.riigiteataja.ee/akt/130062026010",
+    registered_at: "2026-01-01T00:00:00Z", verified_at: "2026-01-01T00:00:00Z",
+    registered_by: "lawyer", purpose: "Current rule", needs_review: false,
+    change_detected_at: null, change: null, gh_issue_url: null
+  },
+  "future-family": {
+    act_id: 102, rt_id: "130062026010", redaktsioon_id: "130062027010",
+    redaktsioon_date: "2027-01-01", next_redaktsioon_date: null, status: "future",
+    expected_effective_date: "2027-01-01", act_title: "Tuleviku Seadus", act_type: "seadus",
+    citation: "§ 10", citation_parts: {paragraph: "10", paragraph_qualifier: "", section: "", section_qualifier: "", point: "", point_qualifier: ""},
+    rt_url: "https://www.riigiteataja.ee/akt/130062027010",
+    registered_at: "2026-12-01T00:00:00Z", verified_at: null,
+    registered_by: "lawyer", purpose: "Future 2027 rule", needs_review: false,
+    change_detected_at: null, change: null, gh_issue_url: null
+  }
+} | .last_feed_check_at = "2026-12-19T00:00:00Z" | .last_feed_check_source = "arikratt"' \
+  "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
+printf 'Current 2026 clause.\n' > "$mcp_proj/.startup/laws/current-family.txt"
+printf 'Future 2027 clause.\n' > "$mcp_proj/.startup/laws/future-family.txt"
+
+# Unchanged future date: checks citation of 102 (not 101), no false acceleration, current-family checks 101
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
+  MCP_FEED_AS_OF="2026-12-20T10:00:00Z" \
+  bash "$mcp_scripts/lawyer-check.sh" 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ai1: family check with current 101 + future 102 exits 0" "$mcp_ec" 0
+assert_output_contains "MCP33ai2: future-family queries act by redaction_id 130062027010" "$(cat "$mcp_root/calls.log")" "act rt_id=130062027010"
+assert_output_contains "MCP33ai3: future-family checks citation of act 102" "$(cat "$mcp_root/calls.log")" "citation act_id=102 paragraph=10"
+assert_output_contains "MCP33ai4: current-family still queries stable RT 130062026010" "$(cat "$mcp_root/calls.log")" "act rt_id=130062026010"
+assert_output_contains "MCP33ai5: current-family checks citation of act 101" "$(cat "$mcp_root/calls.log")" "citation act_id=101 paragraph=10"
+assert_json_field "MCP33ai6: future-family has no false acceleration flag" "$mcp_proj/.startup/law-registry.json" '.entries["future-family"].needs_review' "false"
+assert_json_field "MCP33ai7: future-family keeps expected_effective_date=2027-01-01" "$mcp_proj/.startup/law-registry.json" '.entries["future-family"].expected_effective_date' "2027-01-01"
+assert_json_field "MCP33ai8: current-family stays unflagged" "$mcp_proj/.startup/law-registry.json" '.entries["current-family"].needs_review' "false"
+assert_equals "MCP33ai9: family check makes zero curl calls" "$(wc -l < "$mcp_root/curl.log" | tr -d ' ')" "0"
+
+# Unresolved future redaction (not_found / wrong_redaction / wrong_family): warn incomplete, no substitution or alert
+for fmode in not_found wrong_redaction wrong_family; do
+  mcp_reset_logs; mcp_ec=0
+  mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
+    MCP_FUTURE_ACT_MODE="$fmode" MCP_FEED_AS_OF="2026-12-20T10:05:00Z" \
+    bash "$mcp_scripts/lawyer-check.sh" 2>&1) || mcp_ec=$?
+  assert_exit_code "MCP33ai10-$fmode: unresolved future redaction exits 1 (incomplete)" "$mcp_ec" 1
+  assert_output_contains "MCP33ai11-$fmode: unresolved future redaction warns incomplete" "$mcp_out" "incomplete coverage"
+  assert_json_field "MCP33ai12-$fmode: unresolved future redaction leaves future-family unflagged" "$mcp_proj/.startup/law-registry.json" '.entries["future-family"].needs_review' "false"
+  assert_json_field "MCP33ai13-$fmode: unresolved future redaction keeps expected_effective_date" "$mcp_proj/.startup/law-registry.json" '.entries["future-family"].expected_effective_date' "2027-01-01"
+done
+
+# Ack on future-family while still future must refuse (retains not-in-force protection, never resolves act 101)
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-ack-key" \
+  bash "$mcp_scripts/lawyer-ack.sh" future-family 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ai14: ack refuses future-family while not in force" "$mcp_ec" 1
+assert_output_contains "MCP33ai15: ack resolves future-family via redaction 130062027010 (act 102)" "$(cat "$mcp_root/calls.log")" "citation act_id=102 paragraph=10"
+assert_output_not_contains "MCP33ai16: ack never substitutes current act 101 for future-family" "$(cat "$mcp_root/calls.log")" "citation act_id=101"
+
+# Genuine postponement on act 102 -> flags postponement on future-family only
+mcp_reset_logs; mcp_ec=0
+(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
+  MCP_FUTURE_ACT_VALID_FROM="2027-06-01" MCP_FEED_AS_OF="2026-12-20T10:10:00Z" \
+  bash "$mcp_scripts/lawyer-check.sh" >/dev/null 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33ai17: genuine postponement on future act 102 exits 0" "$mcp_ec" 0
+assert_json_field "MCP33ai18: future-family flags postponement" "$mcp_proj/.startup/law-registry.json" '.entries["future-family"].change.type' "postponement"
+assert_json_field "MCP33ai19: future-family updates expected_effective_date to 2027-06-01" "$mcp_proj/.startup/law-registry.json" '.entries["future-family"].expected_effective_date' "2027-06-01"
+assert_json_field "MCP33ai20: current-family remains unaffected" "$mcp_proj/.startup/law-registry.json" '.entries["current-family"].needs_review' "false"
+
+rm -f "$mcp_proj/.startup/laws/current-family.txt" "$mcp_proj/.startup/laws/future-family.txt"
 
 # 5. test-integration.sh in LAWYER_SOURCE=arikratt mode (skip without key, live path with fake MCP)
 mcp_reset_logs; mcp_ec=0

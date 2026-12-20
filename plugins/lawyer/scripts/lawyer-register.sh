@@ -36,16 +36,8 @@ IFS='|' read -r PARAGRAPH PARAGRAPH_Q SECTION SECTION_Q POINT POINT_Q <<< "$(law
 lawyer_registry_init
 mkdir -p "$LAWS_DIR"
 
-# Idempotency on (act_id, citation)
-existing=$(jq -r --argjson act "$ACT_ID" --arg cit "$CITATION" \
-  '.entries | to_entries[] | select(.value.act_id == $act and .value.citation == $cit) | .key' \
-  "$REGISTRY")
-if [ -n "$existing" ] && [ "$existing" != "$SLUG" ]; then
-  echo "Entry (act_id=$ACT_ID, citation=$CITATION) already registered as '$existing'. Reusing; no action taken."
-  exit 0
-fi
-
-# Resolve act metadata (rt_id, title, type).
+# Resolve act metadata (rt_id, title, type) before deduplicating so a numeric
+# act_id reused across catalogs never collides with a different act's slug.
 if lawyer_is_mcp_source; then
   act_err_file=$(mktemp)
   act_rc=0
@@ -54,6 +46,14 @@ if lawyer_is_mcp_source; then
   rm -f "$act_err_file"
   if [ "$act_rc" -ne 0 ]; then
     echo "Error: MCP act act_id=${ACT_ID} failed (${act_err:-exit $act_rc}) — act_id is probably wrong" >&2
+    exit 1
+  fi
+  if ! printf '%s' "$graph_body" | jq -e --argjson act "$ACT_ID" '
+    (.act | type) == "object"
+    and (.act.id | type) == "number" and .act.id == $act
+    and (.act.rt_id | type) == "string" and ((.act.rt_id | gsub("^\\s+|\\s+$"; "")) | length) > 0
+  ' >/dev/null 2>&1; then
+    echo "Error: MCP act act_id=${ACT_ID} returned mismatched or invalid act identity" >&2
     exit 1
   fi
 else
@@ -72,6 +72,15 @@ ACT_TITLE=$(echo "$graph_body" | jq -r '.act.title // "Teadmata seadus"')
 ACT_TYPE=$(echo "$graph_body" | jq -r '.act.act_type // ""')
 [ -n "$RT_ID" ] || { echo "Error: act metadata for ${ACT_ID} has no .act.rt_id"; exit 1; }
 
+# Idempotency on canonical (rt_id, citation)
+existing=$(jq -r --arg rt "$RT_ID" --arg cit "$CITATION" \
+  '.entries | to_entries[] | select(.value.rt_id == $rt and .value.citation == $cit) | .key' \
+  "$REGISTRY" | head -n1)
+if [ -n "$existing" ] && [ "$existing" != "$SLUG" ]; then
+  echo "Entry (rt_id=$RT_ID, citation=$CITATION) already registered as '$existing'. Reusing; no action taken."
+  exit 0
+fi
+
 if lawyer_is_mcp_source; then
   reg_para=$(lawyer_format_coord "$PARAGRAPH" "$PARAGRAPH_Q")
   reg_sec=$(lawyer_format_coord "$SECTION" "$SECTION_Q")
@@ -86,6 +95,13 @@ if [ "$CITE_LIFECYCLE" = unknown ]; then
   exit 1
 fi
 cite_body="$CITE_BODY"
+if lawyer_is_mcp_source; then
+  cite_rt_id=$(printf '%s' "$cite_body" | jq -r 'if (.rt_id | type) == "string" then .rt_id else "" end' 2>/dev/null || true)
+  if [ -n "$cite_rt_id" ] && [ "$cite_rt_id" != "$RT_ID" ]; then
+    echo "Error: citation rt_id mismatch for '$SLUG' (expected ${RT_ID}, got ${cite_rt_id}) — refusing to register; no entry or snapshot was written." >&2
+    exit 1
+  fi
+fi
 text=$(echo "$cite_body" | jq -r '.text // empty')
 REDAKTSIOON_URL=$(echo "$cite_body" | jq -r '.url // empty')
 REDAKTSIOON_ID=$(lawyer_cite_redaction_id "$cite_body")

@@ -116,6 +116,7 @@ feed_cursor_reset() {
   jq -n '{
     version: 2,
     last_feed_check_at: "2026-09-01T00:00:00Z",
+    last_feed_check_source: "datalake:https://example.invalid",
     entries: {
       "pending-law": {
         act_id: 1, rt_id: "111", redaktsioon_id: "100000000001", next_redaktsioon_date: null, citation: "§ 1",

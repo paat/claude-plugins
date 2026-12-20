@@ -41,12 +41,23 @@ while IFS= read -r slug; do
   cite_status=$(echo "$resp" | jq -r '.status // empty')
   cite_in_force=$(echo "$resp" | jq -r 'if has("in_force") and .in_force != null then (.in_force|tostring) else "" end')
 
-  # Augment with the datalake's/MCP's impact analysis when a feed change_id exists.
+  # Augment with the datalake's/MCP's impact analysis only when the event's
+  # originating feed source is recorded and matches the active source.
   change_id=$(jq -r --arg s "$slug" '.entries[$s].change.feed_event_id // empty' "$REGISTRY")
+  change_source=$(jq -r --arg s "$slug" '.entries[$s].change.feed_source // empty' "$REGISTRY")
+  active_source=$(lawyer_feed_source_id)
   impact="{}"
   impact_error=""
   if [ -n "$change_id" ]; then
-    if lawyer_is_mcp_source; then
+    if [ -z "$change_source" ]; then
+      impact="null"
+      impact_error="feed event origin unknown (legacy event without feed_source) — impact analysis skipped"
+      echo "WARNING: $slug: $impact_error" >&2
+    elif [ "$change_source" != "$active_source" ]; then
+      impact="null"
+      impact_error="feed event origin mismatch (event from ${change_source}, active source is ${active_source}) — impact analysis skipped"
+      echo "WARNING: $slug: $impact_error" >&2
+    elif lawyer_is_mcp_source; then
       impact_err_file=$(mktemp)
       impact_rc=0
       impact=$(lawyer_mcp impact "change_id=${change_id}" 2>"$impact_err_file") || impact_rc=$?

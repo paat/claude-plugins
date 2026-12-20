@@ -26,11 +26,17 @@ RT_IDS=$(jq -r '.entries | to_entries[] | .value.rt_id // empty' "$REGISTRY" | s
 if [ -z "$RT_IDS" ]; then
   echo "Registry is empty; nothing to check."
 else
-  SINCE=$(jq -r '.last_feed_check_at // ""' "$REGISTRY")
-  PREV_CURSOR="$SINCE"
-  if [ -z "$SINCE" ]; then
-    # First run against a non-empty registry — look back 90 days.
+  FEED_SOURCE=$(lawyer_feed_source_id)
+  STORED_CURSOR=$(jq -r '.last_feed_check_at // ""' "$REGISTRY")
+  STORED_SOURCE=$(jq -r '.last_feed_check_source // ""' "$REGISTRY")
+  if [ -n "$STORED_CURSOR" ] && [ "$STORED_SOURCE" = "$FEED_SOURCE" ]; then
+    SINCE="$STORED_CURSOR"
+    PREV_CURSOR="$STORED_CURSOR"
+  else
+    # First run, legacy cursor without recorded source, or backend/datalake switch —
+    # replay the 90-day lookback so amendments from the new feed are not skipped.
     SINCE=$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+    PREV_CURSOR=""
   fi
 
   # Issued-at, not processed-at: events that arrive during the request stay in the next window.
@@ -65,6 +71,7 @@ else
       mcp_failed=0
       mcp_rt_total=""
       rt_item_count=0
+      rt_seen_file=$(mktemp)
       while [ "$mcp_batch" -lt "$FEED_MAX_BATCHES" ]; do
         mcp_err_file=$(mktemp)
         mcp_rc=0
@@ -111,6 +118,23 @@ else
         fi
         batch_items_file=$(mktemp)
         printf '%s' "$body" | jq -c '.items' > "$batch_items_file"
+        batch_ids_file=$(mktemp)
+        if ! jq -r '.[] | (.id | tostring)' "$batch_items_file" > "$batch_ids_file"; then
+          rm -f "$batch_items_file" "$batch_ids_file"
+          feed_add_reason "feed event id extraction failed (rt_id=${target_rt_id})"
+          mcp_failed=1
+          break
+        fi
+        cat "$batch_ids_file" >> "$rt_seen_file"
+        rm -f "$batch_ids_file"
+        rt_seen_total=$(wc -l < "$rt_seen_file" | tr -d ' ')
+        rt_seen_unique=$(sort -u "$rt_seen_file" | wc -l | tr -d ' ')
+        if [ "$rt_seen_total" -ne "$rt_seen_unique" ]; then
+          rm -f "$batch_items_file"
+          feed_add_reason "duplicate event id in MCP feed for rt_id=${target_rt_id}"
+          mcp_failed=1
+          break
+        fi
         if jq -s -c '.[0] + .[1]' "$events_file" "$batch_items_file" > "${events_file}.tmp"; then
           mv "${events_file}.tmp" "$events_file"
         else
@@ -136,6 +160,7 @@ else
         mcp_offset="$batch_next_offset"
         mcp_batch=$((mcp_batch + 1))
       done
+      rm -f "$rt_seen_file"
       if [ "$mcp_drained" -eq 0 ] && [ "$mcp_failed" -eq 0 ]; then
         if [ -z "$PREV_CURSOR" ]; then
           feed_add_reason "feed limit reached for rt_id=${target_rt_id} (${rt_item_count}/${mcp_rt_total:-?} events, next_offset=${mcp_offset}) on initial 90-day lookback — cursor not advanced; narrow last_feed_check_at or inspect recent changes manually"
@@ -249,20 +274,21 @@ print("ok|" + target.strftime("%Y-%m-%dT%H:%M:%SZ"))
 
   # Re-detection while an issue is open (gh_issue_url != null) updates change info
   # but does NOT re-create an issue — surfaced as a reminder elsewhere.
-  updated=$(jq --slurpfile matched_wrap "$matched_file" "$PREV_DEF"'
+  updated=$(jq --slurpfile matched_wrap "$matched_file" --arg feed_source "$FEED_SOURCE" "$PREV_DEF"'
     reduce (($matched_wrap[0] // []) | sort_by(.detected_at, .id))[] as $e (.;
       .entries |= with_entries(
         if (
             .value.rt_id == $e.rt_id
             or (($e.redaction_id? | type) == "string" and $e.redaction_id != "" and .value.rt_id == $e.redaction_id)
           )
-          and (.value.change.feed_event_id? != $e.id)
-          and (([.value.change.previous[]?.feed_event_id] | index($e.id)) == null) then
+          and ((.value.change.feed_event_id? == $e.id and .value.change.feed_source? == $feed_source) | not)
+          and (([.value.change.previous[]? | select(.feed_event_id? == $e.id and .feed_source? == $feed_source)] | length) == 0) then
           .value.change as $old
           | .value.needs_review = true
           | .value.change_detected_at = $e.detected_at
           | .value.change = ({
               feed_event_id: $e.id,
+              feed_source: $feed_source,
               type: $e.change_type,
               summary: $e.description,
               effective_date: $e.effective_date
@@ -292,7 +318,7 @@ print("ok|" + target.strftime("%Y-%m-%dT%H:%M:%SZ"))
   if [ -n "$updated" ]; then
     write_ok=0
     if [ -z "$feed_reason" ] && [ "$FEED_SATURATED_SOLO" -eq 0 ]; then
-      printf '%s' "$updated" | jq --arg now "$FEED_CURSOR_TARGET" '.last_feed_check_at = $now' > "${REGISTRY}.tmp" && mv "${REGISTRY}.tmp" "$REGISTRY" && write_ok=1
+      printf '%s' "$updated" | jq --arg now "$FEED_CURSOR_TARGET" --arg src "$FEED_SOURCE" '.last_feed_check_at = $now | .last_feed_check_source = $src' > "${REGISTRY}.tmp" && mv "${REGISTRY}.tmp" "$REGISTRY" && write_ok=1
     else
       printf '%s' "$updated" | jq '.' > "${REGISTRY}.tmp" && mv "${REGISTRY}.tmp" "$REGISTRY" && write_ok=1
     fi
@@ -501,7 +527,7 @@ done <<< "$LC_SLUGS"
 if ! lawyer_is_mcp_source && [ "$FEED_SATURATED_SOLO" -eq 1 ]; then
   if [ "$LC_INCOMPLETE" -eq 0 ]; then
     write_ok=0
-    jq --arg now "$FEED_CURSOR_TARGET" '.last_feed_check_at = $now' "$REGISTRY" > "${REGISTRY}.tmp" && mv "${REGISTRY}.tmp" "$REGISTRY" && write_ok=1
+    jq --arg now "$FEED_CURSOR_TARGET" --arg src "$FEED_SOURCE" '.last_feed_check_at = $now | .last_feed_check_source = $src' "$REGISTRY" > "${REGISTRY}.tmp" && mv "${REGISTRY}.tmp" "$REGISTRY" && write_ok=1
     if [ "$write_ok" = 0 ]; then
       rm -f "${REGISTRY}.tmp"
       echo "WARNING: seaduste muudatuste kontroll ebaõnnestus (registry write failed) — vaata üle käsitsi; incomplete coverage" >&2
@@ -524,38 +550,31 @@ fi
 #   expected_effective_date and compare against the served redaction's
 #   "Jõustumise kp:" header (best-effort; skips silently on curl/parse failure).
 # - In LAWYER_SOURCE=arikratt mode: never fetch raw HTML or direct RT resources;
-#   query native `lawyer_mcp act act_id=<stored>`, verify matching id/rt_id,
-#   and read structured `.act.valid_from` ISO date (fail incomplete without
-#   modifying the entry if unavailable or mismatched).
+#   query native `lawyer_mcp act rt_id=<redaktsioon_id or rt_id>`, confirm matching
+#   RT family (and specific redaction_id when available), and read structured
+#   `.act.valid_from` ISO date (fail incomplete without modifying the entry if
+#   unavailable or mismatched).
 FE_SLUGS=$(jq -r '.entries | to_entries[] | select(.value.expected_effective_date != null and .value.needs_review != true) | .key' "$REGISTRY")
 TODAY=$(date -u +%Y-%m-%d)
 while IFS= read -r feslug; do
   [ -z "$feslug" ] && continue
   fe_rt_id=$(jq -r --arg s "$feslug" '.entries[$s].rt_id // empty' "$REGISTRY")
+  fe_red_id=$(jq -r --arg s "$feslug" '.entries[$s].redaktsioon_id // empty' "$REGISTRY")
   fe_expected=$(jq -r --arg s "$feslug" '.entries[$s].expected_effective_date' "$REGISTRY")
   fe_new=""
   if lawyer_is_mcp_source; then
-    fe_act_id=$(jq -r --arg s "$feslug" '.entries[$s].act_id // empty' "$REGISTRY")
-    if ! [[ "$fe_act_id" =~ ^[1-9][0-9]*$ ]]; then
-      echo "WARNING: $feslug: tulevase jõustumiskuupäeva kontroll ebaõnnestus (missing or invalid act_id) — incomplete coverage; entry left unchanged." >&2
+    if [ -z "$fe_rt_id" ]; then
+      echo "WARNING: $feslug: tulevase jõustumiskuupäeva kontroll ebaõnnestus (missing rt_id) — incomplete coverage; entry left unchanged." >&2
       LC_INCOMPLETE=1
       continue
     fi
-    fe_err_file=$(mktemp)
-    fe_rc=0
-    fe_body=$(lawyer_mcp act "act_id=${fe_act_id}" 2>"$fe_err_file") || fe_rc=$?
-    fe_err=$(tr '\n' ' ' < "$fe_err_file" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')
-    rm -f "$fe_err_file"
-    if [ "$fe_rc" -ne 0 ]; then
-      echo "WARNING: $feslug: tulevase jõustumiskuupäeva kontroll ebaõnnestus (${fe_err:-MCP act failed (exit $fe_rc)}) — incomplete coverage; entry left unchanged." >&2
+    if ! lawyer_mcp_resolve_act_id "$fe_rt_id" "$fe_red_id"; then
+      echo "WARNING: $feslug: tulevase jõustumiskuupäeva kontroll ebaõnnestus (${CITE_FAILURE:-MCP act failed}) — incomplete coverage; entry left unchanged." >&2
       LC_INCOMPLETE=1
       continue
     fi
-    IFS='|' read -r fe_check_state fe_check_val <<< "$(printf '%s' "$fe_body" | jq -r --arg act_id "$fe_act_id" --arg rt_id "$fe_rt_id" '
-      if (.act | type) != "object" then "err|missing act object"
-      elif ((.act.id | type) != "number") or ((.act.id | tostring) != $act_id) then "err|act_id mismatch"
-      elif ($rt_id != "" and ((.act.rt_id | type) != "string" or .act.rt_id != $rt_id)) then "err|rt_id mismatch"
-      elif (.act.valid_from | type) != "string" or ((.act.valid_from | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")) | not) then "err|missing or invalid act.valid_from"
+    IFS='|' read -r fe_check_state fe_check_val <<< "$(printf '%s' "$RESOLVED_ACT_BODY" | jq -r '
+      if (.act.valid_from | type) != "string" or ((.act.valid_from | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")) | not) then "err|missing or invalid act.valid_from"
       else "ok|" + .act.valid_from
       end
     ' 2>/dev/null || echo "err|invalid act JSON")"
