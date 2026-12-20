@@ -36,7 +36,7 @@ rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_RESPONSE='looks fine' bash "$AGY_R
 rc=0; printf 'x\n' | "${agy_env[@]}" STUB_AGY_FAIL_MODEL=gemini-helium-medium bash "$AGY_RUN" --mode implement --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" || rc=$?
 [ "$rc" -eq 75 ] || fail "an agy quota error exits 75 (got $rc)"
 contains "$AG/err" 'failure=limit' 'agy quota error is reported as a plan limit'
-for bad in '--mode review' '--mode implement --base HEAD' '--mode implement --effort xhigh' '--mode implement --model gemini-3.1-pro' '--mode review --base --output=x'; do
+for bad in '--mode review' '--mode implement --base HEAD' '--mode implement --effort max' '--mode implement --model gemini-3.1-pro' '--mode review --base --output=x'; do
   rc=0
   # shellcheck disable=SC2086
   printf 'x\n' | "${agy_env[@]}" bash "$AGY_RUN" $bad --repo "$AR" >/dev/null 2>&1 || rc=$?
@@ -48,7 +48,7 @@ out="$(printf 'x\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --repo "$
 case "$out" in *done*) ;; *) fail "run-agy --out /dev/stdout puts the body on stdout: $out" ;; esac
 pass 'run-agy: --out /dev/stdout exits 0 with the body on stdout'
 
-for level in low medium high; do
+for level in low medium high xhigh; do
   levels_n="$(find "$AG/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
   printf 'bounded task\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --model gemini-4-neon --effort "$level" --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" \
     || fail "run-agy accepts Neon at $level: $(cat "$AG/err")"
@@ -57,7 +57,7 @@ done
 rc=0; printf 'x\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --model gemini-4-carbon --effort xhigh --repo "$AR" >/dev/null 2>&1 || rc=$?
 [ "$rc" -eq 2 ] || fail "Carbon rejects unsupported xhigh effort (got $rc)"
 pass 'run-agy: Argon forwards each supported effort and rejects unsupported effort'
-for level in low medium high; do
+for level in low medium high xhigh; do
   levels_n="$(find "$AG/calls" -name 'call.*.args' | wc -l | tr -d ' ')"
   printf 'bounded task\n' | "${agy_env[@]}" bash "$AGY_RUN" --mode implement --model gemini-helium --effort "$level" --repo "$AR" --timeout 30 >/dev/null 2>"$AG/err" \
     || fail "run-agy accepts Helium at $level: $(cat "$AG/err")"
