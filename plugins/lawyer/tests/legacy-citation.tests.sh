@@ -6,6 +6,7 @@ legacy_fixture() {
 #!/usr/bin/env bash
 url="${@: -1}"
 case "$url" in
+  */graph*) body='{"act":{"id":123,"rt_id":"456","title":"Sample law","act_type":"seadus"}}' ;;
   */citation*) printf '%s\n' "$url" >> "$LEGACY_URL_LOG"
     body='{"text":"Verified replacement text.","status":"valid","in_force":true}' ;;
   */changes/feed*) body='{"items":[],"total":0,"partial":false}' ;;

@@ -40,7 +40,22 @@ case "$url" in
     else
       body=""
     fi
+    if [ "${FEED_FILTER_SINCE:-0}" = 1 ] && [ -n "$body" ]; then
+      req_since=$(printf '%s' "$url" | sed -n 's/.*[?&]since=\([^&]*\).*/\1/p')
+      if [ -n "$req_since" ]; then
+        body=$(printf '%s' "$body" | jq -c --arg s "$req_since" '.items |= map(select(.detected_at >= $s))')
+      fi
+    fi
     code="${FEED_CODE:-200}"
+    ;;
+  */graph*)
+    case "$url" in
+      */laws/1/graph)   body='{"act":{"id":1,"rt_id":"111","title":"Pending law","act_type":"seadus"}}' ;;
+      */laws/123/graph) body='{"act":{"id":123,"rt_id":"456","title":"Open law","act_type":"seadus"}}' ;;
+      */laws/888/graph) body='{"act":{"id":888,"rt_id":"777","title":"Extra law","act_type":"seadus"}}' ;;
+      *)                body='{"act":{"rt_id":"456","title":"Sample law","act_type":"seadus"}}' ;;
+    esac
+    code=200
     ;;
   */citation*)
     if [ -n "${CITE_URL_LOG:-}" ]; then
@@ -116,6 +131,7 @@ feed_cursor_reset() {
   jq -n '{
     version: 2,
     last_feed_check_at: "2026-09-01T00:00:00Z",
+    last_feed_check_source: "datalake:https://example.invalid",
     entries: {
       "pending-law": {
         act_id: 1, rt_id: "111", redaktsioon_id: "100000000001", next_redaktsioon_date: null, citation: "§ 1",
@@ -1405,4 +1421,267 @@ test_feed_cursor() {
   rm -rf "$feed_dir"
 }
 
+test_feed_cursor_switch_return() {
+  echo -e "\n${CYAN}Suite: per-source cursor retention on switch and return (datalake <-> arikratt)${NC}"
+  local sw_dir sw_rc dl_cursor_after_return
+  sw_dir=$(mktemp -d)
+  feed_cursor_install "$sw_dir"
+  mkdir -p "$sw_dir/scripts" "$sw_dir/.startup/laws"
+  cp "$PLUGIN_ROOT"/scripts/*.sh "$sw_dir/scripts/"
+  printf 'Current clause.\n' > "$sw_dir/.startup/laws/open-law.txt"
+
+  cat > "$sw_dir/scripts/lawyer-mcp.py" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+
+log_path = os.environ.get("MCP_CALL_LOG")
+if log_path:
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(" ".join(sys.argv[1:]) + "\n")
+
+if os.environ.get("MCP_FORCE_ERR") == "1":
+    print("simulated MCP error", file=sys.stderr)
+    sys.exit(3)
+
+argv = sys.argv[1:]
+action = argv[0]
+params = dict(tok.split("=", 1) for tok in argv[1:] if "=" in tok)
+
+if action == "changes":
+    print(json.dumps({
+        "items": [],
+        "total": 0,
+        "next_offset": None,
+        "snapshot_id": "snap-sw-1",
+        "as_of": os.environ.get("MCP_AS_OF", "2026-12-15T12:00:00Z"),
+        "warnings": [],
+    }))
+    sys.exit(0)
+
+if action == "act":
+    rt = params.get("rt_id", "")
+    act_id = 1 if rt == "111" else 123
+    print(json.dumps({
+        "status": "available",
+        "act": {
+            "id": act_id,
+            "rt_id": rt or "456",
+            "redaction_id": "100000000001",
+            "title": "Test law",
+            "act_type": "seadus",
+            "valid_from": "2026-01-01",
+        },
+        "next_offset": None,
+    }))
+    sys.exit(0)
+
+if action == "citation":
+    act_id = params.get("act_id", "123")
+    rt = "111" if act_id == "1" else "456"
+    print(json.dumps({
+        "text": "Current clause.",
+        "status": "valid",
+        "in_force": True,
+        "rt_id": rt,
+        "redaction_id": "100000000001",
+        "valid_from": "2026-01-01",
+        "next_redaktsioon_date": None,
+        "url": "https://www.riigiteataja.ee/akt/100000000001",
+    }))
+    sys.exit(0)
+
+print(f"unexpected action: {action}", file=sys.stderr)
+sys.exit(2)
+PY
+  chmod +x "$sw_dir/scripts/lawyer-mcp.py"
+
+  sw_run_dl() {
+    sw_rc=0
+    (
+      cd "$sw_dir" && PATH="$sw_dir/bin:$PATH" \
+        LAWYER_SOURCE=datalake \
+        EST_DATALAKE_API_KEY=synthetic-key \
+        DATALAKE_URL=https://example.invalid \
+        FEED_BODY_FILE="$sw_dir/feed.json" \
+        FEED_URL_LOG="$sw_dir/dl_urls" \
+        FEED_CODE="${FEED_CODE:-200}" \
+        FEED_FILTER_SINCE="${FEED_FILTER_SINCE:-1}" \
+        CITE_CODE=200 \
+        CITE_TEXT="Current clause." \
+        CITE_RED_ID="100000000001" \
+        bash "$sw_dir/scripts/lawyer-check.sh"
+    ) > "$sw_dir/stdout" 2> "$sw_dir/stderr" || sw_rc=$?
+  }
+
+  sw_run_mcp() {
+    sw_rc=0
+    (
+      cd "$sw_dir" && PATH="$sw_dir/bin:$PATH" \
+        LAWYER_SOURCE=arikratt \
+        MCP_CALL_LOG="$sw_dir/mcp_calls" \
+        MCP_AS_OF="${MCP_AS_OF:-2026-12-15T12:00:00Z}" \
+        MCP_FORCE_ERR="${MCP_FORCE_ERR:-0}" \
+        bash "$sw_dir/scripts/lawyer-check.sh"
+    ) > "$sw_dir/stdout" 2> "$sw_dir/stderr" || sw_rc=$?
+  }
+
+  # Seed a legacy unscoped datalake registry whose cursor is older than 90 days.
+  jq -n '{
+    version: 2,
+    last_feed_check_at: "2025-01-15T00:00:00Z",
+    entries: {
+      "open-law": {
+        act_id: 123, rt_id: "456", redaktsioon_id: "100000000001", next_redaktsioon_date: null,
+        citation: "§ 14 lõige 1",
+        citation_parts: {paragraph:"14", paragraph_qualifier:"", section:"1", section_qualifier:"", point:"", point_qualifier:""},
+        status: "valid", verified_at: "2025-01-01T00:00:00Z",
+        needs_review: false, change_detected_at: null, change: null, gh_issue_url: null
+      }
+    }
+  }' > "$sw_dir/.startup/law-registry.json"
+
+  # 1. First switch to MCP retains the legacy unscoped datalake cursor without persisting any URL/secret.
+  : > "$sw_dir/mcp_calls"
+  MCP_AS_OF="2026-12-15T12:00:00Z" MCP_FORCE_ERR=0 sw_run_mcp
+  sw1_ok=0
+  [ "$sw_rc" -eq 0 ] || sw1_ok=1
+  grep -qF 'changes since=' "$sw_dir/mcp_calls" || sw1_ok=1
+  grep -qF 'since=2025-01-15T00:00:00Z' "$sw_dir/mcp_calls" && sw1_ok=1
+  jq -e '
+    .last_feed_check_at == "2026-12-15T12:00:00Z"
+    and .last_feed_check_source == "arikratt"
+    and .feed_cursors["arikratt"] == "2026-12-15T12:00:00Z"
+    and .feed_cursors["datalake"] == "2025-01-15T00:00:00Z"
+    and ((.feed_cursors | keys | length) == 2)
+  ' "$sw_dir/.startup/law-registry.json" >/dev/null || sw1_ok=1
+  record "first switch from legacy unscoped datalake to MCP preserves legacy cursor" "$sw1_ok" "rc=$sw_rc reg=$(jq -c '{last_feed_check_at,last_feed_check_source,feed_cursors}' "$sw_dir/.startup/law-registry.json")"
+
+  # 2. Return to datalake with HTTP 503 error: reuses old >90d cursor and does NOT advance or overwrite any cursor.
+  : > "$sw_dir/dl_urls"
+  printf '{"partial":false,"warnings":[],"items":[]}\n' > "$sw_dir/feed.json"
+  FEED_CODE=503 FEED_FILTER_SINCE=1 sw_run_dl
+  sw2_ok=0
+  [ "$sw_rc" -eq 1 ] || sw2_ok=1
+  grep -qF 'since=2025-01-15T00:00:00Z' "$sw_dir/dl_urls" || sw2_ok=1
+  jq -e '
+    .last_feed_check_at == "2026-12-15T12:00:00Z"
+    and .last_feed_check_source == "arikratt"
+    and .feed_cursors["arikratt"] == "2026-12-15T12:00:00Z"
+    and .feed_cursors["datalake"] == "2025-01-15T00:00:00Z"
+  ' "$sw_dir/.startup/law-registry.json" >/dev/null || sw2_ok=1
+  record "failed datalake return reuses old cursor without advancing or clobbering cursors" "$sw2_ok" "rc=$sw_rc urls=$(cat "$sw_dir/dl_urls") reg=$(jq -c '{last_feed_check_at,last_feed_check_source,feed_cursors}' "$sw_dir/.startup/law-registry.json")"
+
+  # 3. Return to datalake with an intervening event older than 90 days: old cursor is reused, event is caught, legacy key adopted.
+  : > "$sw_dir/dl_urls"
+  jq -n '{
+    partial: false, warnings: [], total: 1,
+    items: [{
+      id: 41, rt_id: "456", change_type: "amendment",
+      detected_at: "2025-03-01T00:00:00Z", effective_date: "2025-04-01",
+      description: "Intervening event older than 90 days"
+    }]
+  }' > "$sw_dir/feed.json"
+  FEED_CODE=200 FEED_FILTER_SINCE=1 sw_run_dl
+  dl_cursor_after_return=$(jq -r '.last_feed_check_at' "$sw_dir/.startup/law-registry.json")
+  sw3_ok=0
+  [ "$sw_rc" -eq 0 ] || sw3_ok=1
+  grep -qF 'since=2025-01-15T00:00:00Z' "$sw_dir/dl_urls" || sw3_ok=1
+  jq -e --arg dl "$dl_cursor_after_return" '
+    .entries["open-law"].needs_review == true
+    and .entries["open-law"].change.feed_event_id == 41
+    and .last_feed_check_source == "datalake:https://example.invalid"
+    and $dl != "2025-01-15T00:00:00Z"
+    and $dl != "2026-12-15T12:00:00Z"
+    and .feed_cursors["datalake:https://example.invalid"] == $dl
+    and .feed_cursors["arikratt"] == "2026-12-15T12:00:00Z"
+    and (.feed_cursors | has("datalake") | not)
+  ' "$sw_dir/.startup/law-registry.json" >/dev/null || sw3_ok=1
+  record "datalake return reuses >90d cursor and detects intervening older event" "$sw3_ok" "rc=$sw_rc urls=$(cat "$sw_dir/dl_urls") reg=$(jq -c '{last_feed_check_at,last_feed_check_source,feed_cursors,change:.entries["open-law"].change}' "$sw_dir/.startup/law-registry.json")"
+
+  # 4. Ack open-law, switch to MCP (error holds cursor, success reuses MCP cursor), return to datalake -> no replay of acked recent event.
+  ack_sw_rc=0
+  (
+    cd "$sw_dir" && PATH="$sw_dir/bin:$PATH" \
+      LAWYER_SOURCE=datalake \
+      EST_DATALAKE_API_KEY=synthetic-key \
+      DATALAKE_URL=https://example.invalid \
+      CITE_CODE=200 \
+      CITE_TEXT="Current clause." \
+      CITE_RED_ID="100000000001" \
+      bash "$sw_dir/scripts/lawyer-ack.sh" open-law
+  ) > "$sw_dir/stdout_ack" 2> "$sw_dir/stderr_ack" || ack_sw_rc=$?
+
+  : > "$sw_dir/mcp_calls"
+  MCP_AS_OF="2026-12-18T12:00:00Z" MCP_FORCE_ERR=1 sw_run_mcp
+  sw4_err_ok=0
+  [ "$ack_sw_rc" -eq 0 ] || sw4_err_ok=1
+  [ "$sw_rc" -eq 1 ] || sw4_err_ok=1
+  grep -qF 'changes since=2026-12-15T12:00:00Z' "$sw_dir/mcp_calls" || sw4_err_ok=1
+  jq -e --arg dl "$dl_cursor_after_return" '
+    .last_feed_check_at == $dl
+    and .last_feed_check_source == "datalake:https://example.invalid"
+    and .feed_cursors["datalake:https://example.invalid"] == $dl
+    and .feed_cursors["arikratt"] == "2026-12-15T12:00:00Z"
+  ' "$sw_dir/.startup/law-registry.json" >/dev/null || sw4_err_ok=1
+  record "failed MCP switch keeps both cursors unchanged" "$sw4_err_ok" "ack_rc=$ack_sw_rc rc=$sw_rc reg=$(jq -c '{last_feed_check_at,last_feed_check_source,feed_cursors}' "$sw_dir/.startup/law-registry.json")"
+
+  : > "$sw_dir/mcp_calls"
+  MCP_AS_OF="2026-12-18T12:00:00Z" MCP_FORCE_ERR=0 sw_run_mcp
+  sw4_mcp_ok=0
+  [ "$sw_rc" -eq 0 ] || sw4_mcp_ok=1
+  grep -qF 'changes since=2026-12-15T12:00:00Z' "$sw_dir/mcp_calls" || sw4_mcp_ok=1
+  jq -e --arg dl "$dl_cursor_after_return" '
+    .last_feed_check_at == "2026-12-18T12:00:00Z"
+    and .last_feed_check_source == "arikratt"
+    and .feed_cursors["arikratt"] == "2026-12-18T12:00:00Z"
+    and .feed_cursors["datalake:https://example.invalid"] == $dl
+  ' "$sw_dir/.startup/law-registry.json" >/dev/null || sw4_mcp_ok=1
+  record "MCP return reuses saved MCP cursor while keeping datalake cursor" "$sw4_mcp_ok" "rc=$sw_rc calls=$(cat "$sw_dir/mcp_calls") reg=$(jq -c '{last_feed_check_at,last_feed_check_source,feed_cursors}' "$sw_dir/.startup/law-registry.json")"
+
+  # Return to datalake: feed has an already-acked event from within the 90-day window (2026-12-10),
+  # which is older than dl_cursor_after_return. Reusing dl_cursor_after_return must not replay it.
+  : > "$sw_dir/dl_urls"
+  jq -n '{
+    partial: false, warnings: [], total: 1,
+    items: [{
+      id: 42, rt_id: "456", change_type: "amendment",
+      detected_at: "2026-12-10T00:00:00Z", effective_date: "2026-12-20",
+      description: "Already-acknowledged recent event"
+    }]
+  }' > "$sw_dir/feed.json"
+  FEED_CODE=200 FEED_FILTER_SINCE=1 sw_run_dl
+  sw4_ret_ok=0
+  [ "$sw_rc" -eq 0 ] || sw4_ret_ok=1
+  grep -qF "since=${dl_cursor_after_return}" "$sw_dir/dl_urls" || sw4_ret_ok=1
+  jq -e '
+    .entries["open-law"].needs_review == false
+    and .entries["open-law"].change == null
+    and .last_feed_check_source == "datalake:https://example.invalid"
+    and .feed_cursors["arikratt"] == "2026-12-18T12:00:00Z"
+  ' "$sw_dir/.startup/law-registry.json" >/dev/null || sw4_ret_ok=1
+  record "datalake return after ack reuses saved cursor and does not replay acked event" "$sw4_ret_ok" "rc=$sw_rc urls=$(cat "$sw_dir/dl_urls") entry=$(jq -c '.entries["open-law"] | {needs_review,change}' "$sw_dir/.startup/law-registry.json")"
+
+  # 5. Active-source explicit override and explicit removal of last_feed_check_at are honored.
+  jq '.last_feed_check_at = "2026-05-01T00:00:00Z"' "$sw_dir/.startup/law-registry.json" > "$sw_dir/reg.tmp" && mv "$sw_dir/reg.tmp" "$sw_dir/.startup/law-registry.json"
+  : > "$sw_dir/dl_urls"
+  printf '{"partial":false,"warnings":[],"items":[]}\n' > "$sw_dir/feed.json"
+  FEED_CODE=200 FEED_FILTER_SINCE=1 sw_run_dl
+  sw5_ovr_ok=0
+  [ "$sw_rc" -eq 0 ] || sw5_ovr_ok=1
+  grep -qF 'since=2026-05-01T00:00:00Z' "$sw_dir/dl_urls" || sw5_ovr_ok=1
+  record "explicit last_feed_check_at override for active source is honored" "$sw5_ovr_ok" "rc=$sw_rc urls=$(cat "$sw_dir/dl_urls")"
+
+  saved_before_null=$(jq -r '.feed_cursors["datalake:https://example.invalid"]' "$sw_dir/.startup/law-registry.json")
+  jq '.last_feed_check_at = null' "$sw_dir/.startup/law-registry.json" > "$sw_dir/reg.tmp" && mv "$sw_dir/reg.tmp" "$sw_dir/.startup/law-registry.json"
+  : > "$sw_dir/dl_urls"
+  FEED_CODE=200 FEED_FILTER_SINCE=1 sw_run_dl
+  sw5_del_ok=0
+  [ "$sw_rc" -eq 0 ] || sw5_del_ok=1
+  grep -qF "since=${saved_before_null}" "$sw_dir/dl_urls" && sw5_del_ok=1
+  record "explicit last_feed_check_at removal for active source falls back to 90d lookback" "$sw5_del_ok" "rc=$sw_rc urls=$(cat "$sw_dir/dl_urls") saved=$saved_before_null"
+
+  rm -rf "$sw_dir"
+}
+
 test_feed_cursor
+test_feed_cursor_switch_return

@@ -53,6 +53,21 @@ while IFS= read -r -d '' suite; do
   . "$suite"
 done < <(find "$PLUGIN_ROOT/tests" -maxdepth 1 -type f -name '*.tests.sh' -print0 | sort -z)
 
+while IFS= read -r -d '' py_suite; do
+  py_name="$(basename "$py_suite")"
+  echo ""
+  echo -e "${CYAN}Testing: ${py_name}${NC}"
+  py_out=""
+  py_rc=0
+  py_out=$(PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$PLUGIN_ROOT/tests" -p "$py_name" -v 2>&1) || py_rc=$?
+  if [ "$py_rc" -eq 0 ]; then
+    record "$py_name passes" 0 ""
+  else
+    echo "$py_out" >&2
+    record "$py_name passes" "$py_rc" "exit $py_rc"
+  fi
+done < <(find "$PLUGIN_ROOT/tests" -maxdepth 1 -type f -name 'test_*.py' -print0 | sort -z)
+
 echo ""
 echo -e "Total: $TOTAL_COUNT | ${GREEN}Pass: $PASS_COUNT${NC} | ${RED}Fail: $FAIL_COUNT${NC}"
 if [ "$FAIL_COUNT" -gt 0 ] || [ "$TOTAL_COUNT" -ne "$((PASS_COUNT + FAIL_COUNT))" ]; then

@@ -1,10 +1,16 @@
 # Datalake routing for Lawyer
 
-Load this file when any of these may change the decision: municipal/KOV law,
-courts/case law, enforcement, named-company diligence, change monitoring,
-grants (history or open calls), political finance, or economic context.
-Pure **state-law** statute questions use RAG + citation only — skip this file.
-KOV is not pure state-law statute work; load this file for municipal research.
+**Datalake runs only** — do not load or execute these playbooks in MCP-native
+topic mode (MCP-only runs follow `arikratt-legal.md`, routing by discovered MCP
+capabilities and independent primary sources, and record coverage gaps where no
+equivalent exists).
+
+Load this file during datalake runs when any of these may change the decision:
+municipal/KOV law, courts/case law, enforcement, named-company diligence, change
+monitoring, grants (history or open calls), political finance, or economic
+context. Pure **state-law** statute questions use RAG + citation only — skip
+this file. KOV is not pure state-law statute work; load this file for municipal
+research.
 
 For request parameters and response fields, load `datalake-api.md` only when
 calling an endpoint. This file owns **when/what/stop**; the API ref owns params.

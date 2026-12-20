@@ -7,6 +7,8 @@
 set -uo pipefail
 source "$(dirname "$0")/lawyer-common.sh"
 
+lawyer_validate_source || exit 1
+
 # Strip an optional --force flag from anywhere in the args before positional
 # assignment.
 FORCE=0
@@ -34,44 +36,92 @@ IFS='|' read -r PARAGRAPH PARAGRAPH_Q SECTION SECTION_Q POINT POINT_Q <<< "$(law
 lawyer_registry_init
 mkdir -p "$LAWS_DIR"
 
-# Idempotency on (act_id, citation)
-existing=$(jq -r --argjson act "$ACT_ID" --arg cit "$CITATION" \
-  '.entries | to_entries[] | select(.value.act_id == $act and .value.citation == $cit) | .key' \
-  "$REGISTRY")
-if [ -n "$existing" ] && [ "$existing" != "$SLUG" ]; then
-  echo "Entry (act_id=$ACT_ID, citation=$CITATION) already registered as '$existing'. Reusing; no action taken."
-  exit 0
-fi
-
-# Resolve act metadata (rt_id, title, type) via the cheap /graph endpoint.
-graph_resp=$(lawyer_dl_curl --max-time 30 -s -w '\n%{http_code}' \
-  "$DATALAKE_URL/api/v1/laws/${ACT_ID}/graph")
-graph_code=$(printf '%s' "$graph_resp" | tail -n1)
-graph_body=$(printf '%s' "$graph_resp" | sed '$d')
-if [ "$graph_code" != "200" ]; then
-  echo "Error: /laws/${ACT_ID}/graph returned HTTP $graph_code — act_id is probably wrong"
-  echo "       Try: $DATALAKE_URL/api/v1/laws/search?q=<act-name> to find the correct .id"
-  exit 1
+# Resolve act metadata (rt_id, title, type) before deduplicating so a numeric
+# act_id reused across catalogs never collides with a different act's slug.
+if lawyer_is_mcp_source; then
+  act_err_file=$(mktemp)
+  act_rc=0
+  graph_body=$(lawyer_mcp act "act_id=${ACT_ID}" 2>"$act_err_file") || act_rc=$?
+  act_err=$(tr '\n' ' ' < "$act_err_file" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')
+  rm -f "$act_err_file"
+  if [ "$act_rc" -ne 0 ]; then
+    echo "Error: MCP act act_id=${ACT_ID} failed (${act_err:-exit $act_rc}) — act_id is probably wrong" >&2
+    exit 1
+  fi
+  if ! printf '%s' "$graph_body" | jq -e --argjson act "$ACT_ID" '
+    (.act | type) == "object"
+    and (.act.id | type) == "number" and .act.id == $act
+    and (.act.rt_id | type) == "string" and ((.act.rt_id | gsub("^\\s+|\\s+$"; "")) | length) > 0
+  ' >/dev/null 2>&1; then
+    echo "Error: MCP act act_id=${ACT_ID} returned mismatched or invalid act identity" >&2
+    exit 1
+  fi
+else
+  graph_resp=$(lawyer_dl_curl --max-time 30 -s -w '\n%{http_code}' \
+    "$DATALAKE_URL/api/v1/laws/${ACT_ID}/graph")
+  graph_code=$(printf '%s' "$graph_resp" | tail -n1)
+  graph_body=$(printf '%s' "$graph_resp" | sed '$d')
+  if [ "$graph_code" != "200" ]; then
+    echo "Error: /laws/${ACT_ID}/graph returned HTTP $graph_code — act_id is probably wrong"
+    echo "       Try: $DATALAKE_URL/api/v1/laws/search?q=<act-name> to find the correct .id"
+    exit 1
+  fi
+  if ! printf '%s' "$graph_body" | jq -e --argjson act "$ACT_ID" '
+    (.act | type) == "object"
+    and (.act.id == null or ((.act.id | type) == "number" and .act.id == $act))
+    and (.act.rt_id | type) == "string" and ((.act.rt_id | gsub("^\\s+|\\s+$"; "")) | length) > 0
+  ' >/dev/null 2>&1; then
+    echo "Error: /laws/${ACT_ID}/graph returned mismatched or invalid act identity" >&2
+    exit 1
+  fi
 fi
 RT_ID=$(echo "$graph_body" | jq -r '.act.rt_id // empty')
 ACT_TITLE=$(echo "$graph_body" | jq -r '.act.title // "Teadmata seadus"')
 ACT_TYPE=$(echo "$graph_body" | jq -r '.act.act_type // ""')
-[ -n "$RT_ID" ] || { echo "Error: /laws/${ACT_ID}/graph has no .act.rt_id"; exit 1; }
+[ -n "$RT_ID" ] || { echo "Error: act metadata for ${ACT_ID} has no .act.rt_id"; exit 1; }
 
-cite_url=$(lawyer_cite_url "$ACT_ID" "$PARAGRAPH" "$PARAGRAPH_Q" "$SECTION" "$SECTION_Q" "$POINT" "$POINT_Q")
-lawyer_fetch_citation "$cite_url"
+# Idempotency on canonical (rt_id, citation)
+existing=$(jq -r --arg rt "$RT_ID" --arg cit "$CITATION" \
+  '.entries | to_entries[] | select(.value.rt_id == $rt and .value.citation == $cit) | .key' \
+  "$REGISTRY" | head -n1)
+if [ -n "$existing" ] && [ "$existing" != "$SLUG" ]; then
+  echo "Entry (rt_id=$RT_ID, citation=$CITATION) already registered as '$existing'. Reusing; no action taken."
+  exit 0
+fi
+
+if lawyer_is_mcp_source; then
+  reg_para=$(lawyer_format_coord "$PARAGRAPH" "$PARAGRAPH_Q")
+  reg_sec=$(lawyer_format_coord "$SECTION" "$SECTION_Q")
+  reg_pt=$(lawyer_format_coord "$POINT" "$POINT_Q")
+  lawyer_fetch_citation "$ACT_ID" "$reg_para" "$reg_sec" "$reg_pt"
+else
+  cite_url=$(lawyer_cite_url "$ACT_ID" "$PARAGRAPH" "$PARAGRAPH_Q" "$SECTION" "$SECTION_Q" "$POINT" "$POINT_Q")
+  lawyer_fetch_citation "$cite_url"
+fi
 if [ "$CITE_LIFECYCLE" = unknown ]; then
   echo "Error: citation lifecycle unknown for '$SLUG' ($CITE_FAILURE) — refusing to register, even with --force; no entry or snapshot was written." >&2
   exit 1
 fi
 cite_body="$CITE_BODY"
+cite_rt_id=$(printf '%s' "$cite_body" | jq -r 'if (.rt_id | type) == "string" then .rt_id else "" end' 2>/dev/null || true)
+if [ -n "$cite_rt_id" ] && [ "$cite_rt_id" != "$RT_ID" ]; then
+  echo "Error: citation rt_id mismatch for '$SLUG' (expected ${RT_ID}, got ${cite_rt_id}) — refusing to register; no entry or snapshot was written." >&2
+  exit 1
+fi
+cite_act_id=$(printf '%s' "$cite_body" | jq -r 'if (.act_id | type) == "number" then (.act_id | tostring) else "" end' 2>/dev/null || true)
+if [ -n "$cite_act_id" ] && [ "$cite_act_id" != "$ACT_ID" ]; then
+  echo "Error: citation act_id mismatch for '$SLUG' (expected ${ACT_ID}, got ${cite_act_id}) — refusing to register; no entry or snapshot was written." >&2
+  exit 1
+fi
 text=$(echo "$cite_body" | jq -r '.text // empty')
 REDAKTSIOON_URL=$(echo "$cite_body" | jq -r '.url // empty')
-REDAKTSIOON_ID=$(lawyer_redaction_id_from_url "$REDAKTSIOON_URL")
-[ -n "$text" ] || { echo "Error: citation endpoint returned empty text"; exit 1; }
+REDAKTSIOON_ID=$(lawyer_cite_redaction_id "$cite_body")
 
 # --force permits deliberate registration of an explicitly non-valid law only.
-REDAKTSIOON_DATE=$(echo "$cite_body" | jq -r '.redaktsioon_date // empty')
+# Check lifecycle guard before text presence so a verified-invalid citation with
+# null text is rejected for lifecycle (not misreported as empty text), while
+# still refusing to write an empty/fabricated snapshot even under --force.
+REDAKTSIOON_DATE=$(lawyer_cite_redaction_date "$cite_body")
 NEXT_REDAKTSIOON_DATE=$(echo "$cite_body" | jq -r '.next_redaktsioon_date // empty')
 NOT_IN_FORCE=0
 [ "$CITE_LIFECYCLE" = verified-invalid ] && NOT_IN_FORCE=1
@@ -85,6 +135,7 @@ fi
 if [ "$NOT_IN_FORCE" = "1" ]; then
   echo "WARNING: overriding lifecycle guard (--force): act ${ACT_ID} is status=${CITE_STATUS:-unknown}, in_force=${CITE_IN_FORCE:-unknown}."
 fi
+[ -n "$text" ] || { echo "Error: citation endpoint returned empty text — refusing to write empty snapshot; no entry or snapshot was written."; exit 1; }
 
 # Future-effective-date watch: store expected_effective_date only when the
 # served redaction is future-dated — the /changes/feed cannot see a later
@@ -105,8 +156,10 @@ printf '%s\n' "$normalised" > "${LAWS_DIR}/${SLUG}.txt" \
   || { echo "Error: could not write snapshot ${LAWS_DIR}/${SLUG}.txt — no registry entry written."; exit 1; }
 
 NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+ACT_ID_SOURCE=$(lawyer_feed_source_id)
 entry=$(jq -n \
   --argjson act "$ACT_ID" \
+  --arg actsrc "$ACT_ID_SOURCE" \
   --arg rt "$RT_ID" \
   --arg red "$REDAKTSIOON_ID" \
   --arg title "$ACT_TITLE" \
@@ -129,6 +182,7 @@ entry=$(jq -n \
   --arg expeff "$EXPECTED_EFFECTIVE_DATE" \
   '{
     act_id: $act,
+    act_id_source: $actsrc,
     rt_id: $rt,
     redaktsioon_id: (if $red == "" then null else $red end),
     redaktsioon_date: (if $reddate == "" then null else $reddate end),

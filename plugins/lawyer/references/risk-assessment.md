@@ -19,7 +19,8 @@ Violation of laws that could result in enforcement action.
 | No cookie consent | Kõrge | Implement cookie consent banner |
 | Missing DPA for enterprise clients | Keskmine | Prepare DPA template |
 | No InfoTS provider identification | Keskmine | Add company details to website |
-| No AKI registration (if required) | Keskmine | Register with AKI |
+| Missing conditional GDPR Art. 30 records, Art. 35 DPIA, or Art. 37(7) DPO notification to AKI (when triggered) | Keskmine | Maintain Art. 30 records, run DPIA if high-risk, and notify AKI if a DPO is designated ([GDPR](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32016R0679), verified 2026-12-20) |
+| Missing consumer distance withdrawal disclosure (VÕS §§ 53, 56, subject to exceptions) | Keskmine | Disclose 14-day right and applicable exceptions ([VÕS](https://www.riigiteataja.ee/akt/104122026017), [TTJA](https://ttja.ee/eraklient/tarbijaoiguste-valdkond/tarbija-oigused-ja-kohustused/tarbijalepingud), verified 2026-12-20) |
 | Privacy policy not in Estonian | Madal | Translate for Estonian market |
 
 ### 2. Contractual Risk
@@ -63,8 +64,8 @@ Damage to brand and customer trust.
 
 ### If the SaaS handles health data
 - **HIPAA** (US): Business Associate Agreement required if serving US healthcare
-- **GDPR Article 9**: Special category — explicit consent or legal obligation
-- **Risk level:** Kõrge — DPO appointment and DPIA mandatory
+- **GDPR Article 9**: Special category — explicit consent or another Art. 9(2) legal basis ([GDPR](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32016R0679), verified 2026-12-20)
+- **Risk level:** Kõrge — Art. 30 records apply; Art. 35 DPIA and Art. 37 DPO appointment (with Art. 37(7) AKI notification) are conditional on thresholds such as large-scale processing
 
 ### If the SaaS handles financial data / payments
 - **PSD2** (EU): Payment services require Finantsinspektsioon (FI) license

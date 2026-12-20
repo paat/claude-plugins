@@ -4,6 +4,8 @@
 set -uo pipefail
 source "$(dirname "$0")/lawyer-common.sh"
 
+lawyer_validate_source || exit 1
+
 FLAGGED=$(jq -r '.entries | to_entries[] | select(.value.needs_review == true) | .key' "$REGISTRY")
 [ -z "$FLAGGED" ] && { echo "No flagged entries to ack."; exit 0; }
 

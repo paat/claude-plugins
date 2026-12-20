@@ -106,6 +106,7 @@ test_lawyer_lifecycle() {
   "phantom":{"act_id":34398,"rt_id":"1061448","redaktsioon_id":"106032026010","redaktsioon_date":"2026-01-01","status":"valid","act_title":"Julgeolekumaksu seadus","act_type":"seadus","citation":"§ 18","citation_parts":{"paragraph":"18","paragraph_qualifier":"","section":"","section_qualifier":"","point":"","point_qualifier":""},"rt_url":"https://www.riigiteataja.ee/akt/106032026010","registered_at":"2026-01-01T00:00:00Z","verified_at":"2026-01-01T00:00:00Z","registered_by":"lawyer","purpose":"x","needs_review":false,"change_detected_at":null,"change":null,"gh_issue_url":null}
 }}
 REG
+  export FAKE_GRAPH='{"act":{"id":34398,"rt_id":"1061448","title":"Julgeolekumaksu seadus","act_type":"seadus"}}'
   export FAKE_FEED='{"items":[],"total":0}'
   export FAKE_CITATION='{"act_id":34398,"act_title":"Julgeolekumaksu seadus","paragraph":"18","text":"Maksumäär on 2%.","url":"https://www.riigiteataja.ee/akt/106032026010","status":"repealed","in_force":false,"redaktsioon_date":"2026-01-01"}'
   ec=0
@@ -127,6 +128,7 @@ REG
   "phantom":{"act_id":34398,"rt_id":"1061448","redaktsioon_id":"106032026010","redaktsioon_date":"2026-01-01","status":"valid","act_title":"Julgeolekumaksu seadus","act_type":"seadus","citation":"§ 18","citation_parts":{"paragraph":"18","paragraph_qualifier":"","section":"","section_qualifier":"","point":"","point_qualifier":""},"rt_url":"https://www.riigiteataja.ee/akt/106032026010","registered_at":"2026-01-01T00:00:00Z","verified_at":"2026-01-01T00:00:00Z","registered_by":"lawyer","purpose":"x","needs_review":true,"change_detected_at":"2026-05-01T00:00:00Z","change":{"feed_event_id":null,"type":"lifecycle","summary":"x","effective_date":null},"gh_issue_url":null}
 }}
 REG
+  export FAKE_GRAPH='{"act":{"id":34398,"rt_id":"1061448","title":"Julgeolekumaksu seadus","act_type":"seadus"}}'
   export FAKE_CITATION='{"act_id":34398,"act_title":"Julgeolekumaksu seadus","paragraph":"18","text":"Maksumäär on 2%.","url":"https://www.riigiteataja.ee/akt/106032026010","status":"repealed","in_force":false,"redaktsioon_date":"2026-01-01"}'
   ec=0
   output=$(cd "$workdir" && PATH="$workdir/bin:$PATH" EST_DATALAKE_API_KEY=test bash "$ackscr" phantom 2>&1) || ec=$?
@@ -134,7 +136,7 @@ REG
   assert_output_contains "V28: ack refusal message" "$output" "Refusing to ack"
   assert_json_field "V29: ack kept needs_review=true" "$workdir/.startup/law-registry.json" '.entries.phantom.needs_review' "true"
   assert_equals "V30: ack did not overwrite snapshot" "$(cat "$workdir/.startup/laws/phantom.txt")" "OLD TEXT"
-  unset FAKE_CITATION
+  unset FAKE_CITATION FAKE_GRAPH
   rm -rf "$workdir"
 
   # --- Pure text-processing helpers (no network) ---

@@ -28,6 +28,7 @@ case "$url" in
     exit 0
     ;;
   *changes/feed*) body='{"items":[],"total":0}' ;;
+  */laws/30099/graph) body='{"act":{"id":30099,"rt_id":"1099999","title":"Test Act","act_type":"seadus"}}' ;;
   *citation*)     body='{"status":"valid","in_force":true,"text":"x","url":"https://www.riigiteataja.ee/akt/106032026099","redaktsioon_date":"2026-01-01"}' ;;
   *)              body='{}' ;;
 esac
@@ -158,22 +159,30 @@ run_check "$WORK" >/dev/null
 [ "$(jq -r '.entries["future-act"].expected_effective_date' "$WORK/.startup/law-registry.json")" = "2026-09-01" ] \
   || { echo "FAIL: case5a baseline not re-based"; exit 1; }
 
-# 5b: real ack clears the flags and keeps the re-based baseline
+# 5b: real ack on a verified in-force redaction clears flags and expected_effective_date (T-004)
 (cd "$WORK" && bash "$ACK_SCRIPT" future-act) >/dev/null \
   || { echo "FAIL: case5b ack failed"; exit 1; }
 [ "$(jq -r '.entries["future-act"].needs_review' "$WORK/.startup/law-registry.json")" = "false" ] \
   || { echo "FAIL: case5b needs_review not cleared by ack"; exit 1; }
 [ "$(jq -r '.entries["future-act"].change' "$WORK/.startup/law-registry.json")" = "null" ] \
   || { echo "FAIL: case5b change not cleared by ack"; exit 1; }
-[ "$(jq -r '.entries["future-act"].expected_effective_date' "$WORK/.startup/law-registry.json")" = "2026-09-01" ] \
-  || { echo "FAIL: case5b ack must not touch expected_effective_date"; exit 1; }
+[ "$(jq -r '.entries["future-act"].expected_effective_date' "$WORK/.startup/law-registry.json")" = "null" ] \
+  || { echo "FAIL: case5b verified in-force ack must clear expected_effective_date"; exit 1; }
 
-# 5c: same RT response again -> NOT re-flagged (baseline now matches)
+# 5c: same RT response again -> NOT re-flagged (both post-ack and when re-armed at the re-based baseline)
 run_check "$WORK" >/dev/null
 [ "$(jq -r '.entries["future-act"].needs_review' "$WORK/.startup/law-registry.json")" = "false" ] \
-  || { echo "FAIL: case5c re-flagged after ack (permanent loop)"; exit 1; }
+  || { echo "FAIL: case5c re-flagged after ack"; exit 1; }
 [ "$(jq -r '.entries["future-act"].change' "$WORK/.startup/law-registry.json")" = "null" ] \
   || { echo "FAIL: case5c change set again after ack"; exit 1; }
+jq '.entries["future-act"].expected_effective_date = "2026-09-01"' \
+  "$WORK/.startup/law-registry.json" > "$WORK/.startup/law-registry.json.tmp"
+mv "$WORK/.startup/law-registry.json.tmp" "$WORK/.startup/law-registry.json"
+run_check "$WORK" >/dev/null
+[ "$(jq -r '.entries["future-act"].needs_review' "$WORK/.startup/law-registry.json")" = "false" ] \
+  || { echo "FAIL: case5c re-flagged on matching baseline (permanent loop)"; exit 1; }
+[ "$(jq -r '.entries["future-act"].change' "$WORK/.startup/law-registry.json")" = "null" ] \
+  || { echo "FAIL: case5c change set again on matching baseline"; exit 1; }
 
 # 5d: the announced date arrives and passes (simulated by re-basing both the
 # registry and RT to a past date) -> expected_effective_date cleared, no flag

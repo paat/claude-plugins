@@ -5,6 +5,8 @@
 set -uo pipefail
 source "$(dirname "$0")/lawyer-common.sh"
 
+lawyer_validate_source || exit 1
+
 SLUG="${1:-}"
 [ -n "$SLUG" ] || { echo "Usage: lawyer-ack.sh <slug>"; exit 1; }
 
