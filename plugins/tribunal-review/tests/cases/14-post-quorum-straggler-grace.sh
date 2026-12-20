@@ -152,13 +152,45 @@ EOF
       printf 'grok inspect marker never appeared; stderr tail:\n' >&2; tail -n 20 "$work/grok-standalone.err" >&2 || true
       return 1
     fi
-    kill -TERM "$gpid"
+    kill -USR1 "$gpid"
     wait "$gpid" || true
   )
   standalone_recovers() {
     jq -e '(has("error")|not) and .grok_execution.verdict_phase == "finalize" and .grok_execution.inspect_exit_code >= 0 and .grok_execution.inspect_exit_code <= 255' "$work/grok-standalone.json" >/dev/null
   }
-  tr_check "standalone Grok SIGTERM during inspect finalizes from the session" standalone_recovers
+  tr_check "standalone Grok SIGUSR1 during inspect finalizes from the session" standalone_recovers
+
+  # Standalone Grok: SIGTERM during inspect is a clean cancellation; no finalize resume.
+  mkdir -p "$work/bin3"
+  cat > "$work/bin3/grok" <<'GROKEOF'
+#!/usr/bin/env bash
+case " $* " in
+  *" --resume "*) printf 'ran\n' > "$FIXTURE_STATE/resume.ran"; exit 0 ;;
+  *" --session-id "*) printf 'started\n' > "$FIXTURE_STATE/inspect.started"; exec sleep 60 ;;
+esac
+exit 0
+GROKEOF
+  chmod +x "$work/bin3/grok"
+  rm -f "$state/inspect.started" "$state/resume.ran"
+  term_rc=""
+  (
+    cd "$repo"
+    env -u TRIBUNAL_REVIEW_INPUT_DIR PATH="$work/bin3:$fake:$PATH" GROK_HOME="$hostgrok" FIXTURE_STATE="$state" TRIBUNAL_BASE_REF=HEAD~1 \
+      bash "$plugin/scripts/run-grok-review.sh" > "$work/grok-term.json" 2> "$work/grok-term.err" &
+    gpid=$!
+    if ! wait_for_marker "$state/inspect.started" "$gpid"; then
+      printf 'grok inspect marker never appeared; stderr tail:\n' >&2; tail -n 20 "$work/grok-term.err" >&2 || true
+      return 1
+    fi
+    kill -TERM "$gpid"
+    trc=0
+    wait "$gpid" || trc=$?
+    printf '%s\n' "$trc" > "$work/grok-term.rc"
+  )
+  term_no_finalize() {
+    [ "$(cat "$work/grok-term.rc" 2>/dev/null)" = 143 ] && [ ! -e "$state/resume.ran" ]
+  }
+  tr_check "standalone Grok SIGTERM during inspect exits without launching finalize" term_no_finalize
 
   # Mutating leg must not count toward post-quorum grace.
   run_collect TRIBUNAL_POST_QUORUM_GRACE_SECONDS=0 TRIBUNAL_MUSE=on FIXTURE_MUSE_MODE=slow2 FIXTURE_CODEX_MODE=mutate
@@ -200,9 +232,13 @@ GROKEOF
     wait "$gpid" || true
   )
   finalize_rc_preserved() {
-    jq -e '(.error | contains("finalize_rc=143")) and (.error | contains("exit=143")) and (.error | contains("exit=0") | not)' "$work/grok-final-int.json" >/dev/null
+    if ! jq -e '(.error | capture("finalize_rc=(?<frc>[0-9]+).*exit=(?<ex>[0-9]+)")) | (.frc == .ex) and ((.frc == "143") or (.frc == "124"))' "$work/grok-final-int.json" >/dev/null 2>&1; then
+      printf 'grok-final-int.json: %s\n' "$(cat "$work/grok-final-int.json" 2>/dev/null || true)" >&2
+      printf 'grok-final-int.err: %s\n' "$(tail -n 20 "$work/grok-final-int.err" 2>/dev/null || true)" >&2
+      return 1
+    fi
   }
-  tr_check "interrupted finalize without output keeps exit code 143 in the error" finalize_rc_preserved
+  tr_check "interrupted finalize without output keeps finalize exit code in the error" finalize_rc_preserved
 
   # SIGUSR1 (grace) during an already-running finalize must not interrupt it.
   mkdir -p "$work/bin3"

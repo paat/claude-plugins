@@ -201,10 +201,11 @@ leg_probe_status() {
 
 # wait_wrappers [quorum_needed] [want_base] [want_head] [grok_recovery] [grace_seconds|off]
 wait_wrappers() {
-  local quorum_needed="${1:-0}" want_base="${2:-}" want_head="${3:-}" grok_recovery="${4:-permit}" grace_seconds="${5:-off}"
+  local quorum_needed="${1:-off}" want_base="${2:-}" want_head="${3:-}" grok_recovery="${4:-permit}" grace_seconds="${5:-off}"
   local index pid name rc running reaped remaining="${#REVIEW_PIDS[@]}" elapsed leg_status
-  local ok_count=0 grace_deadline="" grace_signaled=0 active_remaining active_names next_deadline wait_s dl fin_budget cand mut_msg
+  local grace_active=0 ok_count=0 grace_deadline="" grace_signaled=0 active_remaining active_names next_deadline wait_s dl fin_budget cand mut_msg
   local -A kill_deadlines=() quorum_ok_legs=() quorum_checked_legs=()
+  if [ "$quorum_needed" != off ] && [ "$grace_seconds" != off ]; then grace_active=1; fi
   while [ "$remaining" -gt 0 ]; do
     running="$(jobs -pr)"
     reaped=0
@@ -237,7 +238,7 @@ wait_wrappers() {
       fi
       if [ "$leg_status" = ok ]; then ok_count=$((ok_count + 1)); quorum_ok_legs[$name]=1; fi
     done
-    if [ "$quorum_needed" -gt 0 ] && [ "$grace_seconds" != off ]; then
+    if [ "$grace_active" -eq 1 ]; then
       active_remaining=0; active_names=""
       for index in "${!REVIEW_PIDS[@]}"; do
         name="${REVIEW_NAMES[$index]}"
@@ -259,8 +260,13 @@ wait_wrappers() {
       if [ "$ok_count" -ge "$quorum_needed" ] && [ -z "$grace_deadline" ] && [ "$active_remaining" -gt 0 ]; then
         grace_deadline=$((SECONDS + grace_seconds))
         if [ "$grace_seconds" -gt 0 ]; then
-          printf 'tribunal evidence: quorum reached (%d/%d ok); starting %ss post-quorum grace for:%s\n' \
-            "$ok_count" "$quorum_needed" "$grace_seconds" "$active_names" >&2
+          if [ "$quorum_needed" -eq 0 ]; then
+            printf 'tribunal evidence: quorum already satisfied; starting %ss post-quorum grace for:%s\n' \
+              "$grace_seconds" "$active_names" >&2
+          else
+            printf 'tribunal evidence: quorum reached (%d/%d ok); starting %ss post-quorum grace for:%s\n' \
+              "$ok_count" "$quorum_needed" "$grace_seconds" "$active_names" >&2
+          fi
         fi
       fi
       if [ -n "$grace_deadline" ] && [ "$grace_signaled" -eq 0 ] && [ "$SECONDS" -ge "$grace_deadline" ] \
@@ -282,9 +288,13 @@ wait_wrappers() {
           pid="${REVIEW_PIDS[$index]}"; name="${REVIEW_NAMES[$index]}"
           [ "${LEG_ACTIVE[$name]:-1}" = 1 ] || continue
           STRAGGLER_REASON[$name]="straggler terminated after post-quorum grace (${grace_seconds}s)"
-          if [ "$name" = grok ] && [ "$grok_recovery" = permit ]; then
+          if [ "$name" = grok ]; then
             signal_leg_term "$pid" USR1
-            kill_deadlines[$index]=$((SECONDS + fin_budget))
+            if [ "$grok_recovery" = permit ]; then
+              kill_deadlines[$index]=$((SECONDS + fin_budget))
+            else
+              kill_deadlines[$index]=$((SECONDS + 3))
+            fi
           else
             signal_leg_term "$pid" TERM
             kill_deadlines[$index]=$((SECONDS + 3))
@@ -312,7 +322,7 @@ wait_wrappers() {
     fi
     if [ "$remaining" -gt 0 ] && [ "$reaped" -eq 0 ]; then
       next_deadline=""
-      if [ "$grace_signaled" -eq 0 ] && [ -n "$grace_deadline" ]; then
+      if [ "$grace_signaled" -eq 0 ] && [ -n "$grace_deadline" ] && [ "${active_remaining:-0}" -gt 0 ]; then
         next_deadline="$grace_deadline"
       elif [ "$grace_signaled" -eq 1 ]; then
         for index in "${!REVIEW_PIDS[@]}"; do
@@ -322,13 +332,17 @@ wait_wrappers() {
         done
       fi
       stop_wait_timer
+      wait_s=""
       if [ -n "$next_deadline" ]; then
         wait_s=$((next_deadline - SECONDS))
         [ "$wait_s" -gt 0 ] || continue
-        sleep "$wait_s" & WAIT_TIMER_PID=$!
-      elif [ "$quorum_needed" -gt 0 ] && [ "$grace_seconds" != off ]; then
+        [ "$wait_s" -le 5 ] || wait_s=5
+      elif [ "$grace_active" -eq 1 ]; then
         # Bound wait -n so a completion missed after jobs -pr is reaped within 5s.
-        sleep 5 & WAIT_TIMER_PID=$!
+        wait_s=5
+      fi
+      if [ -n "$wait_s" ]; then
+        sleep "$wait_s" & WAIT_TIMER_PID=$!
       fi
       wait -n || true
       if [ -n "$WAIT_TIMER_PID" ] && [[ $'\n'"$(jobs -pr)"$'\n' != *$'\n'"$WAIT_TIMER_PID"$'\n'* ]]; then

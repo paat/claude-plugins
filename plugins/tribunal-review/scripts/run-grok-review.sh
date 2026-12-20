@@ -76,17 +76,20 @@ GROK_CHILD_PID=""
 GROK_GRACE_INTERRUPTED=0
 GROK_FINALIZE_INTERRUPTED=0
 GROK_INSPECT_STARTED=0
+GROK_TERM_INTERRUPTED=0
+GROK_WAIT_INTERRUPTED=0
 # SIGTERM from the collector's post-quorum grace: stop the inspect child and fall
 # through to finalize. Bash only runs traps between foreground commands or during
 # `wait`, so run_grok waits on a background child.
 tribunal_grok_on_term() {
-  if [ "$GROK_ACTIVE_PHASE" = inspect ] && [ "$GROK_GRACE_INTERRUPTED" -eq 0 ]; then
-    GROK_GRACE_INTERRUPTED=1
+  GROK_TERM_INTERRUPTED=1
+  GROK_WAIT_INTERRUPTED=1
+  if [ "$GROK_ACTIVE_PHASE" = inspect ]; then
     [ -z "$GROK_CHILD_PID" ] || kill -TERM "$GROK_CHILD_PID" 2>/dev/null || true
   elif [ "$GROK_ACTIVE_PHASE" = finalize ]; then
     GROK_FINALIZE_INTERRUPTED=1
     [ -z "$GROK_CHILD_PID" ] || kill -TERM "$GROK_CHILD_PID" 2>/dev/null || true
-  elif [ -z "$GROK_ACTIVE_PHASE" ]; then
+  else
     exit 143
   fi
 }
@@ -94,6 +97,7 @@ trap 'tribunal_grok_cleanup' EXIT
 # SIGUSR1 from the collector's post-quorum grace: stop inspect, but never interrupt
 # an already-running finalize.
 tribunal_grok_on_grace() {
+  GROK_WAIT_INTERRUPTED=1
   if [ "$GROK_ACTIVE_PHASE" = inspect ] && [ "$GROK_GRACE_INTERRUPTED" -eq 0 ]; then
     GROK_GRACE_INTERRUPTED=1
     [ -z "$GROK_CHILD_PID" ] || kill -TERM "$GROK_CHILD_PID" 2>/dev/null || true
@@ -255,15 +259,17 @@ run_grok() {
     --cwd "$WALK_ROOT" --prompt-file "$prompt" \
     > "$out" 2> "$err" &
   GROK_CHILD_PID=$!
-  if { [ "$phase" = inspect ] && [ "$GROK_GRACE_INTERRUPTED" -eq 1 ]; } \
+  if [ "$GROK_TERM_INTERRUPTED" -eq 1 ] \
+      || { [ "$phase" = inspect ] && [ "$GROK_GRACE_INTERRUPTED" -eq 1 ]; } \
       || { [ "$phase" = finalize ] && [ "$GROK_FINALIZE_INTERRUPTED" -eq 1 ]; }; then
     kill -TERM "$GROK_CHILD_PID" 2>/dev/null || true
   fi
   local wait_rc=0
   while true; do
+    GROK_WAIT_INTERRUPTED=0
     wait_rc=0
     wait "$GROK_CHILD_PID" || wait_rc=$?
-    if kill -0 "$GROK_CHILD_PID" 2>/dev/null; then
+    if [ "$GROK_WAIT_INTERRUPTED" -eq 1 ] || kill -0 "$GROK_CHILD_PID" 2>/dev/null; then
       continue
     fi
     break
@@ -322,6 +328,9 @@ LAST_OUT="$INSPECT_OUT"
 LAST_ERR="$INSPECT_ERR"
 LAST_RC=$rc
 capture_session_id "$INSPECT_OUT"
+if [ "$GROK_TERM_INTERRUPTED" -eq 1 ]; then
+  exit 143
+fi
 
 if [ "$rc" -eq 0 ] && emit_from_envelope "$INSPECT_OUT" "$INSPECT_ERR" "$rc" inspect "$rc" "$GROK_EFFORT"; then
   exit 0
