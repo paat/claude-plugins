@@ -63,7 +63,7 @@ _lawyer_dl_args_allow_helper() {
       continue
     fi
     case "$1" in
-      -s|--silent|-S|--show-error|-f|--fail|-sS) ;;
+      -s|--silent|-S|--show-error|-f|--fail|-sS|-G|--get) ;;
       --max-time|--connect-timeout|-o|--output|-w|--write-out|-X|--request|\
       -H|--header|-d|--data|--data-raw|--data-binary|--data-urlencode|--json)
         expect_val=1 ;;

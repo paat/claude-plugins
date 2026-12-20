@@ -38,6 +38,7 @@ else
   FEED_CURSOR_TARGET="$FEED_REQUESTED_AT"
 
   events='[]'
+  events_file=""
   feed_reason=""
   feed_add_reason() {
     if [ -n "$feed_reason" ]; then
@@ -50,72 +51,92 @@ else
   feed_fetch_ok=0
   body=""
   if lawyer_is_mcp_source; then
-    mcp_err_file=$(mktemp)
-    mcp_rc=0
-    body=$(lawyer_mcp changes "since=${SINCE}" "limit=${FEED_LIMIT}" 2>"$mcp_err_file") || mcp_rc=$?
-    mcp_err=$(tr '\n' ' ' < "$mcp_err_file" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')
-    rm -f "$mcp_err_file"
-    if [ "$mcp_rc" -ne 0 ]; then
-      feed_add_reason "${mcp_err:-MCP changes failed (exit $mcp_rc)}"
-    else
-      feed_fetch_ok=1
-    fi
-  else
-    # datalake-api.md: since, limit, and domain only — no offset or next page.
-    # A page that fills limit is unproven; do not invent a continuation parameter.
-    feed_url="$DATALAKE_URL/api/v1/changes/feed?since=${SINCE}&limit=${FEED_LIMIT}"
-    curl_rc=0
-    resp=$(lawyer_dl_curl --max-time 30 -s -w '\n%{http_code}' "$feed_url") || curl_rc=$?
-    body=$(printf '%s' "$resp" | sed '$d')
-    code=$(printf '%s' "$resp" | tail -n1)
-    case "$code" in
-      [0-9][0-9][0-9]) ;;
-      *) code=000 ;;
-    esac
-    if [ "$curl_rc" -ne 0 ]; then
-      feed_add_reason "transport (HTTP $code)"
-    else
-      case "$code" in
-        2[0-9][0-9]) feed_fetch_ok=1 ;;
-        *) feed_add_reason "HTTP $code" ;;
-      esac
-    fi
-  fi
-
-  # Usable items are still applied when the page itself is partial, warned, or full.
-  # Transport/MCP failure and schema-invalid bodies are not a feed page.
-  if [ "$feed_fetch_ok" = 1 ]; then
-    if ! printf '%s' "$body" | jq -e 'type == "object" and (.items | type) == "array"' >/dev/null 2>&1; then
-      feed_add_reason "malformed or schema-invalid feed"
-    else
-      events=$(printf '%s' "$body" | jq -c '.items')
-      partial_flag=$(printf '%s' "$body" | jq -r 'if .partial == true then "yes" else "no" end')
-      warn_flag=$(printf '%s' "$body" | jq -r 'if .warnings == null then "no" elif (.warnings | type) != "array" then "yes" elif (.warnings | length) > 0 then "yes" else "no" end')
-      item_count=$(printf '%s' "$events" | jq -r 'length')
-      # On native MCP, top-level .partial is a corpus-coverage descriptor emitted
-      # for all snapshots (not a truncated feed page); datalake uses it for
-      # incomplete feed pages.
-      if ! lawyer_is_mcp_source && [ "$partial_flag" = "yes" ]; then
-        feed_add_reason "partial"
+    FEED_MAX_BATCHES=10
+    events_file=$(mktemp)
+    printf '[]\n' > "$events_file"
+    mcp_offset=0
+    mcp_batch=0
+    mcp_drained=0
+    mcp_failed=0
+    mcp_snap_id=""
+    mcp_as_of=""
+    mcp_total=""
+    item_count=0
+    warn_flag="no"
+    while [ "$mcp_batch" -lt "$FEED_MAX_BATCHES" ]; do
+      mcp_err_file=$(mktemp)
+      mcp_rc=0
+      if [ "$mcp_offset" -gt 0 ]; then
+        body=$(lawyer_mcp changes "since=${SINCE}" "offset=${mcp_offset}" "limit=${FEED_LIMIT}" 2>"$mcp_err_file") || mcp_rc=$?
+      else
+        body=$(lawyer_mcp changes "since=${SINCE}" "limit=${FEED_LIMIT}" 2>"$mcp_err_file") || mcp_rc=$?
       fi
-      [ "$warn_flag" = "yes" ] && feed_add_reason "warnings"
-      if lawyer_is_mcp_source; then
-        # Protect MCP feed cursor: refuse advance on paginated/incomplete
-        # snapshots, require valid as_of, ceiling at min(as_of, requested_at),
-        # and never move last_feed_check_at backward on stale snapshots.
-        mcp_next_offset=$(printf '%s' "$body" | jq -r 'if .next_offset == null then "" else (.next_offset | tostring) end')
-        mcp_total=$(printf '%s' "$body" | jq -r 'if (.total | type) == "number" then (.total | tostring) else "" end')
-        if [ -n "$mcp_next_offset" ]; then
-          if [ -z "$PREV_CURSOR" ]; then
-            feed_add_reason "feed limit reached (${item_count}/${mcp_total:-?} events, next_offset=${mcp_next_offset}) on initial 90-day lookback — cursor not advanced; narrow last_feed_check_at or inspect recent changes manually"
-          else
-            feed_add_reason "paginated: feed limit reached (${item_count}/${mcp_total:-?} events, next_offset=${mcp_next_offset}) — more events remain; cursor not advanced"
-          fi
-        elif [ -n "$mcp_total" ] && [ "$item_count" -lt "$mcp_total" ]; then
+      mcp_err=$(tr '\n' ' ' < "$mcp_err_file" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')
+      rm -f "$mcp_err_file"
+      if [ "$mcp_rc" -ne 0 ]; then
+        feed_add_reason "${mcp_err:-MCP changes failed (exit $mcp_rc)}"
+        mcp_failed=1
+        break
+      fi
+      if ! printf '%s' "$body" | jq -e 'type == "object" and (.items | type) == "array"' >/dev/null 2>&1; then
+        feed_add_reason "malformed or schema-invalid feed"
+        mcp_failed=1
+        break
+      fi
+      batch_snap=$(printf '%s' "$body" | jq -r 'if (.snapshot_id | type) == "string" then .snapshot_id else "" end')
+      batch_as_of=$(printf '%s' "$body" | jq -r 'if (.as_of | type) == "string" then .as_of else "" end')
+      batch_total=$(printf '%s' "$body" | jq -r 'if (.total | type) == "number" then (.total | tostring) else "" end')
+      batch_next_offset=$(printf '%s' "$body" | jq -r 'if .next_offset == null then "" else (.next_offset | tostring) end')
+      batch_warn=$(printf '%s' "$body" | jq -r 'if .warnings == null then "no" elif (.warnings | type) != "array" then "yes" elif (.warnings | length) > 0 then "yes" else "no" end')
+      batch_count=$(printf '%s' "$body" | jq -r '.items | length')
+      [ "$batch_warn" = "yes" ] && warn_flag="yes"
+      if [ "$mcp_batch" -eq 0 ]; then
+        mcp_snap_id="$batch_snap"
+        mcp_as_of="$batch_as_of"
+        mcp_total="$batch_total"
+        feed_fetch_ok=1
+      elif [ "$batch_snap" != "$mcp_snap_id" ] || [ "$batch_as_of" != "$mcp_as_of" ] || [ "$batch_total" != "$mcp_total" ]; then
+        feed_add_reason "MCP snapshot drifted across change-feed batches"
+        mcp_failed=1
+        break
+      fi
+      batch_items_file=$(mktemp)
+      printf '%s' "$body" | jq -c '.items' > "$batch_items_file"
+      if jq -s -c '.[0] + .[1]' "$events_file" "$batch_items_file" > "${events_file}.tmp"; then
+        mv "${events_file}.tmp" "$events_file"
+      else
+        rm -f "${events_file}.tmp" "$batch_items_file"
+        feed_add_reason "feed item aggregation failed"
+        mcp_failed=1
+        break
+      fi
+      rm -f "$batch_items_file"
+      item_count=$((item_count + batch_count))
+      if [ -z "$batch_next_offset" ]; then
+        if [ -n "$mcp_total" ] && [ "$item_count" -lt "$mcp_total" ]; then
           feed_add_reason "incomplete MCP feed (${item_count}/${mcp_total} events without next_offset)"
         fi
-        mcp_as_of=$(printf '%s' "$body" | jq -r 'if (.as_of | type) == "string" then .as_of else "" end')
-        IFS='|' read -r mcp_cursor_state mcp_cursor_val <<< "$(python3 -c '
+        mcp_drained=1
+        break
+      fi
+      if ! [[ "$batch_next_offset" =~ ^[1-9][0-9]*$ ]] || [ "$batch_next_offset" -ne $((mcp_offset + batch_count)) ]; then
+        feed_add_reason "invalid MCP pagination cursor (next_offset=${batch_next_offset})"
+        mcp_failed=1
+        break
+      fi
+      mcp_offset="$batch_next_offset"
+      mcp_batch=$((mcp_batch + 1))
+    done
+    if [ "$feed_fetch_ok" = 1 ]; then
+      [ "$warn_flag" = "yes" ] && feed_add_reason "warnings"
+      if [ "$mcp_drained" -eq 0 ] && [ "$mcp_failed" -eq 0 ]; then
+        if [ -z "$PREV_CURSOR" ]; then
+          feed_add_reason "feed limit reached (${item_count}/${mcp_total:-?} events, next_offset=${mcp_offset}) on initial 90-day lookback — cursor not advanced; narrow last_feed_check_at or inspect recent changes manually"
+        else
+          feed_add_reason "paginated: feed limit reached (${item_count}/${mcp_total:-?} events, next_offset=${mcp_offset}) — more events remain; cursor not advanced"
+        fi
+      fi
+      IFS='|' read -r mcp_cursor_state mcp_cursor_val <<< "$(python3 -c '
 import datetime as dt, sys
 as_of_raw, req_raw, prev_raw = sys.argv[1:4]
 def parse(s):
@@ -139,28 +160,70 @@ if p is not None and target < p:
     sys.exit(0)
 print("ok|" + target.strftime("%Y-%m-%dT%H:%M:%SZ"))
 ' "$mcp_as_of" "$FEED_REQUESTED_AT" "$PREV_CURSOR")"
-        case "$mcp_cursor_state" in
-          ok) FEED_CURSOR_TARGET="$mcp_cursor_val" ;;
-          stale) feed_add_reason "stale snapshot (as_of precedes last_feed_check_at)" ;;
-          *) feed_add_reason "missing or invalid snapshot as_of" ;;
-        esac
-      elif [ "$item_count" -ge "$FEED_LIMIT" ]; then
-        # Legacy datalake REST has no pagination; item order and whether since
-        # is inclusive are undocumented, so a full page must not move
-        # last_feed_check_at past events this page did not return. MCP never
-        # uses this saturated lifecycle shortcut.
-        FEED_SATURATED=1
+      case "$mcp_cursor_state" in
+        ok) FEED_CURSOR_TARGET="$mcp_cursor_val" ;;
+        stale) feed_add_reason "stale snapshot (as_of precedes last_feed_check_at)" ;;
+        *) feed_add_reason "missing or invalid snapshot as_of" ;;
+      esac
+    fi
+  else
+    # datalake-api.md: since, limit, and domain only — no offset or next page.
+    # A page that fills limit is unproven; do not invent a continuation parameter.
+    feed_url="$DATALAKE_URL/api/v1/changes/feed?since=${SINCE}&limit=${FEED_LIMIT}"
+    curl_rc=0
+    resp=$(lawyer_dl_curl --max-time 30 -s -w '\n%{http_code}' "$feed_url") || curl_rc=$?
+    body=$(printf '%s' "$resp" | sed '$d')
+    code=$(printf '%s' "$resp" | tail -n1)
+    case "$code" in
+      [0-9][0-9][0-9]) ;;
+      *) code=000 ;;
+    esac
+    if [ "$curl_rc" -ne 0 ]; then
+      feed_add_reason "transport (HTTP $code)"
+    else
+      case "$code" in
+        2[0-9][0-9]) feed_fetch_ok=1 ;;
+        *) feed_add_reason "HTTP $code" ;;
+      esac
+    fi
+
+    # Usable items are still applied when the page itself is partial, warned, or full.
+    # Transport failure and schema-invalid bodies are not a feed page.
+    if [ "$feed_fetch_ok" = 1 ]; then
+      if ! printf '%s' "$body" | jq -e 'type == "object" and (.items | type) == "array"' >/dev/null 2>&1; then
+        feed_add_reason "malformed or schema-invalid feed"
+      else
+        events=$(printf '%s' "$body" | jq -c '.items')
+        partial_flag=$(printf '%s' "$body" | jq -r 'if .partial == true then "yes" else "no" end')
+        warn_flag=$(printf '%s' "$body" | jq -r 'if .warnings == null then "no" elif (.warnings | type) != "array" then "yes" elif (.warnings | length) > 0 then "yes" else "no" end')
+        item_count=$(printf '%s' "$events" | jq -r 'length')
+        [ "$partial_flag" = "yes" ] && feed_add_reason "partial"
+        [ "$warn_flag" = "yes" ] && feed_add_reason "warnings"
+        if [ "$item_count" -ge "$FEED_LIMIT" ]; then
+          # Legacy datalake REST has no pagination; item order and whether since
+          # is inclusive are undocumented, so a full page must not move
+          # last_feed_check_at past events this page did not return.
+          FEED_SATURATED=1
+        fi
       fi
     fi
   fi
 
   # Match feed events against registered rt_ids (domain ignored — rt_id is identity).
   rt_ids_json=$(printf '%s\n' "$RT_IDS" | jq -R . | jq -s .)
-  matched=$(printf '%s' "$events" | jq -c --argjson rts "$rt_ids_json" '[.[] | select(.rt_id as $r | $rts | index($r))]') || {
-    matched='[]'
-    # A failed match is not an empty page: keep the cursor so the event is not skipped.
-    feed_add_reason "feed item match failed"
-  }
+  if [ -n "$events_file" ]; then
+    matched=$(jq -c --argjson rts "$rt_ids_json" '[.[] | select(.rt_id as $r | $rts | index($r))]' "$events_file") || {
+      matched='[]'
+      feed_add_reason "feed item match failed"
+    }
+    rm -f "$events_file"
+  else
+    matched=$(printf '%s' "$events" | jq -c --argjson rts "$rt_ids_json" '[.[] | select(.rt_id as $r | $rts | index($r))]') || {
+      matched='[]'
+      # A failed match is not an empty page: keep the cursor so the event is not skipped.
+      feed_add_reason "feed item match failed"
+    }
+  fi
 
   # Re-detection while an issue is open (gh_issue_url != null) updates change info
   # but does NOT re-create an issue — surfaced as a reminder elsewhere.
@@ -424,20 +487,58 @@ fi
 # Future-effective-date watch (feed- and lifecycle-independent). /changes/feed
 # only reports events it detects; a postponement of a not-yet-in-force act's
 # effective date is not itself an "event" the feed necessarily surfaces, so an
-# entry can silently drift out of sync with reality. Poll RT directly for any
-# entry carrying expected_effective_date and compare against the served
-# redaction's "Jõustumise kp:" header. Best-effort: a curl failure or
-# unparseable header skips that entry silently — never fails the run.
+# entry can silently drift out of sync with reality.
+# - In datalake mode: poll RT directly for any entry carrying
+#   expected_effective_date and compare against the served redaction's
+#   "Jõustumise kp:" header (best-effort; skips silently on curl/parse failure).
+# - In LAWYER_SOURCE=arikratt mode: never fetch raw HTML or direct RT resources;
+#   query native `lawyer_mcp act act_id=<stored>`, verify matching id/rt_id,
+#   and read structured `.act.valid_from` ISO date (fail incomplete without
+#   modifying the entry if unavailable or mismatched).
 FE_SLUGS=$(jq -r '.entries | to_entries[] | select(.value.expected_effective_date != null and .value.needs_review != true) | .key' "$REGISTRY")
 TODAY=$(date -u +%Y-%m-%d)
 while IFS= read -r feslug; do
   [ -z "$feslug" ] && continue
-  fe_rt_id=$(jq -r --arg s "$feslug" '.entries[$s].rt_id' "$REGISTRY")
+  fe_rt_id=$(jq -r --arg s "$feslug" '.entries[$s].rt_id // empty' "$REGISTRY")
   fe_expected=$(jq -r --arg s "$feslug" '.entries[$s].expected_effective_date' "$REGISTRY")
-  [ -n "$fe_rt_id" ] || continue
-  fe_html=$(curl --max-time 30 -s "$RT_PUBLIC_API/akt/${fe_rt_id}/blob-html" 2>/dev/null) || continue
-  fe_new=$(printf '%s' "$fe_html" | lawyer_extract_effective_date 2>/dev/null) || continue
-  [ -n "$fe_new" ] || continue
+  fe_new=""
+  if lawyer_is_mcp_source; then
+    fe_act_id=$(jq -r --arg s "$feslug" '.entries[$s].act_id // empty' "$REGISTRY")
+    if ! [[ "$fe_act_id" =~ ^[1-9][0-9]*$ ]]; then
+      echo "WARNING: $feslug: tulevase jõustumiskuupäeva kontroll ebaõnnestus (missing or invalid act_id) — incomplete coverage; entry left unchanged." >&2
+      LC_INCOMPLETE=1
+      continue
+    fi
+    fe_err_file=$(mktemp)
+    fe_rc=0
+    fe_body=$(lawyer_mcp act "act_id=${fe_act_id}" 2>"$fe_err_file") || fe_rc=$?
+    fe_err=$(tr '\n' ' ' < "$fe_err_file" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')
+    rm -f "$fe_err_file"
+    if [ "$fe_rc" -ne 0 ]; then
+      echo "WARNING: $feslug: tulevase jõustumiskuupäeva kontroll ebaõnnestus (${fe_err:-MCP act failed (exit $fe_rc)}) — incomplete coverage; entry left unchanged." >&2
+      LC_INCOMPLETE=1
+      continue
+    fi
+    IFS='|' read -r fe_check_state fe_check_val <<< "$(printf '%s' "$fe_body" | jq -r --arg act_id "$fe_act_id" --arg rt_id "$fe_rt_id" '
+      if (.act | type) != "object" then "err|missing act object"
+      elif ((.act.id | type) != "number") or ((.act.id | tostring) != $act_id) then "err|act_id mismatch"
+      elif ($rt_id != "" and ((.act.rt_id | type) != "string" or .act.rt_id != $rt_id)) then "err|rt_id mismatch"
+      elif (.act.valid_from | type) != "string" or ((.act.valid_from | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")) | not) then "err|missing or invalid act.valid_from"
+      else "ok|" + .act.valid_from
+      end
+    ' 2>/dev/null || echo "err|invalid act JSON")"
+    if [ "$fe_check_state" != "ok" ] || [ -z "$fe_check_val" ]; then
+      echo "WARNING: $feslug: tulevase jõustumiskuupäeva kontroll ebaõnnestus (${fe_check_val:-unverified act response}) — incomplete coverage; entry left unchanged." >&2
+      LC_INCOMPLETE=1
+      continue
+    fi
+    fe_new="$fe_check_val"
+  else
+    [ -n "$fe_rt_id" ] || continue
+    fe_html=$(curl --max-time 30 -s "$RT_PUBLIC_API/akt/${fe_rt_id}/blob-html" 2>/dev/null) || continue
+    fe_new=$(printf '%s' "$fe_html" | lawyer_extract_effective_date 2>/dev/null) || continue
+    [ -n "$fe_new" ] || continue
+  fi
   if [ "$fe_new" != "$fe_expected" ]; then
     NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     # Re-baseline to the announced date so the same postponement/acceleration

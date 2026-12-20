@@ -75,6 +75,15 @@ assert_output_not_contains "DLA5: helper key never in curl argv" "$(cat "$dla_ro
 assert_output_contains "DLA6: parent env keeps key unset" "$dla_out" "parent=UNSET"
 assert_output_not_contains "DLA7: helper key never in output" "$dla_out" "syn-helper-01"
 
+# 1b. Documented KOV search with -G --data-urlencode uses with-datalake on hosted default
+dla_reset; dla_ec=0
+dla_out=$(cd "$dla_proj" && dla_env PATH="$dla_bin:$dla_nohelper_bin" DLA_SYNTHETIC_HELPER_KEY="syn-kov-01" \
+  bash -c 'set -euo pipefail; source "$1/scripts/lawyer-common.sh"; lawyer_dl_curl --max-time 30 -s -G --data-urlencode "q=reklaam" --data-urlencode "status=valid" --data-urlencode "municipality=Tallinn" "$DATALAKE_URL/api/v1/laws/search"' _ "$PLUGIN_ROOT" 2>&1) || dla_ec=$?
+assert_exit_code "DLA7b: documented -G --data-urlencode KOV search succeeds" "$dla_ec" 0
+assert_equals "DLA7c: -G KOV search invokes with-datalake once" "$(cat "$dla_root/hits")" "1"
+assert_output_contains "DLA7d: -G KOV search sends helper key via FD3 header" "$(cat "$dla_root/hdrs")" "X-API-Key: syn-kov-01"
+assert_output_not_contains "DLA7e: -G KOV search never leaks key in curl argv" "$(cat "$dla_root/args")" "syn-kov-01"
+
 # 2. Preflight: helper ok, helper 401, helper error, absent helper, explicit precedence, keyless custom
 dla_reset; dla_ec=0
 dla_out=$(cd "$dla_proj" && dla_env PATH="$dla_bin:$dla_nohelper_bin" DLA_AUTH_CODE=200 DLA_SYNTHETIC_HELPER_KEY="syn-pf" bash "$PLUGIN_ROOT/scripts/lawyer-preflight.sh" 2>&1) || dla_ec=$?

@@ -65,7 +65,18 @@ if action == "search":
     sys.exit(0)
 
 if action == "act" and params.get("act_id") == "42":
-    print(json.dumps({"status": "available", "act": {"id": 42, "rt_id": "12345", "title": "Test Seadus", "act_type": "seadus"}, "next_offset": None}))
+    if os.environ.get("MCP_ACT_FAIL") == "1":
+        print("unavailable: act service unavailable", file=sys.stderr)
+        sys.exit(3)
+    act_obj = {
+        "id": int(os.environ.get("MCP_ACT_ID_OVERRIDE", "42")),
+        "rt_id": os.environ.get("MCP_ACT_RT_ID_OVERRIDE", "12345"),
+        "title": "Test Seadus",
+        "act_type": "seadus",
+    }
+    if os.environ.get("MCP_ACT_VALID_FROM"):
+        act_obj["valid_from"] = os.environ["MCP_ACT_VALID_FROM"]
+    print(json.dumps({"status": "available", "act": act_obj, "next_offset": None}))
     sys.exit(0)
 
 if action == "citation" and params.get("act_id") == "42" and params.get("paragraph"):
@@ -111,13 +122,37 @@ if action == "changes":
     }
     if mode == "warnings":
         resp["warnings"] = ["incomplete"]
+    elif mode in ("paginated_drain", "paginated_warn_batch2", "paginated_drift"):
+        off = int(params.get("offset", "0"))
+        if off == 0:
+            resp["items"] = [
+                {"id": i, "rt_id": "99999", "change_type": "amended", "act_title": "Other", "detected_at": "2026-12-18T00:00:00Z", "domains": []}
+                for i in range(1, 501)
+            ]
+            resp["total"] = 650
+            resp["next_offset"] = 500
+        else:
+            items = [
+                {"id": i, "rt_id": "99999", "change_type": "amended", "act_title": "Other", "detected_at": "2026-12-18T00:00:00Z", "domains": []}
+                for i in range(501, 651)
+            ]
+            if mode == "paginated_drain":
+                items[99] = {"id": 600, "rt_id": "12345", "change_type": "amended", "act_title": "Test Seadus", "description": "Late event past 500", "effective_date": "2026-12-19", "detected_at": "2026-12-18T12:00:00Z", "domains": []}
+            resp["items"] = items
+            resp["total"] = 650
+            resp["next_offset"] = None
+            if mode == "paginated_warn_batch2":
+                resp["warnings"] = ["late-batch-warning"]
+            if mode == "paginated_drift":
+                resp["snapshot_id"] = "s2-drifted"
     elif mode == "paginated":
+        off = int(params.get("offset", "0"))
         resp["items"] = [
-            {"id": i, "rt_id": "99999", "change_type": "amended", "act_title": "Other", "detected_at": "2026-12-18T00:00:00Z", "domains": []}
+            {"id": off + i, "rt_id": "99999", "change_type": "amended", "act_title": "Other", "detected_at": "2026-12-18T00:00:00Z", "domains": []}
             for i in range(1, 501)
         ]
-        resp["total"] = 650
-        resp["next_offset"] = 500
+        resp["total"] = 6000
+        resp["next_offset"] = off + 500
     elif mode == "saturated_no_as_of":
         resp["items"] = [
             {"id": i, "rt_id": "99999", "change_type": "amended", "act_title": "Other", "detected_at": "2026-12-18T00:00:00Z", "domains": []}
@@ -337,9 +372,9 @@ assert_exit_code "MCP29: stale MCP snapshot exits 1" "$mcp_ec" 1
 assert_json_field "MCP30: stale MCP snapshot does not move cursor backward" "$mcp_proj/.startup/law-registry.json" '.last_feed_check_at' "2026-12-15T12:30:00Z"
 assert_output_contains "MCP31: stale MCP snapshot warns" "$mcp_out" "stale snapshot"
 
-# 4c. Warnings, paginated (500 items + next_offset), saturated_no_as_of (500 items + null as_of),
-#     no_as_of, bad_as_of, and MCP failure all hold cursor (never using legacy saturated shortcut)
-for mcp_mode in warnings paginated saturated_no_as_of no_as_of bad_as_of fail; do
+# 4c. Warnings, paginated (>batch cap), paginated_warn_batch2, paginated_drift,
+#     saturated_no_as_of, no_as_of, bad_as_of, and MCP failure all hold cursor
+for mcp_mode in warnings paginated paginated_warn_batch2 paginated_drift saturated_no_as_of no_as_of bad_as_of fail; do
   mcp_reset_logs; mcp_ec=0
   (cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
     MCP_CITE_VALID_FROM="2026-06-01" MCP_CITE_REDACTION_ID="12345100" \
@@ -348,6 +383,21 @@ for mcp_mode in warnings paginated saturated_no_as_of no_as_of bad_as_of fail; d
   assert_exit_code "MCP32-$mcp_mode: check exits 1 on $mcp_mode feed" "$mcp_ec" 1
   assert_json_field "MCP33-$mcp_mode: cursor held on $mcp_mode feed" "$mcp_proj/.startup/law-registry.json" '.last_feed_check_at' "2026-12-15T12:30:00Z"
 done
+
+# 4c2. Multi-batch MCP feed (>500 events) drains continuation batches, matches events past 500, and advances cursor
+mcp_reset_logs; mcp_ec=0
+(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
+  MCP_CITE_VALID_FROM="2026-06-01" MCP_CITE_REDACTION_ID="12345100" \
+  MCP_FEED_MODE="paginated_drain" MCP_FEED_AS_OF="2026-12-19T00:00:00Z" \
+  bash "$mcp_scripts/lawyer-check.sh" >/dev/null 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33a1: multi-batch >500 MCP feed drains cleanly" "$mcp_ec" 0
+assert_json_field "MCP33a2: drained >500 feed advances cursor to as_of" "$mcp_proj/.startup/law-registry.json" '.last_feed_check_at' "2026-12-19T00:00:00Z"
+assert_json_field "MCP33a3: event past 500 flags registered entry" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].change.feed_event_id' "600"
+assert_output_contains "MCP33a4: check resumes with offset=500" "$(cat "$mcp_root/calls.log")" "changes since=2026-12-15T12:30:00Z offset=500 limit=500"
+assert_equals "MCP33a5: drained >500 feed makes zero curl calls" "$(wc -l < "$mcp_root/curl.log" | tr -d ' ')" "0"
+jq '.entries["test-law"].needs_review = false | .entries["test-law"].change = null | .last_feed_check_at = "2026-12-15T12:30:00Z"' \
+  "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
 
 # 4d. First-time registry (last_feed_check_at=null) hitting 500-event limit on 90d lookback
 jq '.last_feed_check_at = null' "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
@@ -360,7 +410,7 @@ mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn
 assert_exit_code "MCP33b: first-time 90d paginated feed exits 1" "$mcp_ec" 1
 assert_json_field "MCP33c: first-time 90d paginated feed keeps cursor null" "$mcp_proj/.startup/law-registry.json" '.last_feed_check_at' "null"
 assert_output_contains "MCP33d: first-time 90d paginated feed gives actionable message" "$mcp_out" "initial 90-day lookback"
-assert_output_contains "MCP33e: first-time 90d paginated feed reports next_offset" "$mcp_out" "next_offset=500"
+assert_output_contains "MCP33e: first-time 90d paginated feed reports next_offset" "$mcp_out" "next_offset=5000"
 assert_output_not_contains "MCP33f: first-time 90d paginated feed never leaks key" "$mcp_out" "syn-chk-secret"
 
 # 4e. Check distinguishes null-text verified-invalid (repealed -> lifecycle flag) vs unknown (incomplete, no lifecycle flag)
@@ -397,6 +447,40 @@ mcp_reset_logs; mcp_ec=0
 assert_exit_code "MCP33m: check detects redaction_change on MCP redaction_id" "$mcp_ec" 0
 assert_json_field "MCP33n: redaction_change sets change.type" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].change.type' "redaction_change"
 assert_json_field "MCP33o: redaction_change records actual MCP valid_from as effective_date" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].change.effective_date' "2026-09-01"
+
+# 4g. Preexisting future-dated registry entry in arikratt mode uses native MCP act (zero curl)
+jq '.entries["test-law"].needs_review = false | .entries["test-law"].change = null | .entries["test-law"].status = "valid" | .entries["test-law"].redaktsioon_id = "12345200" | .entries["test-law"].expected_effective_date = "2999-05-01"' \
+  "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
+mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
+
+# 4g1. Unavailable / missing valid_from / mismatched id or rt_id fails incomplete without modifying entry
+for fe_case in "fail|MCP_ACT_FAIL=1" "missing_valid_from|" "id_mismatch|MCP_ACT_ID_OVERRIDE=99 MCP_ACT_VALID_FROM=2999-08-01" "rt_mismatch|MCP_ACT_RT_ID_OVERRIDE=99999 MCP_ACT_VALID_FROM=2999-08-01"; do
+  fe_name="${fe_case%%|*}"
+  fe_env="${fe_case#*|}"
+  mcp_reset_logs; mcp_ec=0
+  # shellcheck disable=SC2086
+  mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
+    MCP_CITE_VALID_FROM="2026-09-01" MCP_CITE_REDACTION_ID="12345200" \
+    MCP_FEED_AS_OF="2026-12-18T12:00:00Z" $fe_env \
+    bash "$mcp_scripts/lawyer-check.sh" 2>&1) || mcp_ec=$?
+  assert_exit_code "MCP33p-$fe_name: future effective date gap fails incomplete" "$mcp_ec" 1
+  assert_json_field "MCP33q-$fe_name: gap leaves expected_effective_date unchanged" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].expected_effective_date' "2999-05-01"
+  assert_json_field "MCP33r-$fe_name: gap leaves needs_review unchanged" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].needs_review' "false"
+  assert_equals "MCP33s-$fe_name: future check makes zero curl calls" "$(wc -l < "$mcp_root/curl.log" | tr -d ' ')" "0"
+done
+
+# 4g2. Valid MCP act with matching id/rt_id and postponed valid_from flags postponement with zero curl
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt ARIKRATT_API_KEY="syn-chk-key" \
+  MCP_CITE_VALID_FROM="2026-09-01" MCP_CITE_REDACTION_ID="12345200" \
+  MCP_FEED_AS_OF="2026-12-18T13:00:00Z" MCP_ACT_VALID_FROM="2999-08-01" \
+  bash "$mcp_scripts/lawyer-check.sh" 2>&1) || mcp_ec=$?
+assert_exit_code "MCP33t: future effective date check succeeds via MCP act" "$mcp_ec" 0
+assert_output_contains "MCP33u: future check calls native MCP act with stored act_id" "$(cat "$mcp_root/calls.log")" "act act_id=42"
+assert_json_field "MCP33v: postponement flags needs_review" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].needs_review' "true"
+assert_json_field "MCP33w: postponement sets change.type" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].change.type' "postponement"
+assert_json_field "MCP33x: postponement updates expected_effective_date from act.valid_from" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].expected_effective_date' "2999-08-01"
+assert_equals "MCP33y: future check makes zero curl calls" "$(wc -l < "$mcp_root/curl.log" | tr -d ' ')" "0"
 
 # 5. test-integration.sh in LAWYER_SOURCE=arikratt mode (skip without key, live path with fake MCP)
 mcp_reset_logs; mcp_ec=0
