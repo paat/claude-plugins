@@ -1449,7 +1449,7 @@ case "$1 $2" in
   "run watch") [[ ! -f $F/ci-fail ]] ;;
   "run view") echo "FAILED test_pins" ;;
   "pr merge") printf '%s\n' "$*" >> "$F/merged"; [[ -f $F/merge-noop ]] || echo MERGED > "$F/pr-state" ;;
-  "pr comment") cat >> "$F/comments" ;;
+  "pr comment") [[ ! -f $F/comment-fail ]] || exit 1; cat >> "$F/comments" ;;
   *) exit 99 ;;
 esac
 '''
@@ -1618,6 +1618,13 @@ exec bash -s -- "$@"
         self.assertIn("reviewer --mode review --repo", log)
         self.assertIn("--base base0", log)
         self.assertLess(log.index("gh run watch"), log.index("reviewer --mode"))
+        comment_line = "gh pr comment https://example.invalid/pr/1 --body-file -"
+        self.assertLess(log.index("reviewer --mode"), log.index(comment_line))
+        self.assertLess(log.index(comment_line), log.index("gh pr merge"))
+        comments = self.fake_text("comments")
+        self.assertTrue(comments.startswith("OTT-REVIEW head1: APPROVE\n"), comments)
+        self.assertRegex(comments, r"^OTT-REVIEW ([^:\s]+): (APPROVE|NEEDS_WORK)(?:\r?\n|$)")
+        self.assertIn("Reviewer: custom reviewer (reviewer)", comments)
         self.assertNotIn("--admin", log)
         self.assertEqual(calls.count("claude"), 1)
         self.assertNotIn("Do not merge.", self.fake_text("author-prompt"))
@@ -1642,8 +1649,41 @@ exec bash -s -- "$@"
         self.assertIn("fixed the pin; rejected nothing", self.fake_text("review-prompt"))
         self.assertEqual(self.fake_text("merged"), "pr merge https://example.invalid/pr/1 --merge --match-head-commit head2\n")
         self.assertIn("--commit head2", self.fake_text("log"))
+        comments = self.fake_text("comments")
+        self.assertTrue(comments.startswith("OTT-REVIEW head2: APPROVE\n"), comments)
+        self.assertNotIn("OTT-REVIEW head1:", comments)
         self.assertEqual(calls.count("reviewer"), 2)
         self.assertFalse((self.state / "open-pr.tsv").exists())
+
+    def test_gates_ott_review_comment_failure_blocks_before_merge(self):
+        sha = "a" * 40
+        self.main_baseline()
+        self.add_codex_model()
+        self.prepare_gates()
+        (self.fake / "head").write_text(sha + "\n")
+        (self.fake / "comment-fail").write_text("")
+        blocked, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(blocked.returncode, 1, blocked.stdout + blocked.stderr)
+        self.assertEqual(self.fake_text("merged"), "")
+        self.assertNotIn("gh pr merge", self.fake_text("log"))
+        self.assertIn(
+            f"BLOCKED https://example.invalid/pr/1: could not post OTT-REVIEW comment for {sha}",
+            blocked.stdout,
+        )
+        fields = (self.state / "open-pr.tsv").read_text().rstrip("\n").split("\t")
+        self.assertEqual(fields[0], "https://example.invalid/pr/1")
+        self.assertEqual(fields[3], "")
+        (self.fake / "comment-fail").unlink()
+        resumed, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        comments = self.fake_text("comments")
+        self.assertRegex(comments, rf"^OTT-REVIEW {sha}: APPROVE(?:\r?\n|$)")
+        self.assertRegex(comments, r"^OTT-REVIEW ([^:\s]+): (APPROVE|NEEDS_WORK)(?:\r?\n|$)")
+        log = self.fake_text("log")
+        comment_at = log.rindex("gh pr comment https://example.invalid/pr/1 --body-file -")
+        merge_at = log.index("gh pr merge")
+        self.assertLess(comment_at, merge_at)
+        self.assertIn(f"--match-head-commit {sha}", self.fake_text("merged"))
 
     def test_gates_still_needs_work_after_two_cycles_leaves_pr_open(self):
         result, calls = self.run_triggered(verdicts=("NEEDS_WORK",))
@@ -2126,7 +2166,8 @@ exec bash -s -- "$@"
         self.assertEqual(r1.returncode, 1, r1.stdout + r1.stderr)
         self.assertIn("FAIL: could not fast-forward", r1.stdout)
         self.assertTrue((self.state / "open-pr.tsv").exists())
-        self.assertEqual(self.fake_text("comments"), "")
+        self.assertTrue(self.fake_text("comments").startswith("OTT-REVIEW head1: APPROVE\n"))
+        self.assertNotIn("Blocker:", self.fake_text("comments"))
         (self.fake / "sync-fail").unlink()
         (self.fake / "pr-state").write_text("MERGED\n")
         r2, calls = self.main_script(env={**self.gate_env, "MODEL_REFRESH_FLEET_CONTAINERS": "box-a"})
@@ -2221,6 +2262,9 @@ exec bash -s -- "$@"
         self.assertNotIn("gpt-6.3-astra", self.fake_text("codex-args"))
         self.assertIn("merged https://example.invalid/pr/1 at head1", result.stdout)
         self.assertEqual(calls.count("claude"), 1)
+        comments = self.fake_text("comments")
+        self.assertTrue(comments.startswith("OTT-REVIEW head1: APPROVE\n"), comments)
+        self.assertIn("Reviewer: codex/gpt-6.2-astra (effort=high, runner=run-codex.sh)", comments)
 
     def test_retired_codex_default_prefers_confirmed_effort_and_handles_live_default_without_medium(self):
         self.main_baseline()
@@ -2258,9 +2302,13 @@ exec bash -s -- "$@"
         self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
         self.assertIn("using live model gpt-6.2-sol (medium)", r1.stdout)
         self.assertIn("-m gpt-6.2-sol", self.fake_text("codex-args"))
+        comments = self.fake_text("comments")
+        self.assertTrue(comments.startswith("OTT-REVIEW head1: APPROVE\n"), comments)
+        self.assertIn("Reviewer: codex/gpt-6.2-sol (effort=medium, runner=run-codex.sh)", comments)
 
         # Case 2: live default gpt-6.3-astra drops medium, supporting only high.
         (self.fake / "pr-opened").unlink(missing_ok=True)
+        (self.fake / "comments").unlink(missing_ok=True)
         cache.write_text(json.dumps({
             "models": [
                 {"slug": "gpt-6.3-astra", "supported_reasoning_levels": [{"effort": "high"}]},
@@ -2272,9 +2320,13 @@ exec bash -s -- "$@"
         self.assertIn("Codex default gpt-6.3-astra lacks medium; using effort high", r2.stdout)
         self.assertIn("-m gpt-6.3-astra", self.fake_text("codex-args"))
         self.assertIn('model_reasoning_effort="high"', self.fake_text("codex-args"))
+        comments = self.fake_text("comments")
+        self.assertTrue(comments.startswith("OTT-REVIEW head1: APPROVE\n"), comments)
+        self.assertIn("Reviewer: codex/gpt-6.3-astra (effort=high, runner=run-codex.sh)", comments)
 
         # Case 3: MMO_CODEX_MODEL override selects gpt-6.1-sol (medium) while gpt-6.3-astra lacks medium.
         (self.fake / "pr-opened").unlink(missing_ok=True)
+        (self.fake / "comments").unlink(missing_ok=True)
         (self.fake / "codex-args").unlink(missing_ok=True)
         cache.write_text(json.dumps({
             "models": [
@@ -2288,9 +2340,13 @@ exec bash -s -- "$@"
         self.assertIn("-m gpt-6.1-sol", self.fake_text("codex-args"))
         self.assertIn('model_reasoning_effort="medium"', self.fake_text("codex-args"))
         self.assertNotIn("lacks medium", r3.stdout)
+        comments = self.fake_text("comments")
+        self.assertTrue(comments.startswith("OTT-REVIEW head1: APPROVE\n"), comments)
+        self.assertIn("Reviewer: codex/gpt-6.1-sol (effort=medium, runner=run-codex.sh)", comments)
 
         # Case 4: MMO_CODEX_MODEL set to newly listed model outside runner allowlist falls back to usable gpt-6.2-astra (high).
         (self.fake / "pr-opened").unlink(missing_ok=True)
+        (self.fake / "comments").unlink(missing_ok=True)
         (self.fake / "codex-args").unlink(missing_ok=True)
         cache.write_text(json.dumps({
             "models": [
@@ -2302,6 +2358,9 @@ exec bash -s -- "$@"
         self.assertEqual(r4.returncode, 0, r4.stdout + r4.stderr)
         self.assertIn("-m gpt-6.2-astra", self.fake_text("codex-args"))
         self.assertIn('model_reasoning_effort="high"', self.fake_text("codex-args"))
+        comments = self.fake_text("comments")
+        self.assertTrue(comments.startswith("OTT-REVIEW head1: APPROVE\n"), comments)
+        self.assertIn("Reviewer: codex/gpt-6.2-astra (effort=high, runner=run-codex.sh)", comments)
 
     def test_resume_merged_pr_uses_synced_main_version_when_newer_bump_landed(self):
         self.main_baseline()

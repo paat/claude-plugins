@@ -309,11 +309,13 @@ codex_wt_candidates() { # wt_mmo: extract candidate Codex model IDs purely as da
   printf '%s\n' "$catalog_ids"
 }
 review_diag=''
+review_label=''
 set_review_diag() { review_diag="$(head -c 300 "$STATE/review.err" 2>/dev/null || true)"; }
 review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error or no final verdict line
   local intent last cat_file codex_default codex_ids_now pair codex_live codex_effort wt_mmo need_fallback mmo_cands wt_cands found
   local -a rev_cmd=("$reviewer")
   review_diag=''
+  review_label=''
   if ! : >"$STATE/review.err" 2>/dev/null; then
     review_diag='could not clear review.err'
     log "review gate: $review_diag"
@@ -333,10 +335,15 @@ review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error o
         elif [[ $codex_effort != medium ]]; then
           log "review gate: Codex default $codex_default lacks medium; using effort $codex_effort"
           rev_cmd=("$reviewer" --model "$codex_default" --effort "$codex_effort")
+          review_label="codex/$codex_default (effort=$codex_effort, runner=run-codex.sh)"
+        else
+          review_label="codex/$codex_default (effort=$codex_effort, runner=run-codex.sh)"
         fi
       else
         need_fallback=1
       fi
+    else
+      review_label="codex (runner=run-codex.sh)"
     fi
     if [[ $need_fallback == 1 ]]; then
       wt_mmo="$wt/plugins/multi-model-orchestrator/scripts"
@@ -346,12 +353,14 @@ review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error o
         IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
         log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort)"
         rev_cmd=("$reviewer" --model "$codex_live" --effort "$codex_effort")
+        review_label="codex/$codex_live (effort=$codex_effort, runner=run-codex.sh)"
         found=1
       elif pair="$(codex_live_from_list "$codex_ids_now" "$STATE/live-efforts.txt" <<<"$wt_cands")"; then
         IFS=$'\t' read -r codex_live codex_effort <<<"$pair"
         printf 'codex\t%s\tdirect-pin\n' "$codex_live" >"$STATE/review-catalog.tsv"
         log "review gate: retired Codex default $codex_default; using live model $codex_live ($codex_effort) via trusted runner"
         rev_cmd=(env "MMO_MODEL_CATALOG=$STATE/review-catalog.tsv" "$reviewer" --model "$codex_live" --effort "$codex_effort")
+        review_label="codex/$codex_live (effort=$codex_effort, runner=run-codex.sh)"
         found=1
       fi
       if [[ $found == 0 ]]; then
@@ -361,6 +370,12 @@ review_gate() { # 0 APPROVE, 1 NEEDS_WORK (text in review.txt), 2 runner error o
         return 2
       fi
     fi
+  else
+    local reviewer_name
+    reviewer_name="$(basename -- "$reviewer" | tr '\r\n' '  ')"
+    # basename always ends in a newline; tr turns that into a trailing space.
+    reviewer_name="${reviewer_name%"${reviewer_name##*[![:space:]]}"}"
+    review_label="custom reviewer (${reviewer_name:-unknown})"
   fi
   intent="$(gh pr view "$pr" --json title,body -q '.title + "\n\n" + .body' 2>"$STATE/review.err")" || {
     set_review_diag
@@ -433,6 +448,11 @@ confirm_merged() { # the PR must read MERGED before state is dropped and the fle
   state="$(gh pr view "$pr" --json state -q .state)" || state=''
   [[ $state == MERGED ]] || block "gh pr merge returned but the PR reads '${state:-unknown}', not MERGED" "check the PR; the next run resumes the gates"
 }
+post_review_approval() { # record OTT-REVIEW approval comment for $head before gh pr merge
+  printf 'OTT-REVIEW %s: APPROVE\n\nReviewer: %s\nGates: CI green and independent review returned APPROVE on %s.\n' \
+    "$head" "${review_label:-independent reviewer}" "$head" |
+    gh pr comment "$pr" --body-file - >/dev/null
+}
 run_gates() { # merge $pr after CI passed on its head and the review said APPROVE
   arm_blocker
   : >"$STATE/fix.log"
@@ -455,6 +475,8 @@ run_gates() { # merge $pr after CI passed on its head and the review said APPROV
       rv=0; review_gate || rv=$?
       [[ $rv != 2 ]] || block "the independent review did not end with an APPROVE or NEEDS_WORK line ($review_diag)" "check the review runner; the next run resumes the gates"
       if [[ $rv == 0 ]]; then
+        post_review_approval ||
+          block "could not post OTT-REVIEW comment for $head" "check gh auth; the next run resumes the gates"
         gh pr merge "$pr" --merge --match-head-commit "$head" >/dev/null ||
           block "gh pr merge failed for $head" "check conflicts; the next run resumes the gates"
         confirm_merged
