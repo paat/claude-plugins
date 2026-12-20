@@ -326,7 +326,7 @@ codex, grok, muse, agy, vibe, and qwen CLIs they call are trusted for sending re
   tool allowlists with no file access; Muse research has no write or shell tools and runs from an
   empty directory but keeps read tools. Vibe implement uses
   `--trust --auto-approve`; its advise and review enable `read_file` only in an untrusted folder (no project `.vibe/` config or
-  hooks, no shell, no search; a headless run denies every call that needs approval), are advisory, and exit 7 on writes. The Codex CLI has no per-tool allowlist and
+  hooks, so the prompt embeds the first 4096 bytes of root `AGENTS.md`; no shell, no search; a headless run denies every call that needs approval), are advisory, and exit 7 on writes. The Codex CLI has no per-tool allowlist and
   keeps shell access, so Codex research runs from a scratch working root instead of the repository,
   bounded by that root and its prompt contract. This bounds blast radius rather than enforcing
   read-only, so a Codex or Claude advise, review, or research leg that changed the repository

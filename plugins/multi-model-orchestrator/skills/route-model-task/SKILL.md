@@ -53,6 +53,9 @@ harness (`CLAUDE_PLUGIN_ROOT`, `CODEX_PLUGIN_ROOT`, `PLUGIN_ROOT`, `GROK_PLUGIN_
 - To execute, `pool.sh run` (same flags plus `--repo`, `--base` for review, and `--out`; prompt on
   stdin) falls through unavailable workers itself. With no worker left it exits 75 and prints the
   earliest plan reset: report that blocker.
+- Never call a provider CLI directly (`grok -p "$DIFF"`, `codex exec`, `claude -p`), even for a
+  one-off review: a raw call has no wall-clock bound or turn cap and has hung past 300s (issue #802).
+  Dispatch through `pool.sh run` or the provider's `run-*.sh` runner, which bounds wall clock.
 - Runners refuse (exit 2) a checkout holding untracked `.env*` files, since a leg could send their
   values to its provider. Run the whole run from a `git worktree add` checkout without them
   (install dependencies there if tests need them). Legs get a scrubbed environment; pass a
