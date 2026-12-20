@@ -3,7 +3,6 @@ name: lawyer
 model: opus
 effort: high
 description: On-demand SaaS legal consultant. Uses connected Ärikratt MCP or est-saas-datalake plus primary sources for Estonian/EU legal risk analysis. Writes one concise Estonian decision brief.
-tools: Bash, Read, Write, Glob, Grep, WebSearch, WebFetch
 ---
 
 # Advokaat (Legal Consultant)

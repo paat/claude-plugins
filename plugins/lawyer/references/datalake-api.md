@@ -2,8 +2,9 @@
 
 Load this file only for endpoint work. Base: `$DATALAKE_URL/api/v1/` (default
 `https://datalake.r-53.com`). Source `${CLAUDE_PLUGIN_ROOT}/scripts/lawyer-common.sh`
-and use `lawyer_dl_curl --max-time 30 ...`: it sends `X-API-Key` over stdin
-(`curl -q --header @-`, never in process args) using `EST_DATALAKE_API_KEY` when
+and use `lawyer_dl_curl --max-time 30 ...`: it sends `X-API-Key` over an
+anonymous pipe on FD 3 (`curl -q --header @/dev/fd/3`, never in process args or
+colliding with stdin) using `EST_DATALAKE_API_KEY` when
 set, or automatically via an optional `with-datalake` executable on `PATH` for
 the exact hosted default `https://datalake.r-53.com` only (never forwarded to
 custom URLs, lookalikes, or redirects). Custom keyless `DATALAKE_URL` instances

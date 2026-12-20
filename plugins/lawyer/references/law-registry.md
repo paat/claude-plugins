@@ -142,8 +142,9 @@ output (`docs/legal/`) are excluded at any depth.
 ## Datalake API templates
 
 Source `${CLAUDE_PLUGIN_ROOT}/scripts/lawyer-common.sh` first so `DATALAKE_URL`
-and `lawyer_dl_curl` are defined (`lawyer_dl_curl` passes `X-API-Key` over stdin
-via `curl -q --header @-`, never in process args, and uses `with-datalake` on
+and `lawyer_dl_curl` are defined (`lawyer_dl_curl` passes `X-API-Key` over an
+anonymous pipe on FD 3 via `curl -q --header @/dev/fd/3`, never in process args
+or colliding with stdin, and uses `with-datalake` on
 `PATH` automatically for the exact hosted default when `EST_DATALAKE_API_KEY` is
 unset).
 

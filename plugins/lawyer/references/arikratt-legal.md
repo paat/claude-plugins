@@ -80,10 +80,11 @@ legal_evidence(action, query=None, act_id=None, rt_id=None, paragraph=None,
   truncated or trimmed text as verbatim Tier A evidence.
 - **`eu_citation` `estonia_evidence` contract**: calling
   `legal_evidence(action="eu_citation", celex="32016R0679", article="6", language="EN")`
-  returns `estonia_evidence` with `checked_at`, `instrument_kind`,
-  `applicability_basis`, `dataset_measure_status`, `territorial_scope`,
-  `events` (`kind`, `date`, `partial`, `qualifier`, `article`), and
-  `addressees`.
+  returns `estonia_evidence` with `checked_at`, `applicability_basis`,
+  `dataset_measure_status`, `territorial_scope`, `events` (`kind`, `date`,
+  `partial`, `qualifier`, `article`), and `addressees`; `instrument_kind` may
+  appear on `act` (or known `estonia_evidence`) and may be absent when
+  `estonia_evidence` is unknown.
 - **EU article locator alone remains unverified**: `eu_citation` withholds
   operative text; neither the locator nor `estonia_evidence` substitutes for
   verified primary operative text, so a locator alone cannot make a claim
