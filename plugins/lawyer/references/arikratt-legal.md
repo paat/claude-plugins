@@ -37,6 +37,14 @@ Rules:
   `legal_evidence(action="search", ...)` (or `action="eu_search"` for EU acts).
 - Use vector/semantic search **only if available**; there is **no mandatory RAG**
   for MCP (datalake RAG remains for the datalake path).
+- **MCP-native topic routing**: Do not load or execute `datalake-routing.md`
+  playbooks in MCP-only runs. For topics outside state-law statutes (municipal/KOV,
+  courts/case law, enforcement, named-company diligence, change monitoring,
+  grants, political finance, or economic context), route strictly by discovered
+  MCP capabilities plus honest independent primary sources (e.g., Riigi Teataja,
+  EUR-Lex, official agency/court pages). Where no equivalent MCP capability or
+  independent primary source exists, explicitly record the coverage gap and
+  downgrade/stop — never invent workarounds.
 - Be explicit on partial data, coverage gaps, and no exact matches; never run
   broad exploratory sweeps against metered tools.
 

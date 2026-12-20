@@ -17,8 +17,8 @@
   - Service provider must display: name, registry code, address, email, VAT number
 
 ### Consumer Protection
-- **Võlaõigusseadus (VÕS)** — Law of Obligations Act ([Riigi Teataja](https://www.riigiteataja.ee/akt/117112026013), [TTJA consumer contracts](https://ttja.ee/eraklient/tarbijaoiguste-valdkond/tarbija-oigused-ja-kohustused/tarbijalepingud); verified 2026-12-20)
-  - 14-day consumer distance-contract withdrawal right under **VÕS §§ 53, 56**, subject to statutory exceptions — distinguish paid services under **VÕS § 53(4)(1)** (withdrawal right ends only after **full performance** begun with prior express consent and acknowledgement) from paid digital content not supplied on a tangible medium under **VÕS § 53(4)(7¹)** (performance begun with prior express consent and acknowledgement)
+- **Võlaõigusseadus (VÕS)** — Law of Obligations Act ([Riigi Teataja, redaction in force 14.12.2026–31.12.2026](https://www.riigiteataja.ee/akt/104122026017), [TTJA consumer contracts](https://ttja.ee/eraklient/tarbijaoiguste-valdkond/tarbija-oigused-ja-kohustused/tarbijalepingud); verified 2026-12-20)
+  - 14-day consumer distance-contract withdrawal right under **VÕS §§ 53, 56**, subject to statutory exceptions — distinguish paid services under **VÕS § 53(4)(1)** (withdrawal right ends only after **full performance** begun with the consumer's prior express consent and acknowledgement of losing the withdrawal right upon full performance) from paid digital content not supplied on a tangible medium under **VÕS § 53(4)(7¹)** (requires all three: delivery begun before expiry of the withdrawal period with the consumer's prior express consent, the consumer's acknowledgement of losing the withdrawal right, and the trader's confirmation on a durable medium under **VÕS § 55(1)–(2)** confirming the contract and that the consumer gave that prior express consent and acknowledgement)
 - **Tarbijakaitseseadus (TKS)** — Consumer Protection Act
   - Clear pricing and contract/renewal disclosure
   - Unfair commercial practices prohibition
