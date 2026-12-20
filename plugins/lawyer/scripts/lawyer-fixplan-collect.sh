@@ -16,7 +16,18 @@ lawyer_validate_source || exit 1
 TMP="${1:-}"
 [ -n "$TMP" ] || { echo "Usage: lawyer-fixplan-collect.sh <tmpdir>"; exit 1; }
 
-FLAGGED_SLUGS=$(jq -r '.entries | to_entries[] | select(.value.needs_review == true and .value.gh_issue_url == null) | .key' "$REGISTRY")
+work_dir=$(mktemp -d) || { echo "lawyer-fixplan-collect.sh: failed to create temp dir" >&2; exit 1; }
+trap 'rm -rf "$work_dir"' EXIT
+empty_file="$work_dir/empty"
+: > "$empty_file"
+resp_file="$work_dir/resp.json"
+impact_file="$work_dir/impact.json"
+impact_err_file="$work_dir/impact.err"
+
+if ! FLAGGED_SLUGS=$(jq -r '.entries | to_entries[] | select(.value.needs_review == true and .value.gh_issue_url == null) | .key' "$REGISTRY"); then
+  echo "lawyer-fixplan-collect.sh: failed to read registry" >&2
+  exit 1
+fi
 
 while IFS= read -r slug; do
   [ -z "$slug" ] && continue
@@ -33,13 +44,13 @@ while IFS= read -r slug; do
     fetch_error="$SLUG_CITE_ERROR"
     echo "WARNING: $fetch_error — new text not fetched." >&2
   fi
-  new_text=$(echo "$resp" | jq -r '.text // ""')
-  old_text=$(cat "${LAWS_DIR}/${slug}.txt" 2>/dev/null || echo "")
-
-  # Lifecycle signals — when the change is a repeal/supersession there is no "new
-  # text to adopt"; the fix is to remove or replace the dependency.
-  cite_status=$(echo "$resp" | jq -r '.status // empty')
-  cite_in_force=$(echo "$resp" | jq -r 'if has("in_force") and .in_force != null then (.in_force|tostring) else "" end')
+  if [ -n "$resp" ]; then
+    printf '%s' "$resp" > "$resp_file"
+  else
+    printf '{}' > "$resp_file"
+  fi
+  old_file="${LAWS_DIR}/${slug}.txt"
+  [ -f "$old_file" ] || old_file="$empty_file"
 
   # Augment with the datalake's/MCP's impact analysis only when the event's
   # originating feed source is recorded and matches the active source.
@@ -58,11 +69,9 @@ while IFS= read -r slug; do
       impact_error="feed event origin mismatch (event from ${change_source}, active source is ${active_source}) — impact analysis skipped"
       echo "WARNING: $slug: $impact_error" >&2
     elif lawyer_is_mcp_source; then
-      impact_err_file=$(mktemp)
       impact_rc=0
       impact=$(lawyer_mcp impact "change_id=${change_id}" 2>"$impact_err_file") || impact_rc=$?
       impact_err=$(tr '\n' ' ' < "$impact_err_file" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')
-      rm -f "$impact_err_file"
       if [ "$impact_rc" -ne 0 ]; then
         impact="null"
         impact_error="${impact_err:-MCP impact failed (exit $impact_rc)}"
@@ -78,26 +87,46 @@ while IFS= read -r slug; do
     else
       impact=$(lawyer_dl_curl --max-time 30 -s \
         "$DATALAKE_URL/api/v1/changes/${change_id}/impact" 2>/dev/null || echo "{}")
-      echo "$impact" | jq empty 2>/dev/null || impact="{}"
+      printf '%s' "$impact" | jq empty 2>/dev/null || impact="{}"
     fi
   fi
+  printf '%s' "$impact" > "$impact_file"
 
-  jq -n --arg slug "$slug" --arg old "$old_text" --arg new "$new_text" \
-    --arg status "$cite_status" --arg inforce "$cite_in_force" --arg err "$fetch_error" \
+  out_tmp=$(mktemp "$TMP/.artifact.XXXXXX") || {
+    echo "lawyer-fixplan-collect.sh: failed to create temp artifact for $slug" >&2
+    exit 1
+  }
+  if ! jq -n \
+    --arg slug "$slug" \
+    --rawfile old "$old_file" \
+    --slurpfile resp "$resp_file" \
+    --slurpfile reg "$REGISTRY" \
+    --slurpfile impact "$impact_file" \
+    --arg err "$fetch_error" \
     --arg impact_err "$impact_error" \
-    --argjson change "$(jq -c --arg s "$slug" '.entries[$s].change' "$REGISTRY")" \
-    --argjson impact "$impact" \
-    '{slug:$slug, old_text:$old, new_text:$new,
-      status:(if $status == "" then null else $status end),
-      in_force:(if $inforce == "" then null else ($inforce == "true") end),
-      change:$change, impact:$impact,
-      impact_error:(if $impact_err == "" then null else $impact_err end),
-      fetch_error:(if $err == "" then null else $err end)}' \
-    > "$TMP/${slug}.json"
+    '($resp[0] // {}) as $r | {
+      slug: $slug,
+      old_text: $old,
+      new_text: ($r.text // ""),
+      status: (if ($r.status // "") == "" then null else $r.status end),
+      in_force: (if ($r | has("in_force")) and $r.in_force != null then (($r.in_force | tostring) == "true") else null end),
+      change: $reg[0].entries[$slug].change,
+      impact: $impact[0],
+      impact_error: (if $impact_err == "" then null else $impact_err end),
+      fetch_error: (if $err == "" then null else $err end)
+    }' > "$out_tmp" || ! mv -f "$out_tmp" "$TMP/${slug}.json"; then
+    rm -f "$out_tmp"
+    echo "lawyer-fixplan-collect.sh: failed to write artifact for $slug" >&2
+    exit 1
+  fi
 done <<< "$FLAGGED_SLUGS"
 
-if ! bash "$(dirname "$0")/lawyer-marker-scan.sh" > "$TMP/markers.tsv"; then
-  rm -f "$TMP/markers.tsv"
+markers_tmp=$(mktemp "$TMP/.markers.XXXXXX") || {
+  echo "lawyer-fixplan-collect.sh: marker scan failed" >&2
+  exit 1
+}
+if ! bash "$(dirname "$0")/lawyer-marker-scan.sh" > "$markers_tmp" || ! mv -f "$markers_tmp" "$TMP/markers.tsv"; then
+  rm -f "$markers_tmp"
   echo "lawyer-fixplan-collect.sh: marker scan failed" >&2
   exit 1
 fi

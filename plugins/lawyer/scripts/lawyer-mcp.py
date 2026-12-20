@@ -14,7 +14,7 @@ MCP_REQUEST_META = {
     "io.modelcontextprotocol/clientCapabilities": {},
 }
 REQUEST_TIMEOUT, TOTAL_TIMEOUT = 20.0, 60.0
-MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MAX_CITATION_BYTES = 8000, 131072, 524288
+MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MAX_CITATION_BYTES, READ_CHUNK_BYTES = 8000, 131072, 524288, 8192
 MAX_SERVER_LIMIT = 25
 MAX_CITATION_PAGES, MAX_CHANGES_PAGES, MAX_CHANGES_PAGE_LIMIT = 20, 40, MAX_SERVER_LIMIT
 MAX_ID, MAX_OFFSET, MAX_CHANGES_LIMIT, MAX_STR_LEN = 10**12, 10_000_000, 1000, 1000
@@ -157,31 +157,67 @@ def parse_cli(argv: Sequence[str]) -> tuple[str, dict[str, Any]]:
     return action, params
 
 
-def https_post_mcp(body: bytes, api_key: str, timeout: float) -> HttpResponse:
+def https_post_mcp(
+    body: bytes,
+    api_key: str,
+    timeout: float,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+) -> HttpResponse:
     if len(body) > MAX_REQUEST_BYTES:
         raise ClientError(EXIT_USAGE, "MCP request exceeds 8000-byte limit")
     if timeout <= 0:
         raise ClientError(EXIT_UNAVAILABLE, "request timeout exceeded")
+    deadline = clock() + timeout
+
+    def _remaining() -> float:
+        rem = deadline - clock()
+        if rem <= 0:
+            raise ClientError(EXIT_UNAVAILABLE, "request timeout exceeded")
+        return rem
+
+    def _sync_timeout(conn_obj: Any, resp_obj: Any = None) -> None:
+        rem = _remaining()
+        candidates = [getattr(conn_obj, "sock", None)]
+        raw = getattr(getattr(resp_obj, "fp", None), "raw", None)
+        if raw is not None:
+            candidates.append(getattr(raw, "_sock", raw))
+        for sock in candidates:
+            if sock is not None and hasattr(sock, "settimeout"):
+                sock.settimeout(rem)
+
     ctx = ssl.create_default_context()
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    conn = http.client.HTTPSConnection(MCP_HOST, MCP_PORT, timeout=timeout, context=ctx)
+    conn = http.client.HTTPSConnection(MCP_HOST, MCP_PORT, timeout=_remaining(), context=ctx)
     headers = {
         "Host": MCP_HOST, "Authorization": f"Bearer {api_key}", "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
         "Mcp-Method": MCP_METHOD, "Mcp-Name": MCP_TOOL_NAME, "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream", "User-Agent": USER_AGENT,
     }
+    resp = None
     try:
         conn.request("POST", MCP_PATH, body=body, headers=headers)
+        _sync_timeout(conn)
         resp = conn.getresponse()
-        raw = resp.read(MAX_RESPONSE_BYTES + 1)
-        if len(raw) > MAX_RESPONSE_BYTES:
+        read_fn = resp.read1 if hasattr(resp, "read1") else resp.read
+        buf = bytearray()
+        while len(buf) <= MAX_RESPONSE_BYTES:
+            _sync_timeout(conn, resp)
+            chunk = read_fn(min(READ_CHUNK_BYTES, MAX_RESPONSE_BYTES + 1 - len(buf)))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        _remaining()
+        if len(buf) > MAX_RESPONSE_BYTES:
             raise ClientError(EXIT_ERROR, "MCP response exceeded byte limit")
-        return HttpResponse(resp.status, resp.getheader("Content-Type") or "", raw)
+        return HttpResponse(resp.status, resp.getheader("Content-Type") or "", bytes(buf))
     except ClientError:
         raise
     except (socket.timeout, TimeoutError, ssl.SSLError, http.client.HTTPException, OSError) as exc:
         raise ClientError(EXIT_UNAVAILABLE, f"MCP transport error: {_sanitize(str(exc), api_key, 120)}") from exc
     finally:
+        if resp is not None:
+            resp.close()
         conn.close()
 
 

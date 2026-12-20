@@ -3,11 +3,15 @@
 
 from __future__ import annotations
 
+import http.client
 import importlib.util
 import io
 import json
+import socket
 import ssl
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -162,8 +166,8 @@ class TestAuthTransportAndProtocol(unittest.TestCase):
             self.assertEqual(out, "")
 
     def test_https_post_mcp_headers_tls_and_bounds(self) -> None:
-        fake_resp = mock.Mock(status=200)
-        fake_resp.read.return_value = b'{"jsonrpc":"2.0","id":1,"result":{}}'
+        fake_resp = mock.Mock(spec=http.client.HTTPResponse, status=200)
+        fake_resp.read1.side_effect = [b'{"jsonrpc":"2.0","id":1,"result":{}}', b""]
         fake_resp.getheader.return_value = "application/json"
         fake_conn = mock.Mock()
         fake_conn.getresponse.return_value = fake_resp
@@ -177,6 +181,7 @@ class TestAuthTransportAndProtocol(unittest.TestCase):
         self.assertEqual(headers["Mcp-Method"], "tools/call")
         self.assertEqual(headers["Mcp-Name"], "legal_evidence")
         self.assertEqual(headers["Authorization"], f"Bearer {FAKE_KEY}")
+        fake_resp.close.assert_called_once()
         fake_conn.close.assert_called_once()
 
         # Oversized request rejected before opening connection
@@ -205,8 +210,8 @@ class TestAuthTransportAndProtocol(unittest.TestCase):
         self.assertEqual(ctx.exception.code, lm.EXIT_USAGE)
 
     def test_transport_errors_redact_secret_and_enforce_size_limit(self) -> None:
-        fake_resp = mock.Mock(status=200)
-        fake_resp.read.return_value = b"x" * (lm.MAX_RESPONSE_BYTES + 1)
+        fake_resp = mock.Mock(spec=http.client.HTTPResponse, status=200)
+        fake_resp.read1.return_value = b"x" * lm.READ_CHUNK_BYTES
         fake_conn = mock.Mock()
         fake_conn.getresponse.return_value = fake_resp
         with mock.patch("http.client.HTTPSConnection", return_value=fake_conn):
@@ -225,6 +230,94 @@ class TestAuthTransportAndProtocol(unittest.TestCase):
                 lm.https_post_mcp(b"{}", FAKE_KEY, 10.0)
             self.assertEqual(ctx.exception.code, lm.EXIT_UNAVAILABLE)
             self.assertNotIn(FAKE_KEY, ctx.exception.message)
+
+    def test_https_post_mcp_enforces_deadline_on_slow_stream(self) -> None:
+        # Deterministic fake clock: trickling chunks exhaust the 1.0s budget and shrink socket timeout
+        now = [0.0]
+        timeouts_set: list[float] = []
+
+        def fake_clock() -> float:
+            return now[0]
+
+        def slow_read1(_n: int) -> bytes:
+            now[0] += 0.4
+            return b"x"
+
+        fake_sock = mock.Mock()
+        fake_sock.settimeout.side_effect = lambda t: timeouts_set.append(round(t, 3))
+        fake_resp = mock.Mock(spec=http.client.HTTPResponse, status=200)
+        fake_resp.read1.side_effect = slow_read1
+        fake_resp.fp = None
+        fake_conn = mock.Mock()
+        fake_conn.sock = fake_sock
+        fake_conn.getresponse.return_value = fake_resp
+
+        with mock.patch("http.client.HTTPSConnection", return_value=fake_conn):
+            with self.assertRaises(lm.ClientError) as ctx:
+                lm.https_post_mcp(b"{}", FAKE_KEY, 1.0, clock=fake_clock)
+        self.assertEqual(ctx.exception.code, lm.EXIT_UNAVAILABLE)
+        self.assertIn("timeout", ctx.exception.message.lower())
+        self.assertGreaterEqual(len(timeouts_set), 3)
+        self.assertTrue(all(a >= b for a, b in zip(timeouts_set, timeouts_set[1:])), timeouts_set)
+        self.assertLess(timeouts_set[-1], timeouts_set[0])
+        fake_resp.close.assert_called_once()
+        fake_conn.close.assert_called_once()
+
+        # Deadline expiring during request send aborts before getresponse and closes conn
+        now[0] = 0.0
+        fake_conn2 = mock.Mock()
+        fake_conn2.sock = mock.Mock()
+        fake_conn2.request.side_effect = lambda *a, **kw: now.__setitem__(0, 2.0)
+        with mock.patch("http.client.HTTPSConnection", return_value=fake_conn2):
+            with self.assertRaises(lm.ClientError) as ctx2:
+                lm.https_post_mcp(b"{}", FAKE_KEY, 1.0, clock=fake_clock)
+        self.assertEqual(ctx2.exception.code, lm.EXIT_UNAVAILABLE)
+        fake_conn2.getresponse.assert_not_called()
+        fake_conn2.close.assert_called_once()
+
+        # Real socketpair + HTTPResponse: steady trickle past deadline aborts promptly instead of stalling
+        client_sock, server_sock = socket.socketpair()
+        stop_evt = threading.Event()
+
+        def trickle_server() -> None:
+            try:
+                server_sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n")
+                for _ in range(1000):
+                    if stop_evt.is_set():
+                        break
+                    server_sock.sendall(b"a")
+                    stop_evt.wait(0.03)
+            except OSError:
+                pass
+            finally:
+                server_sock.close()
+
+        t = threading.Thread(target=trickle_server, daemon=True)
+        t.start()
+        try:
+            real_resp = http.client.HTTPResponse(client_sock)
+
+            def _getresp() -> http.client.HTTPResponse:
+                real_resp.begin()
+                return real_resp
+
+            fake_conn3 = mock.Mock()
+            fake_conn3.sock = client_sock
+            fake_conn3.getresponse.side_effect = _getresp
+            fake_conn3.close.side_effect = client_sock.close
+
+            t0 = time.monotonic()
+            with mock.patch("http.client.HTTPSConnection", return_value=fake_conn3):
+                with self.assertRaises(lm.ClientError) as ctx3:
+                    lm.https_post_mcp(b"{}", FAKE_KEY, 0.15)
+            elapsed = time.monotonic() - t0
+            self.assertEqual(ctx3.exception.code, lm.EXIT_UNAVAILABLE)
+            self.assertLess(elapsed, 1.0)
+            fake_conn3.close.assert_called_once()
+        finally:
+            stop_evt.set()
+            client_sock.close()
+            t.join(timeout=1.0)
 
     def test_http_status_sse_text_content_and_errors(self) -> None:
         for status, code in ((302, lm.EXIT_ERROR), (401, lm.EXIT_AUTH), (403, lm.EXIT_AUTH), (429, lm.EXIT_UNAVAILABLE), (404, lm.EXIT_NOT_FOUND), (503, lm.EXIT_UNAVAILABLE)):

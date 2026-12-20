@@ -189,4 +189,100 @@ MOCK
     "fetch_error set for transport/HTTP/invalid failures; valid and genuinely-empty responses keep fetch_error null; a failing slug does not break later slugs"
 }
 
+test_fixplan_large_text_and_atomic_write() {
+  local dir rc ok=0
+
+  # Case g: 155,555-byte previous snapshot + 515-char new text (live QA repro > 128 KiB ARG_MAX)
+  dir=$(mktemp -d)
+  fixplan_fixture "$dir" "slug-large-old"
+  python3 -c 'import sys; sys.stdout.write("A" * 155555)' > "$dir/.startup/laws/slug-large-old.txt"
+  python3 -c 'import json; print(json.dumps({"text": "B" * 515, "status": "valid", "in_force": True}))' > "$dir/resp.json"
+  cat > "$dir/bin/curl" <<'MOCK'
+#!/usr/bin/env bash
+url="${@: -1}"
+case "$url" in
+  */laws/*/citation*) cat "$CITATION_BODY_FILE" ;;
+  *) echo "Unexpected mock URL: $url" >&2; exit 99 ;;
+esac
+for arg in "$@"; do
+  if [ "$arg" = -w ] || [ "$arg" = --write-out ]; then
+    printf '\n200'
+    break
+  fi
+done
+MOCK
+  chmod +x "$dir/bin/curl"
+  rc=0
+  (cd "$dir" && PATH="$dir/bin:$PATH" EST_DATALAKE_API_KEY=synthetic-key \
+    CITATION_BODY_FILE="$dir/resp.json" \
+    bash "$PLUGIN_ROOT/scripts/lawyer-fixplan-collect.sh" "$dir/plan") > "$dir/out" 2>&1 || rc=$?
+  local got
+  got=$(jq -r '[(.old_text | length), (.new_text | length), (.fetch_error | tostring), .status, (.in_force | tostring)] | join("|")' "$dir/plan/slug-large-old.json" 2>/dev/null)
+  if [ "$rc" -ne 0 ] || [ "$got" != "155555|515|null|valid|true" ]; then
+    echo "  ${CYAN}large-old: rc=$rc got=$got out=$(cat "$dir/out")${NC}"
+    ok=1
+  fi
+
+  # Case h: 200,000-byte new citation text (> 128 KiB Linux MAX_ARG_STRLEN)
+  dir=$(mktemp -d)
+  fixplan_fixture "$dir" "slug-large-new"
+  python3 -c 'import json; print(json.dumps({"text": "C" * 200000, "status": "valid", "in_force": True}))' > "$dir/resp.json"
+  cat > "$dir/bin/curl" <<'MOCK'
+#!/usr/bin/env bash
+url="${@: -1}"
+case "$url" in
+  */laws/*/citation*) cat "$CITATION_BODY_FILE" ;;
+  *) echo "Unexpected mock URL: $url" >&2; exit 99 ;;
+esac
+for arg in "$@"; do
+  if [ "$arg" = -w ] || [ "$arg" = --write-out ]; then
+    printf '\n200'
+    break
+  fi
+done
+MOCK
+  chmod +x "$dir/bin/curl"
+  rc=0
+  (cd "$dir" && PATH="$dir/bin:$PATH" EST_DATALAKE_API_KEY=synthetic-key \
+    CITATION_BODY_FILE="$dir/resp.json" \
+    bash "$PLUGIN_ROOT/scripts/lawyer-fixplan-collect.sh" "$dir/plan") > "$dir/out" 2>&1 || rc=$?
+  got=$(jq -r '[(.new_text | length), (.fetch_error | tostring), .status, (.in_force | tostring)] | join("|")' "$dir/plan/slug-large-new.json" 2>/dev/null)
+  if [ "$rc" -ne 0 ] || [ "$got" != "200000|null|valid|true" ]; then
+    echo "  ${CYAN}large-new: rc=$rc got=$got${NC}"
+    ok=1
+  fi
+
+  # Case i: artifact jq failure exits nonzero and publishes no empty/partial file
+  dir=$(mktemp -d)
+  fixplan_fixture "$dir" "slug-fail"
+  local real_jq
+  real_jq=$(command -v jq)
+  cat > "$dir/bin/jq" <<MOCK
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = "--rawfile" ]; then
+    echo "simulated jq artifact failure" >&2
+    exit 1
+  fi
+done
+exec "$real_jq" "\$@"
+MOCK
+  chmod +x "$dir/bin/jq"
+  rc=0
+  (cd "$dir" && PATH="$dir/bin:$PATH" EST_DATALAKE_API_KEY=synthetic-key \
+    CITATION_RC=0 CITATION_CODE=200 CITATION_BODY='{"text":"Valid text.","status":"valid","in_force":true}' \
+    bash "$PLUGIN_ROOT/scripts/lawyer-fixplan-collect.sh" "$dir/plan") > "$dir/out" 2>&1 || rc=$?
+  local leftover
+  leftover=$(find "$dir/plan" -maxdepth 1 -type f | wc -l | tr -d ' ')
+  if [ "$rc" -eq 0 ] || [ -e "$dir/plan/slug-fail.json" ] || [ "$leftover" -ne 0 ] \
+     || ! grep -q "failed to write artifact for slug-fail" "$dir/out"; then
+    echo "  ${CYAN}jq-fail: rc=$rc exists=$(test -e "$dir/plan/slug-fail.json" && echo yes || echo no) leftover=$leftover${NC}"
+    ok=1
+  fi
+
+  record "fixplan collector handles >128KiB texts via files and fails atomically on artifact error" "$ok" \
+    "155555B old_text and 200000B new_text succeed without E2BIG; jq artifact failure exits nonzero without publishing an empty JSON or temp file"
+}
+
 test_fixplan_fetch_error
+test_fixplan_large_text_and_atomic_write
