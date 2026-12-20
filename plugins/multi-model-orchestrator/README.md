@@ -326,7 +326,7 @@ codex, grok, muse, agy, vibe, and qwen CLIs they call are trusted for sending re
   tool allowlists with no file access; Muse research has no write or shell tools and runs from an
   empty directory but keeps read tools. Vibe implement uses
   `--trust --auto-approve`; its advise and review enable `read_file` only in an untrusted folder (no project `.vibe/` config or
-  hooks, no shell, no search; a headless run denies every call that needs approval), are advisory, and exit 7 on writes. The Codex CLI has no per-tool allowlist and
+  hooks, so the prompt embeds the first 4096 bytes of root `AGENTS.md`; no shell, no search; a headless run denies every call that needs approval), are advisory, and exit 7 on writes. The Codex CLI has no per-tool allowlist and
   keeps shell access, so Codex research runs from a scratch working root instead of the repository,
   bounded by that root and its prompt contract. This bounds blast radius rather than enforcing
   read-only, so a Codex or Claude advise, review, or research leg that changed the repository
@@ -374,7 +374,7 @@ leg, which counts as Claude; `Local Qwen`, `qwen3.8-27b-local`, a bare `agy`, `v
 an unrecognized label are advisory. The local and Vibe reviewers, and unqualified agy legs,
 read the diff and cannot run probes, so none can be the only reviewer — the gate enforces that rather
 than trusting a prompt to say so. agy enforces no read-only mode in print mode, so `run-agy.sh --mode review` runs from an empty
-directory and exits 7 if the repository changed anyway.
+directory and exits 7 if the repository changed anyway. `run-agy.sh --mode advise` is the read-only in-repository audit (file reads allowed; write, shell, URL-fetch (execute_url/read_url), and MCP denied; search_web needs no permission and stays available (the prompt forbids it); no `--mode plan`, `--disable-slash-commands`, or `--dangerously-skip-permissions`) and also exits 7 on a repository change.
 
 TERM, HUP, and INT to a runner or `pool.sh run` stop the active provider, including
 nested timeout wrappers, with the existing 10-second kill grace. The runner records
