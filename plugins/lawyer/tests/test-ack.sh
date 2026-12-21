@@ -51,6 +51,7 @@ MOCKCURL
 chmod +x "$MOCK_BIN/curl"
 export PATH="$MOCK_BIN:$PATH"
 export EST_DATALAKE_API_KEY=test-key
+export LAWYER_SOURCE=datalake
 export DATALAKE_URL=https://datalake.r-53.com
 
 # ---- inlined ack (mirrors commands/lawyer.md § Ack subcommand) ----

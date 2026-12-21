@@ -41,10 +41,10 @@ on hedged `docs/legal/*.md` verdicts; the two copies must stay byte-identical
 
 - `bash` 4+, `curl`, `jq`, `python3`, `awk`, `sed`, `git`
 - `gh` (authenticated) — only for `/lawyer issue` and interactive backlog review
-- **Legal source (`LAWYER_SOURCE`)** — both backends are supported and maintained:
-  - `LAWYER_SOURCE=datalake` (default): queries `DATALAKE_URL` (default `https://datalake.r-53.com`). Export `EST_DATALAKE_API_KEY` (takes precedence for any `DATALAKE_URL`), or provide `with-datalake COMMAND [ARG...]` on `PATH` (used automatically when `EST_DATALAKE_API_KEY` is unset and `DATALAKE_URL` is the exact hosted default; never forwarded to custom URLs, lookalikes, or redirects). Keyless reads work for custom deployments that do not require auth.
-  - `LAWYER_SOURCE=arikratt`: routes `/lawyer` shell scripts (`preflight`, `register`, `check`, `ack`, `fixplan`) through the stdlib CLI `python3 plugins/lawyer/scripts/lawyer-mcp.py ACTION [name=value ...] | --self-test` against Ärikratt MCP (`legal_evidence`) using `ARIKRATT_API_KEY` (never printed, no silent fallback to datalake).
-  - **Native MCP-only topic mode**: when an Ärikratt MCP server (`legal_evidence`) is configured directly in the agent runtime, `/lawyer <topic>` can call `legal_evidence` natively without shell scripts; the CLI above provides the same allowlisted reads for registry and shell workflows.
+- **Legal source (`LAWYER_SOURCE`)** — Ärikratt OAuth MCP is the default:
+  - `LAWYER_SOURCE=arikratt` (default): uses **Ärikratt OAuth** (`https://arikratt.ee/mcp`, scope `mcp:read`). Topic runs use the connected Ärikratt OAuth MCP directly. Shell scripts (`preflight`, `register`, `check`, `ack`, `fixplan`) use the stdlib CLI `python3 plugins/lawyer/scripts/lawyer-mcp.py`: run `--login` once to complete OAuth 2.1 PKCE (`S256`) sign-in (`--logout` removes the local token file). Tokens are stored with mode `0600` at `${XDG_CONFIG_HOME:-$HOME/.config}/paat-lawyer/arikratt-oauth.json` (override path with `LAWYER_ARIKRATT_TOKEN_FILE`), refreshed automatically, never printed, and never fall back to datalake or API keys.
+  - `LAWYER_SOURCE=datalake` (explicit opt-in): queries `DATALAKE_URL` (default `https://datalake.r-53.com`). Export `EST_DATALAKE_API_KEY` (takes precedence for any `DATALAKE_URL`), or provide `with-datalake COMMAND [ARG...]` on `PATH` (used automatically when `EST_DATALAKE_API_KEY` is unset and `DATALAKE_URL` is the exact hosted default; never forwarded to custom URLs, lookalikes, or redirects). Keyless reads work for custom deployments that do not require auth.
+  - **Native MCP-only topic mode**: when an Ärikratt OAuth MCP server (`legal_evidence`) is configured directly in the agent runtime, `/lawyer <topic>` calls `legal_evidence` natively without shell credentials; the CLI above provides the same OAuth-authenticated reads for registry and shell workflows.
 
 ## Installation
 
@@ -60,6 +60,6 @@ Codex: `codex plugin marketplace add paat/claude-plugins`, then install
 
 ```bash
 bash plugins/lawyer/tests/run-tests.sh                                  # offline suite (hermetic)
-bash plugins/lawyer/tests/test-integration.sh                           # live datalake smoke test
-LAWYER_SOURCE=arikratt bash plugins/lawyer/tests/test-integration.sh    # live Ärikratt MCP smoke test
+bash plugins/lawyer/tests/test-integration.sh                           # live Ärikratt OAuth MCP smoke test
+LAWYER_SOURCE=datalake bash plugins/lawyer/tests/test-integration.sh    # live datalake smoke test
 ```

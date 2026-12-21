@@ -1,3 +1,6 @@
+# LAWYER_TEST_DATALAKE_SCOPE
+_prev_lawyer_src_set="${LAWYER_SOURCE+x}"; _prev_lawyer_src="${LAWYER_SOURCE-}"
+export LAWYER_SOURCE=datalake
 # Real-script change-feed coverage (#591). Mock curl is first on PATH.
 # No network and no live API key: EST_DATALAKE_API_KEY is synthetic.
 
@@ -1685,3 +1688,6 @@ PY
 
 test_feed_cursor
 test_feed_cursor_switch_return
+
+if [ -n "$_prev_lawyer_src_set" ]; then export LAWYER_SOURCE="$_prev_lawyer_src"; else unset LAWYER_SOURCE; fi
+unset _prev_lawyer_src_set _prev_lawyer_src

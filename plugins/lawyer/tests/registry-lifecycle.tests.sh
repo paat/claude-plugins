@@ -1,3 +1,6 @@
+# LAWYER_TEST_DATALAKE_SCOPE
+_prev_lawyer_src_set="${LAWYER_SOURCE+x}"; _prev_lawyer_src="${LAWYER_SOURCE-}"
+export LAWYER_SOURCE=datalake
 # Sourced by run-tests.sh: law-registry lifecycle guard (in_force / status).
 # A 200 + text from /laws/{act_id}/citation does NOT mean the law is in force;
 # these run scripts/lawyer-*.sh against a mock curl.
@@ -162,3 +165,6 @@ REG
 }
 
 test_lawyer_lifecycle
+
+if [ -n "$_prev_lawyer_src_set" ]; then export LAWYER_SOURCE="$_prev_lawyer_src"; else unset LAWYER_SOURCE; fi
+unset _prev_lawyer_src_set _prev_lawyer_src

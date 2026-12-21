@@ -7,12 +7,17 @@ import http.client
 import importlib.util
 import io
 import json
+import os
 import socket
 import ssl
+import stat
 import sys
+import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -30,7 +35,25 @@ def _load_module():
 
 
 lm = _load_module()
-FAKE_KEY = "test-synthetic-key-0001"
+FAKE_KEY = "test-synthetic-oauth-access-0001"
+FAKE_REFRESH = "test-synthetic-oauth-refresh-0001"
+_TOKEN_TMPDIR = tempfile.TemporaryDirectory(prefix="lawyer-mcp-test-")
+FAKE_TOKEN_PATH = str(Path(_TOKEN_TMPDIR.name) / "arikratt-oauth.json")
+Path(FAKE_TOKEN_PATH).write_text(
+    json.dumps(
+        {
+            "issuer": lm.MCP_ORIGIN,
+            "resource": lm.MCP_RESOURCE,
+            "token_endpoint": f"{lm.MCP_ORIGIN}/oauth/token",
+            "client_id": "test-client-123",
+            "access_token": FAKE_KEY,
+            "refresh_token": FAKE_REFRESH,
+            "token_type": "Bearer",
+            "expires_at": 4_000_000_000,
+        }
+    ),
+    encoding="utf-8",
+)
 EXPECTED_META = {
     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
     "io.modelcontextprotocol/clientCapabilities": {},
@@ -106,13 +129,28 @@ class FakeTransport:
         return nxt(req) if callable(nxt) else nxt
 
 
-def _run(argv: list[str], *, transport: Any = None, env: dict[str, str] | None = None, clock: Any = None) -> tuple[int, str, str]:
+def _run(
+    argv: list[str],
+    *,
+    transport: Any = None,
+    oauth_transport: Any = None,
+    env: dict[str, str] | None = None,
+    clock: Any = None,
+    wall_clock: Any = None,
+    on_authorize_url: Any = None,
+) -> tuple[int, str, str]:
     out, err = io.StringIO(), io.StringIO()
-    kwargs: dict[str, Any] = {"env": {lm.API_KEY_ENV: FAKE_KEY} if env is None else env, "stdout": out, "stderr": err}
+    kwargs: dict[str, Any] = {"env": {lm.TOKEN_FILE_ENV: FAKE_TOKEN_PATH} if env is None else env, "stdout": out, "stderr": err}
     if transport is not None:
         kwargs["transport"] = transport
+    if oauth_transport is not None:
+        kwargs["oauth_transport"] = oauth_transport
     if clock is not None:
         kwargs["clock"] = clock
+    if wall_clock is not None:
+        kwargs["wall_clock"] = wall_clock
+    if on_authorize_url is not None:
+        kwargs["on_authorize_url"] = on_authorize_url
     rc = lm.main(argv, **kwargs)
     return rc, out.getvalue(), err.getvalue()
 
@@ -159,11 +197,208 @@ class TestCliParsing(unittest.TestCase):
 
 
 class TestAuthTransportAndProtocol(unittest.TestCase):
-    def test_missing_or_invalid_api_key(self) -> None:
-        for env in ({}, {lm.API_KEY_ENV: ""}, {lm.API_KEY_ENV: " padded "}, {lm.API_KEY_ENV: "bad\nkey"}):
-            rc, out, _ = _run(["--self-test"], env=env)
+    def test_missing_or_invalid_oauth_token_rejects_api_key_env(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            bad_json = Path(td) / "bad.json"
+            bad_json.write_text("{not-json", encoding="utf-8")
+            bad_host = Path(td) / "bad-host.json"
+            bad_host.write_text(
+                json.dumps(
+                    {
+                        "token_endpoint": "https://evil.example/oauth/token",
+                        "client_id": "c1",
+                        "access_token": "tok",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bad_exp = Path(td) / "bad-exp.json"
+            bad_exp.write_text(
+                json.dumps(
+                    {
+                        "token_endpoint": f"{lm.MCP_ORIGIN}/oauth/token",
+                        "client_id": "c1",
+                        "access_token": "tok",
+                        "expires_at": True,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            for env in (
+                {lm.TOKEN_FILE_ENV: str(Path(td) / "missing.json")},
+                {lm.TOKEN_FILE_ENV: str(Path(td) / "missing.json"), "ARIKRATT_API_KEY": "should-be-ignored"},
+                {lm.TOKEN_FILE_ENV: str(bad_json)},
+                {lm.TOKEN_FILE_ENV: str(bad_host)},
+                {lm.TOKEN_FILE_ENV: str(bad_exp)},
+            ):
+                rc, out, err = _run(["--self-test"], env=env)
+                self.assertEqual(rc, lm.EXIT_AUTH)
+                self.assertEqual(out, "")
+                self.assertNotIn("should-be-ignored", err)
+                self.assertIn("--login", err)
+
+    def test_oauth_discovery_rejects_untrusted_host_or_missing_pkce(self) -> None:
+        def _fake_oauth(method: str, url: str, body: Any, headers: Any, timeout: float) -> Any:
+            if url.endswith(lm.OAUTH_PR_METADATA_PATH):
+                return lm.HttpResponse(200, "application/json", json.dumps({"resource": lm.MCP_RESOURCE, "authorization_servers": [lm.MCP_ORIGIN]}).encode())
+            return lm.HttpResponse(
+                200,
+                "application/json",
+                json.dumps(
+                    {
+                        "issuer": lm.MCP_ORIGIN,
+                        "code_challenge_methods_supported": ["plain"],
+                        "authorization_endpoint": f"{lm.MCP_ORIGIN}/oauth/authorize",
+                        "token_endpoint": "https://evil.example/oauth/token",
+                        "registration_endpoint": f"{lm.MCP_ORIGIN}/oauth/register",
+                    }
+                ).encode(),
+            )
+
+        with self.assertRaises(lm.ClientError) as ctx:
+            lm.discover_oauth(oauth_transport=_fake_oauth)
+        self.assertEqual(ctx.exception.code, lm.EXIT_AUTH)
+
+    def test_oauth_login_pkce_dcr_callback_and_logout(self) -> None:
+        oauth_calls: list[tuple[str, str, bytes | None]] = []
+
+        def _fake_oauth(method: str, url: str, body: bytes | None, headers: Any, timeout: float) -> Any:
+            oauth_calls.append((method, url, body))
+            if url.endswith(lm.OAUTH_PR_METADATA_PATH):
+                return lm.HttpResponse(200, "application/json", json.dumps({"resource": lm.MCP_RESOURCE, "authorization_servers": [lm.MCP_ORIGIN]}).encode())
+            if url.endswith(lm.OAUTH_AS_METADATA_PATH):
+                return lm.HttpResponse(
+                    200,
+                    "application/json",
+                    json.dumps(
+                        {
+                            "issuer": lm.MCP_ORIGIN,
+                            "code_challenge_methods_supported": ["S256"],
+                            "authorization_endpoint": f"{lm.MCP_ORIGIN}/oauth/authorize",
+                            "token_endpoint": f"{lm.MCP_ORIGIN}/oauth/token",
+                            "registration_endpoint": f"{lm.MCP_ORIGIN}/oauth/register",
+                        }
+                    ).encode(),
+                )
+            if url.endswith("/oauth/register"):
+                reg = json.loads((body or b"{}").decode("utf-8"))
+                self.assertEqual(reg["token_endpoint_auth_method"], "none")
+                self.assertEqual(reg["scope"], "mcp:read")
+                return lm.HttpResponse(201, "application/json", json.dumps({"client_id": "dyn-client-1"}).encode())
+            if url.endswith("/oauth/token"):
+                form = urllib.parse.parse_qs((body or b"").decode("ascii"))
+                self.assertEqual(form["grant_type"], ["authorization_code"])
+                self.assertEqual(form["client_id"], ["dyn-client-1"])
+                self.assertEqual(form["resource"], [lm.MCP_RESOURCE])
+                self.assertTrue(form["code_verifier"][0])
+                return lm.HttpResponse(
+                    200,
+                    "application/json",
+                    json.dumps({"access_token": "new-acc-tok-999", "refresh_token": "new-ref-tok-999", "expires_in": 3600}).encode(),
+                )
+            raise AssertionError(f"Unexpected OAuth URL: {url}")
+
+        def _hit_callback(auth_url: str) -> None:
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(auth_url).query)
+            self.assertEqual(q["code_challenge_method"], ["S256"])
+            self.assertEqual(q["resource"], [lm.MCP_RESOURCE])
+            cb = f"{q['redirect_uri'][0]}?code=abc123&state={urllib.parse.quote(q['state'][0])}&iss={urllib.parse.quote(lm.MCP_ORIGIN)}"
+            with urllib.request.urlopen(cb, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+
+        with tempfile.TemporaryDirectory() as td:
+            tok_path = Path(td) / "sub" / "oauth.json"
+            rc, out, err = _run(
+                ["--login", "--no-browser"],
+                oauth_transport=_fake_oauth,
+                env={lm.TOKEN_FILE_ENV: str(tok_path)},
+                wall_clock=lambda: 1000.0,
+                on_authorize_url=_hit_callback,
+            )
+            self.assertEqual(rc, lm.EXIT_OK, err)
+            summary = json.loads(out)
+            self.assertTrue(summary["ok"])
+            self.assertEqual(summary["auth"], "oauth")
+            self.assertEqual(summary["expires_at"], 4600)
+            self.assertNotIn("new-acc-tok-999", out + err)
+            self.assertNotIn("new-ref-tok-999", out + err)
+            self.assertEqual(stat.S_IMODE(os.stat(tok_path).st_mode), 0o600)
+            saved = json.loads(tok_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["access_token"], "new-acc-tok-999")
+
+            rc2, out2, _ = _run(["--logout"], env={lm.TOKEN_FILE_ENV: str(tok_path)})
+            self.assertEqual(rc2, lm.EXIT_OK)
+            self.assertEqual(json.loads(out2), {"ok": True})
+            self.assertFalse(tok_path.exists())
+
+    def test_oauth_proactive_and_401_refresh_and_redaction(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tok_path = Path(td) / "oauth.json"
+            tok_path.write_text(
+                json.dumps(
+                    {
+                        "issuer": lm.MCP_ORIGIN,
+                        "resource": lm.MCP_RESOURCE,
+                        "token_endpoint": f"{lm.MCP_ORIGIN}/oauth/token",
+                        "client_id": "c-ref",
+                        "access_token": "old-acc-secret",
+                        "refresh_token": "old-ref-secret",
+                        "expires_at": 1030,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            refreshes: list[dict[str, Any]] = []
+
+            def _refresh_ok(method: str, url: str, body: bytes | None, headers: Any, timeout: float) -> Any:
+                refreshes.append(urllib.parse.parse_qs((body or b"").decode("ascii")))
+                return lm.HttpResponse(200, "application/json", json.dumps({"access_token": f"ref-acc-{len(refreshes)}", "expires_in": 3600}).encode())
+
+            tr = FakeTransport([_json_resp({"status": "available", "items": [], "total": 0, "next_offset": None})])
+            rc, out, err = _run(
+                ["--self-test"],
+                transport=tr,
+                oauth_transport=_refresh_ok,
+                env={lm.TOKEN_FILE_ENV: str(tok_path)},
+                wall_clock=lambda: 1000.0,
+            )
+            self.assertEqual(rc, lm.EXIT_OK, err)
+            self.assertEqual(json.loads(out), {"ok": True})
+            self.assertEqual(len(refreshes), 1)
+            self.assertEqual(tr.calls[0]["api_key"], "ref-acc-1")
+            saved = json.loads(tok_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["refresh_token"], "old-ref-secret")
+
+            tr401 = FakeTransport(
+                [
+                    lm.HttpResponse(401, "application/json", b"{}"),
+                    _json_resp({"status": "available", "items": [], "total": 0, "next_offset": None}),
+                ]
+            )
+            rc, out, err = _run(
+                ["--self-test"],
+                transport=tr401,
+                oauth_transport=_refresh_ok,
+                env={lm.TOKEN_FILE_ENV: str(tok_path)},
+                wall_clock=lambda: 1000.0,
+            )
+            self.assertEqual(rc, lm.EXIT_OK, err)
+            self.assertEqual(len(refreshes), 2)
+            self.assertEqual(tr401.calls[1]["api_key"], "ref-acc-2")
+
+            def _refresh_fail(method: str, url: str, body: bytes | None, headers: Any, timeout: float) -> Any:
+                return lm.HttpResponse(400, "application/json", json.dumps({"error": "invalid_grant old-ref-secret"}).encode())
+
+            rc, out, err = _run(
+                ["--self-test"],
+                transport=FakeTransport([lm.HttpResponse(401, "application/json", b"{}")]),
+                oauth_transport=_refresh_fail,
+                env={lm.TOKEN_FILE_ENV: str(tok_path)},
+                wall_clock=lambda: 1000.0,
+            )
             self.assertEqual(rc, lm.EXIT_AUTH)
-            self.assertEqual(out, "")
+            self.assertNotIn("old-ref-secret", err)
+            self.assertIn("--login", err)
 
     def test_https_post_mcp_headers_tls_and_bounds(self) -> None:
         fake_resp = mock.Mock(spec=http.client.HTTPResponse, status=200)

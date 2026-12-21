@@ -1,3 +1,6 @@
+# LAWYER_TEST_DATALAKE_SCOPE
+_prev_lawyer_src_set="${LAWYER_SOURCE+x}"; _prev_lawyer_src="${LAWYER_SOURCE-}"
+export LAWYER_SOURCE=datalake
 # Sourced by run-tests.sh: optional EST_DATALAKE_API_KEY and "lg" citation abbreviation.
 
 echo -e "${CYAN}Suite KDL: keyless datalake requests${NC}"
@@ -48,3 +51,6 @@ kdl_cite=$(source "$PLUGIN_ROOT/scripts/lawyer-common.sh"; lawyer_parse_citation
 assert_equals "KDL9: 'lg 22' stays distinct from 'lg 2²'" "$kdl_cite" "14||22|||"
 
 rm -rf "$kdl_root"
+
+if [ -n "$_prev_lawyer_src_set" ]; then export LAWYER_SOURCE="$_prev_lawyer_src"; else unset LAWYER_SOURCE; fi
+unset _prev_lawyer_src_set _prev_lawyer_src
