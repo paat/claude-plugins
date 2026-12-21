@@ -12,27 +12,14 @@ set -euo pipefail
 # round-tripping into bash variables — tab/space would collapse adjacent
 # empties under IFS whitespace rules.
 
-parse() {
-  printf '%s' "$1" | python3 -c '
-import re, sys
-SUP_TO_ASCII = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
-SUP = r"[⁰¹²³⁴-⁹]"
-t = sys.stdin.read()
-p = re.search(rf"§\s*(\d+)({SUP}*)", t)
-s = re.search(rf"l[oõ]ige\s*(\d+)({SUP}*)", t, re.IGNORECASE)
-k = re.search(rf"punkt\s*(\d+)({SUP}*)", t, re.IGNORECASE)
-def parts(m):
-    if not m: return ("", "")
-    return (m.group(1), m.group(2).translate(SUP_TO_ASCII))
-pb, pq = parts(p); sb, sq = parts(s); kb, kq = parts(k)
-print("|".join([pb, pq, sb, sq, kb, kq]))
-'
-}
+PLUGIN_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=/dev/null
+source "$PLUGIN_ROOT/scripts/lawyer-common.sh"
 
 check() {
   local input="$1" want="$2"
   local got
-  got=$(parse "$input")
+  got=$(lawyer_parse_citation "$input")
   [ "$got" = "$want" ] || { echo "FAIL: '$input' → '$got' (expected '$want')"; exit 1; }
 }
 
@@ -41,12 +28,22 @@ check "§ 10"                          "10|||||"
 check "§ 10 lõige 1"                  "10||1|||"
 check "§ 10 lõige 1 punkt 3"          "10||1||3|"
 check "§ 27 lõige 4 punkt 2"          "27||4||2|"
+# Narrow abbreviations and inflected Estonian forms
+check "§ 3¹ lg 1 p 2"                 "3|1|1||2|"
+check "§ 3¹ lg 1 p 2¹"                "3|1|1||2|1"
+check "§ 3¹ lg. 1 p. 2"               "3|1|1||2|"
+check "§ 3¹ lõike 1 punkti 2"         "3|1|1||2|"
 # ASCII fallback for 'loige' (no diacritic) — sometimes pasted that way
 check "§ 5 loige 2"                   "5||2|||"
 # Leading whitespace
 check "  §  42   lõige  7  "          "42||7|||"
-# Missing paragraph (should produce all empties — caller must reject)
-check "lõige 1"                       "||1|||"
+# Missing paragraph / unsupported selectors (fail closed — all empties)
+check "lõige 1"                       "|||||"
+check "§ 3¹ lg 1 p"                   "|||||"
+check "§ 3¹ lg 1 p 2-4"               "|||||"
+check "§ 3¹ lg 1 p 2, 3"              "|||||"
+check "§ 3¹ lg 1 p 2 alapunkt 1"      "|||||"
+check "§ 3¹ lg 1 p2"                  "|||||"
 
 # --- Superscript qualifiers (regression for issue #18) ---
 # Raamatupidamise seadus § 14 lõige 1¹ — micro-entity exemption (NOT lg 1)
@@ -61,7 +58,7 @@ check "§ 14¹ lõige 2²"                "14|1|2|2||"
 check "§ 100 lõige 12³"               "100||12|3||"
 
 # Round-trip into bash vars preserves empties (regression for tab-collapse bug)
-IFS='|' read -r P PQ S SQ K KQ <<< "$(parse '§ 14 lõige 1¹')"
+IFS='|' read -r P PQ S SQ K KQ <<< "$(lawyer_parse_citation '§ 14 lõige 1¹')"
 [ "$P" = "14" ] && [ "$PQ" = "" ] && [ "$S" = "1" ] && [ "$SQ" = "1" ] \
   && [ "$K" = "" ] && [ "$KQ" = "" ] \
   || { echo "FAIL: bash read round-trip (got P=[$P] PQ=[$PQ] S=[$S] SQ=[$SQ] K=[$K] KQ=[$KQ])"; exit 1; }

@@ -373,7 +373,7 @@ lawyer_format_coord() {
 # call). Any other mismatch, or an unparseable citation, sets SLUG_CITE_ERROR
 # and returns 1.
 lawyer_slug_cite_url() {
-  local s="$1" act cit stored parsed i
+  local s="$1" act cit stored parsed i mismatch=0
   local -a st pa
   SLUG_CITE_URL="" SLUG_CITE_ERROR=""
   SLUG_ACT_ID="" SLUG_ACT_ID_SOURCE="" SLUG_RT_ID="" SLUG_REDAKTSIOON_ID="" SLUG_EXPECTED_EFFECTIVE_DATE=""
@@ -395,7 +395,14 @@ lawyer_slug_cite_url() {
   for i in 0 2 4; do
     [ "${st[i+1]}" = "?" ] && st[i+1]="${pa[i+1]}"
   done
-  if [ -z "${pa[0]}" ] || [ "${st[*]}" != "${pa[*]}" ]; then
+  if [ -z "${pa[0]}" ]; then
+    mismatch=1
+  else
+    for i in 0 1 2 3 4 5; do
+      [ "${st[i]}" = "${pa[i]}" ] || { mismatch=1; break; }
+    done
+  fi
+  if [ "$mismatch" -ne 0 ]; then
     SLUG_CITE_ERROR="$s: citation_parts ($stored) do not match citation '$cit' ($parsed) — refusing to fetch a different clause; re-register the slug with its intended citation: /lawyer register $s $act \"<citation>\" \"<purpose>\""
     return 1
   fi
@@ -408,23 +415,34 @@ lawyer_slug_cite_url() {
   fi
 }
 
-# Parse an Estonian compound citation ("§ 10 lõige 1 punkt 3") into six
-# pipe-separated fields: paragraph|para_q|section|sec_q|point|point_q. Pipe (not
-# whitespace) keeps consecutive empty qualifiers from collapsing under bash read.
+# Parse an Estonian compound citation ("§ 10 lõige 1 punkt 3", "§ 3¹ lg 1 p 2¹")
+# into six pipe-separated fields: paragraph|para_q|section|sec_q|point|point_q.
+# Pipe (not whitespace) keeps consecutive empty qualifiers from collapsing under
+# bash read. Fails closed (prints "|||||") on unsupported or malformed selectors.
 lawyer_parse_citation() {
   printf '%s' "$1" | python3 -c '
-import re, sys
+import re, sys, unicodedata
 SUP_TO_ASCII = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
-SUP = r"[⁰¹²³⁴-⁹]"
-t = sys.stdin.read()
-p = re.search(rf"§\s*(\d+)({SUP}*)", t)
-s = re.search(rf"\bl(?:[oõ]ige|g\.?)\s*(\d+)({SUP}*)", t, re.IGNORECASE)
-k = re.search(rf"punkt\s*(\d+)({SUP}*)", t, re.IGNORECASE)
-def parts(m):
-    if not m: return ("", "")
-    return (m.group(1), m.group(2).translate(SUP_TO_ASCII))
-pb, pq = parts(p); sb, sq = parts(s); kb, kq = parts(k)
-print("|".join([pb, pq, sb, sq, kb, kq]))
+SUP = r"[⁰¹²³⁴⁵⁶⁷⁸⁹]"
+SEC_KW = r"(?:lg\.[ \t]*|(?:lg|l[oõ]i(?:get?|ke(?:s|st|sse|le|l|lt|ks|ni|na|ta|ga)?))[ \t]+)"
+PT_KW = r"(?:p\.[ \t]*|(?:p|punkt(?:i(?:s|st|sse|le|l|lt|ks|ni|na|ta|ga)?)?)[ \t]+)"
+CITE_RE = re.compile(
+    rf"§[ \t]*([0-9]+)({SUP}*)"
+    rf"(?:[ \t]+{SEC_KW}([0-9]+)({SUP}*))?"
+    rf"(?:[ \t]+{PT_KW}([0-9]+)({SUP}*))?",
+    re.IGNORECASE,
+)
+t = unicodedata.normalize("NFC", sys.stdin.read().strip(" \t"))
+m = CITE_RE.fullmatch(t)
+if not m:
+    print("|||||")
+else:
+    pb, pq, sb, sq, kb, kq = (g or "" for g in m.groups())
+    print("|".join([
+        pb, pq.translate(SUP_TO_ASCII),
+        sb, sq.translate(SUP_TO_ASCII),
+        kb, kq.translate(SUP_TO_ASCII),
+    ]))
 '
 }
 

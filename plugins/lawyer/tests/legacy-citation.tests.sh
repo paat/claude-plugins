@@ -62,6 +62,7 @@ test_legacy_citation() {
 section qualifier recovered|§ 14 lõige 1¹|{"paragraph":"14","section":"1"}|paragraph=14&section=1%C2%B9
 paragraph qualifier recovered|§ 14¹ lõige 2|{"paragraph":"14","section":"2"}|paragraph=14%C2%B9&section=2
 point qualifier recovered|§ 53 lõige 4 punkt 7¹|{"paragraph":"53","section":"4","point":"7"}|paragraph=53&section=4&point=7%C2%B9
+narrow point qualifier recovered|§ 3¹ lg 1 p 2¹|{"paragraph":"3","section":"1","point":"2"}|paragraph=3%C2%B9&section=1&point=2%C2%B9
 modern superscript entry|§ 14 lõige 1¹|{"paragraph":"14","paragraph_qualifier":"","section":"1","section_qualifier":"1","point":"","point_qualifier":""}|paragraph=14&section=1%C2%B9
 legacy plain entry|§ 14 lõige 1|{"paragraph":"14","section":"1"}|paragraph=14&section=1
 modern plain entry|§ 10 lõige 1 punkt 3|{"paragraph":"10","paragraph_qualifier":"","section":"1","section_qualifier":"","point":"3","point_qualifier":""}|paragraph=10&section=1&point=3
@@ -84,7 +85,113 @@ explicit empty qualifier conflicts|§ 14 lõige 1¹|{"paragraph":"14","paragraph
 qualifier value conflicts|§ 14 lõige 1¹|{"paragraph":"14","section":"1","section_qualifier":"2"}
 section base conflicts|§ 14 lõige 1¹|{"paragraph":"14","section":"2"}
 section missing from parts|§ 14 lõige 1¹|{"paragraph":"14"}
+legacy dropped point (empty point)|§ 3¹ lg 1 p 2|{"paragraph":"3","paragraph_qualifier":"1","section":"1","section_qualifier":"","point":"","point_qualifier":""}
+legacy dropped point with superscript|§ 3¹ lg 1 p 2¹|{"paragraph":"3","paragraph_qualifier":"1","section":"1","section_qualifier":"","point":"","point_qualifier":""}
+legacy dropped point (p. omitted)|§ 3¹ lg. 1 p. 2|{"paragraph":"3","section":"1"}
+legacy dropped point (inflected punkti)|§ 3¹ lõike 1 punkti 2|{"paragraph":"3","paragraph_qualifier":"1","section":"1","section_qualifier":"","point":"","point_qualifier":""}
+unsupported alapunkt citation|§ 3¹ lg 1 p 2 alapunkt 1|{"paragraph":"3","paragraph_qualifier":"1","section":"1","section_qualifier":"","point":"2","point_qualifier":""}
 unparseable citation|lõige 1¹|{"paragraph":"14","section":"1"}
+CASES
+
+  # Registration: narrow point syntax, superscripts, and fail-closed rejections.
+  local reg_dir reg_rc reg_url reg_msg reg_parts want_parts
+  while IFS='|' read -r name cit want_url want_parts; do
+    reg_dir=$(mktemp -d)
+    legacy_fixture "$reg_dir" "§ 1" '{"paragraph":"1"}' false
+    rm -f "$reg_dir/.startup/law-registry.json" "$reg_dir/.startup/laws/sample-law.txt"
+    reg_rc=0
+    (cd "$reg_dir" && PATH="$reg_dir/bin:$PATH" EST_DATALAKE_API_KEY=synthetic-key LEGACY_URL_LOG="$reg_dir/urls" \
+      bash "$PLUGIN_ROOT/scripts/lawyer-register.sh" narrow-law 123 "$cit" "Synthetic test purpose") > "$reg_dir/out" 2>&1 || reg_rc=$?
+    reg_url=$(cat "$reg_dir/urls")
+    reg_msg=$(cat "$reg_dir/out")
+    reg_parts=$(jq -r '.entries["narrow-law"].citation_parts | [.paragraph,.paragraph_qualifier,.section,.section_qualifier,.point,.point_qualifier] | join("|")' "$reg_dir/.startup/law-registry.json" 2>/dev/null || echo "")
+    ok=0
+    [ "$reg_rc" -eq 0 ] || ok=1
+    [ "$reg_url" = "$base$want_url" ] || ok=1
+    [ "$reg_parts" = "$want_parts" ] || ok=1
+    [ "$(cat "$reg_dir/.startup/laws/narrow-law.txt" 2>/dev/null || true)" = 'Verified replacement text.' ] || ok=1
+    record "register $name: fetches $want_url and stores $want_parts" "$ok" "exit=$reg_rc url=$reg_url parts=$reg_parts; $reg_msg"
+    rm -rf "$reg_dir"
+  done <<'CASES'
+lg + p|§ 3¹ lg 1 p 2|paragraph=3%C2%B9&section=1&point=2|3|1|1||2|
+lg + p with superscript|§ 3¹ lg 1 p 2¹|paragraph=3%C2%B9&section=1&point=2%C2%B9|3|1|1||2|1
+lg. + p.|§ 3¹ lg. 1 p. 2|paragraph=3%C2%B9&section=1&point=2|3|1|1||2|
+lõike + punkti|§ 3¹ lõike 1 punkti 2|paragraph=3%C2%B9&section=1&point=2|3|1|1||2|
+CASES
+
+  while IFS='|' read -r name cit; do
+    reg_dir=$(mktemp -d)
+    legacy_fixture "$reg_dir" "§ 1" '{"paragraph":"1"}' false
+    rm -f "$reg_dir/.startup/law-registry.json" "$reg_dir/.startup/laws/sample-law.txt"
+    reg_rc=0
+    (cd "$reg_dir" && PATH="$reg_dir/bin:$PATH" EST_DATALAKE_API_KEY=synthetic-key LEGACY_URL_LOG="$reg_dir/urls" \
+      bash "$PLUGIN_ROOT/scripts/lawyer-register.sh" bad-law 123 "$cit" "Synthetic test purpose") > "$reg_dir/out" 2>&1 || reg_rc=$?
+    reg_url=$(cat "$reg_dir/urls")
+    reg_msg=$(cat "$reg_dir/out")
+    ok=0
+    [ "$reg_rc" -ne 0 ] || ok=1
+    [ -z "$reg_url" ] || ok=1
+    [ ! -f "$reg_dir/.startup/law-registry.json" ] || ok=1
+    [ ! -f "$reg_dir/.startup/laws/bad-law.txt" ] || ok=1
+    record "register rejects $name: fail-closed, no fetch, no state" "$ok" "exit=$reg_rc url=$reg_url; $reg_msg"
+    rm -rf "$reg_dir"
+  done <<'CASES'
+missing point coordinate|§ 3¹ lg 1 p
+point range|§ 3¹ lg 1 p 2-4
+compound point list|§ 3¹ lg 1 p 2, 3
+alapunkt selector|§ 3¹ lg 1 p 2 alapunkt 1
+missing word boundary|§ 3¹ lg 1 p2
+CASES
+
+  # Direct parser unit matrix: narrow syntax, inflections, superscripts, fail-closed edge cases.
+  local got want_p
+  while IFS=';' read -r name cit want_p; do
+    got=$(bash -c 'source "$1/scripts/lawyer-common.sh"; lawyer_parse_citation "$2"' _ "$PLUGIN_ROOT" "$cit")
+    assert_equals "parse $name ($cit)" "$got" "$want_p"
+  done <<'CASES'
+narrow lg + p;§ 3¹ lg 1 p 2;3|1|1||2|
+narrow lg + p superscript;§ 3¹ lg 1 p 2¹;3|1|1||2|1
+dotted lg. + p.;§ 3¹ lg. 1 p. 2;3|1|1||2|
+dotted compact lg.1 p.2;§ 3¹ lg.1 p.2;3|1|1||2|
+inflected lõike + punkti;§ 3¹ lõike 1 punkti 2;3|1|1||2|
+inflected lõikes + punktis;§ 3¹ lõikes 1 punktis 2¹;3|1|1||2|1
+inflected lõiget + punkt;§ 10 lõiget 1 punkt 3;10||1||3|
+ASCII loike + punkti;§ 3¹ loike 1 punkti 2;3|1|1||2|
+paragraph + point without section;§ 3¹ p 2¹;3|1|||2|1
+case-insensitive keywords;§ 3¹ LG 1 P. 2;3|1|1||2|
+multi-digit superscripts;§ 3¹² lg 1² p 2³⁴;3|12|1|2|2|34
+reject empty;;|||||
+reject missing paragraph;lõige 1;|||||
+reject missing paragraph number;§;|||||
+reject missing section coordinate;§ 3¹ lg;|||||
+reject missing dotted section coordinate;§ 3¹ lg.;|||||
+reject missing point coordinate;§ 3¹ lg 1 p;|||||
+reject missing dotted point coordinate;§ 3¹ lg 1 p.;|||||
+reject missing punkt coordinate;§ 3¹ lg 1 punkt;|||||
+reject point hyphen range;§ 3¹ lg 1 p 2-4;|||||
+reject point en-dash range;§ 3¹ lg 1 p 2–4;|||||
+reject section range;§ 3¹ lg 1-2;|||||
+reject paragraph range;§ 3-5;|||||
+reject comma point list;§ 3¹ lg 1 p 2, 3;|||||
+reject ja point list;§ 3¹ lg 1 p 2 ja 3;|||||
+reject plural punktid;§ 3¹ lg 1 punktid 2 ja 3;|||||
+reject plural lõiked;§ 3¹ lõiked 1 ja 2;|||||
+reject plural pp;§ 3¹ lg 1 pp 2;|||||
+reject plural punkte;§ 3¹ lg 1 punkte 2;|||||
+reject alapunkt after point;§ 3¹ lg 1 p 2 alapunkt 1;|||||
+reject ap after point;§ 3¹ lg 1 p 2 ap 1;|||||
+reject ap. after point;§ 3¹ lg 1 p 2 ap. 1;|||||
+reject alapunkt without point;§ 3¹ lg 1 alapunkt 2;|||||
+reject lause selector;§ 3¹ lg 1 p 2 lause 1;|||||
+reject trailing subpoint letter;§ 3¹ lg 1 p 2¹ a;|||||
+reject lg word boundary;§ 3¹ lg1 p 2;|||||
+reject p word boundary;§ 3¹ lg 1 p2;|||||
+reject punkt word boundary;§ 3¹ lg 1 punkt2;|||||
+reject alg false match;§ 3¹ alg 1;|||||
+reject out-of-order selectors;§ 3¹ p 2 lg 1;|||||
+reject duplicate section;§ 3¹ lg 1 lg 2;|||||
+reject duplicate point;§ 3¹ lg 1 p 2 p 3;|||||
+reject caret superscript;§ 3^1 lg 1 p 2;|||||
 CASES
 
   # Collector must record a refusal in the artifact rather than an empty new_text.

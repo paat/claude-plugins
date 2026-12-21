@@ -31,7 +31,7 @@ fi
 [[ "$ACT_ID" =~ ^[0-9]+$ ]] || { echo "Error: act_id must be an integer — use /laws/search .id, not rt_id or RT URL segment"; exit 1; }
 
 IFS='|' read -r PARAGRAPH PARAGRAPH_Q SECTION SECTION_Q POINT POINT_Q <<< "$(lawyer_parse_citation "$CITATION")"
-[ -n "$PARAGRAPH" ] || { echo "Error: could not parse paragraph (§ N) from citation '$CITATION'"; exit 1; }
+[ -n "$PARAGRAPH" ] || { echo "Error: could not parse citation '$CITATION' (expected '§ N [lg|lg.|lõige|lõike N] [p|p.|punkt|punkti N]')"; exit 1; }
 
 lawyer_registry_init
 mkdir -p "$LAWS_DIR"
