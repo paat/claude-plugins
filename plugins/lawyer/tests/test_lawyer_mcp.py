@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import http.client
 import importlib.util
@@ -697,9 +698,6 @@ class TestAuthTransportAndProtocol(unittest.TestCase):
 
     def test_token_lock_deadline_does_not_wrap_or_leak_fd(self) -> None:
         # T-004: a held exclusive flock must surface EXIT_UNAVAILABLE, not EXIT_ERROR, and close the waiter fd.
-        def _fds() -> set[str]:
-            return set(os.listdir("/proc/self/fd"))
-
         with tempfile.TemporaryDirectory() as td:
             tok_path = Path(td) / "oauth.json"
             tok_path.write_text(
@@ -730,34 +728,50 @@ class TestAuthTransportAndProtocol(unittest.TestCase):
                     sleeps.append(dt)
                     now["v"] += dt
 
-                before = _fds()
-                with self.assertRaises(lm.ClientError) as ctx:
-                    with lm._token_lock(str(tok_path), deadline=0.12, clock=clock, sleep_fn=sleep_fn):
-                        raise AssertionError("lock should not be acquired")
-                after = _fds()
+                lock_fds: list[int] = []
+
+                def recording_open(path, flags, *args, **kwargs):
+                    fd = open_mock._mock_wraps(path, flags, *args, **kwargs)
+                    if path == lock_path:
+                        lock_fds.append(fd)
+                    return fd
+
+                lock_fds.clear()
+                with mock.patch("os.open", wraps=os.open) as open_mock:
+                    open_mock.side_effect = recording_open
+                    with self.assertRaises(lm.ClientError) as ctx:
+                        with lm._token_lock(str(tok_path), deadline=0.12, clock=clock, sleep_fn=sleep_fn):
+                            raise AssertionError("lock should not be acquired")
                 self.assertEqual(ctx.exception.code, lm.EXIT_UNAVAILABLE)
                 self.assertEqual(ctx.exception.message, "total pagination timeout exceeded")
                 self.assertNotEqual(ctx.exception.code, lm.EXIT_ERROR)
                 self.assertLess(sum(sleeps), 1.0)
                 self.assertTrue(sleeps)
-                self.assertEqual(before, after)
+                self.assertEqual(len(lock_fds), 1)
+                with self.assertRaises(OSError) as closed:
+                    os.fstat(lock_fds[0])
+                self.assertEqual(closed.exception.errno, errno.EBADF)
 
                 mgr = lm.OAuthTokenManager.from_file(
                     str(tok_path),
                     oauth_transport=lambda *a, **k: (_ for _ in ()).throw(AssertionError("transport must not run")),
                     wall_clock=lambda: 1000.0,
                 )
-                before_refresh = _fds()
+                lock_fds.clear()
                 t0 = time.monotonic()
-                with self.assertRaises(lm.ClientError) as ctx2:
-                    mgr.refresh(deadline=time.monotonic() + 0.2)
+                with mock.patch("os.open", wraps=os.open) as open_mock:
+                    open_mock.side_effect = recording_open
+                    with self.assertRaises(lm.ClientError) as ctx2:
+                        mgr.refresh(deadline=time.monotonic() + 0.2)
                 elapsed = time.monotonic() - t0
-                after_refresh = _fds()
                 self.assertEqual(ctx2.exception.code, lm.EXIT_UNAVAILABLE)
                 self.assertEqual(ctx2.exception.message, "total pagination timeout exceeded")
                 self.assertNotEqual(ctx2.exception.code, lm.EXIT_ERROR)
                 self.assertLess(elapsed, 2.0)
-                self.assertEqual(before_refresh, after_refresh)
+                self.assertEqual(len(lock_fds), 1)
+                with self.assertRaises(OSError) as closed_refresh:
+                    os.fstat(lock_fds[0])
+                self.assertEqual(closed_refresh.exception.errno, errno.EBADF)
             finally:
                 fcntl.flock(holder, fcntl.LOCK_UN)
                 os.close(holder)
@@ -781,6 +795,7 @@ class TestAuthTransportAndProtocol(unittest.TestCase):
         fake_resp.read1.side_effect = slow_read1
         fake_resp.length = 100
         fake_resp.fp = None
+        fake_resp.isclosed.return_value = False
         fake_resp.getheader.return_value = "application/json"
         fake_conn = mock.Mock()
         fake_conn.sock = fake_sock
@@ -809,6 +824,7 @@ class TestAuthTransportAndProtocol(unittest.TestCase):
         fake_resp2.read1.side_effect = completing_read
         fake_resp2.length = len(body)
         fake_resp2.fp = None
+        fake_resp2.isclosed.return_value = False
         fake_resp2.getheader.return_value = "application/json"
         fake_conn2 = mock.Mock()
         fake_conn2.sock = mock.Mock()
@@ -819,6 +835,96 @@ class TestAuthTransportAndProtocol(unittest.TestCase):
         self.assertEqual(got.body, body)
         fake_resp2.close.assert_called_once()
         fake_conn2.close.assert_called_once()
+
+        # Case A: completed chunked body (length stays None). The chunk that crosses
+        # the deadline is kept; the following zero-length read ends the body.
+        now[0] = 0.0
+        chunked_reads = {"n": 0}
+
+        def chunked_complete(_n: int) -> bytes:
+            chunked_reads["n"] += 1
+            if chunked_reads["n"] == 1:
+                now[0] = 50.0
+                return body
+            return b""
+
+        fake_resp_chunked = mock.Mock(spec=http.client.HTTPResponse, status=200)
+        fake_resp_chunked.read1.side_effect = chunked_complete
+        fake_resp_chunked.length = None
+        fake_resp_chunked.chunked = True
+        fake_resp_chunked.isclosed.return_value = False
+        fake_resp_chunked.fp = None
+        fake_resp_chunked.getheader.return_value = "application/json"
+        fake_conn_chunked = mock.Mock()
+        fake_conn_chunked.sock = mock.Mock()
+        fake_conn_chunked.getresponse.return_value = fake_resp_chunked
+        with mock.patch("http.client.HTTPSConnection", return_value=fake_conn_chunked):
+            got_chunked = lm.https_oauth_request(
+                "POST", f"{lm.MCP_ORIGIN}/oauth/token", b"grant", timeout=1.0, clock=fake_clock
+            )
+        self.assertEqual(got_chunked, lm.HttpResponse(200, "application/json", body))
+        self.assertEqual(chunked_reads["n"], 2)
+        fake_resp_chunked.close.assert_called_once()
+        fake_conn_chunked.close.assert_called_once()
+
+        # Case B: incomplete chunked response. Extra bytes after the deadline are not a body.
+        now[0] = 0.0
+        partial_reads = {"n": 0}
+
+        def chunked_partial(_n: int) -> bytes:
+            partial_reads["n"] += 1
+            if partial_reads["n"] == 1:
+                now[0] = 50.0
+                return b'{"access_token":'
+            return b'"more"'
+
+        fake_resp_partial = mock.Mock(spec=http.client.HTTPResponse, status=200)
+        fake_resp_partial.read1.side_effect = chunked_partial
+        fake_resp_partial.length = None
+        fake_resp_partial.chunked = True
+        fake_resp_partial.isclosed.return_value = False
+        fake_resp_partial.fp = None
+        fake_resp_partial.getheader.return_value = "application/json"
+        fake_conn_partial = mock.Mock()
+        fake_conn_partial.sock = mock.Mock()
+        fake_conn_partial.getresponse.return_value = fake_resp_partial
+        with mock.patch("http.client.HTTPSConnection", return_value=fake_conn_partial):
+            with self.assertRaises(lm.ClientError) as ctx_partial:
+                lm.https_oauth_request("POST", f"{lm.MCP_ORIGIN}/oauth/token", b"grant", timeout=1.0, clock=fake_clock)
+        self.assertEqual(ctx_partial.exception.code, lm.EXIT_UNAVAILABLE)
+        self.assertEqual(ctx_partial.exception.message, "OAuth request timeout exceeded")
+        self.assertEqual(partial_reads["n"], 2)
+        fake_resp_partial.close.assert_called_once()
+        fake_conn_partial.close.assert_called_once()
+
+        # Case B (timeout on the short tail read) also surfaces the same OAuth deadline error.
+        now[0] = 0.0
+
+        def chunked_timeout(_n: int) -> bytes:
+            if chunked_timeout.calls == 0:
+                chunked_timeout.calls += 1
+                now[0] = 50.0
+                return b'{"access_token":'
+            raise socket.timeout("timed out")
+
+        chunked_timeout.calls = 0
+        fake_resp_timeout = mock.Mock(spec=http.client.HTTPResponse, status=200)
+        fake_resp_timeout.read1.side_effect = chunked_timeout
+        fake_resp_timeout.length = None
+        fake_resp_timeout.chunked = True
+        fake_resp_timeout.isclosed.return_value = False
+        fake_resp_timeout.fp = None
+        fake_resp_timeout.getheader.return_value = "application/json"
+        fake_conn_timeout = mock.Mock()
+        fake_conn_timeout.sock = mock.Mock()
+        fake_conn_timeout.getresponse.return_value = fake_resp_timeout
+        with mock.patch("http.client.HTTPSConnection", return_value=fake_conn_timeout):
+            with self.assertRaises(lm.ClientError) as ctx_timeout:
+                lm.https_oauth_request("POST", f"{lm.MCP_ORIGIN}/oauth/token", b"grant", timeout=1.0, clock=fake_clock)
+        self.assertEqual(ctx_timeout.exception.code, lm.EXIT_UNAVAILABLE)
+        self.assertEqual(ctx_timeout.exception.message, "OAuth request timeout exceeded")
+        fake_resp_timeout.close.assert_called_once()
+        fake_conn_timeout.close.assert_called_once()
 
     def test_https_post_mcp_headers_tls_and_bounds(self) -> None:
         fake_resp = mock.Mock(spec=http.client.HTTPResponse, status=200)

@@ -162,14 +162,29 @@ def https_oauth_request(
         read_fn = resp.read1 if hasattr(resp, "read1") else resp.read
         buf = bytearray()
         while len(buf) <= MAX_OAUTH_RESPONSE_BYTES:
-            _sync_socket_timeout(conn, resp, _remaining_deadline(deadline, clock, "OAuth request timeout exceeded"))
+            try:
+                rem = _remaining_deadline(deadline, clock, "OAuth request timeout exceeded")
+            except ClientError:
+                # CPython keeps resp.length=None for Transfer-Encoding: chunked until
+                # the zero-length terminator is read. Allow one short read when bytes
+                # are already buffered so a completed chunked refresh body is returned.
+                if getattr(resp, "chunked", False) and buf:
+                    _sync_socket_timeout(conn, resp, 0.05)
+                    try:
+                        tail = read_fn(min(READ_CHUNK_BYTES, MAX_OAUTH_RESPONSE_BYTES + 1 - len(buf)))
+                    except (socket.timeout, TimeoutError, BlockingIOError, ssl.SSLWantReadError):
+                        raise ClientError(EXIT_UNAVAILABLE, "OAuth request timeout exceeded") from None
+                    if not tail:
+                        break
+                raise
+            _sync_socket_timeout(conn, resp, rem)
             chunk = read_fn(min(READ_CHUNK_BYTES, MAX_OAUTH_RESPONSE_BYTES + 1 - len(buf)))
             if not chunk:
                 break
             buf.extend(chunk)
-            # Complete Content-Length body is usable even if the last byte arrived
+            # Complete Content-Length or closed body is usable even if the last byte arrived
             # after the deadline; do not re-check the deadline on this EOF.
-            if getattr(resp, "length", None) == 0:
+            if getattr(resp, "length", None) == 0 or (hasattr(resp, "isclosed") and resp.isclosed() is True):
                 break
         if len(buf) > MAX_OAUTH_RESPONSE_BYTES:
             raise ClientError(EXIT_ERROR, "OAuth response exceeded byte limit")
@@ -410,6 +425,7 @@ class OAuthTokenManager:
             if latest.get("access_token") != self._data.get("access_token") and not self._is_expiring(latest):
                 if failed_token is None or latest.get("access_token") != failed_token:
                     self._data = latest
+                    # Keep self._data updated for later calls, but refuse to start a new HTTP call past deadline.
                     if deadline is not None and self._clock() > deadline:
                         raise ClientError(EXIT_UNAVAILABLE, "total pagination timeout exceeded")
                     return latest["access_token"]
