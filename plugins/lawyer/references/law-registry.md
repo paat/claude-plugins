@@ -222,17 +222,19 @@ python3 -c 'import sys, unicodedata; print(unicodedata.normalize("NFC", sys.stdi
 
 ## Citation parsing
 
-The compound Estonian citation is parsed into `paragraph`/`section`/`point` (base integers) plus `*_qualifier` fields for any trailing superscript digits — e.g. `§ 14 lõige 1¹` → `section="1", section_qualifier="1"`. Dropping the qualifier silently returns the wrong clause (`lg 1` vs `lg 1¹` are different rules). Python used by the `register` subcommand:
+`lawyer_parse_citation` in `scripts/lawyer-common.sh` parses a single Estonian compound citation into `paragraph`/`section`/`point` (base ASCII digits) plus `*_qualifier` fields for any trailing Unicode superscript digits (`⁰`–`⁹`, stored as ASCII digits — e.g. `§ 3¹ lg 1 p 2¹` → `3|1|1||2|1`). Dropping a qualifier or point silently targets a different clause (`lg 1` vs `lg 1¹`, or the whole section instead of `p 2`).
 
-```python
-SUP_TO_ASCII = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
-SUP = r"[⁰¹²³⁴-⁹]"
-p = re.search(rf"§\s*(\d+)({SUP}*)", text)
-s = re.search(rf"l[oõ]ige\s*(\d+)({SUP}*)", text, re.I)
-k = re.search(rf"punkt\s*(\d+)({SUP}*)", text, re.I)
-```
+Accepted syntax (anchored full-string match, case-insensitive, single line, horizontal ASCII or Unicode spaces including NBSP `U+00A0` and NNBSP `U+202F`):
 
-Qualifiers are stored as ASCII digit strings (`"1"` for `¹`) for clean round-tripping. `paragraph` is required; everything else defaults to empty. When piping the six fields into bash variables, **emit them pipe-separated** (`"|".join([...])`) and read with `IFS='|' read -r ...` — tab/space won't work because bash treats both as IFS-whitespace and collapses consecutive empty qualifier fields.
+- Optional act prefix: a single alphabetic act name or acronym (2+ letters, no digits, punctuation, `§`, or selector words) followed by horizontal space (e.g. `VÕS § 12 lg 1 punkt 3`)
+- Paragraph (required): `§ <N>[<sup...>]` (space after `§` optional)
+- Section (optional): `lg`, `lg.`, or singular `lõige` / `lõike` / `lõiget` / `lõikes` / … (ASCII `loige`/`loike` fallback) + `<N>[<sup...>]`
+- Point (optional, with or without section): `p`, `p.`, or singular `punkt` / `punkti` / `punktis` / … + `<N>[<sup...>]`
+- A horizontal space is required before each selector keyword; compact numeric suffixes directly after a keyword (`lg1`, `lõige1`, `punkt3`, `p2`, `lg.1`, `p.2`) are accepted while merged tokens without a pre-keyword boundary (`lg1p2`, `12lg1`) are rejected.
+
+Fail-closed rules: missing coordinates (`§ 3¹ lg 1 p`), ranges (`p 2-4`, `p 2–4`), compound lists (`p 2, 3`, `p 2 ja 3`, plural `lõiked`/`punktid`/`pp`), unsupported selectors (`alapunkt`/`ap`, `lause`), unsafe prefixes (`p 1 § 2`, `see VÕS § 12`, `VÕS: § 12`), line breaks, out-of-order/duplicate selectors, or malformed tokens return `|||||` and are rejected without reinterpreting as a parent clause. Legacy registry entries whose stored `citation_parts` omit a required base coordinate (such as `point` dropped by an older parser) fail closed on `check`/`ack`/`ack-all` until re-registered.
+
+When piping the six fields into bash variables, **emit them pipe-separated** (`"|".join([...])`) and read with `IFS='|' read -r ...` — tab/space won't work because bash treats both as IFS-whitespace and collapses consecutive empty qualifier fields.
 
 ## gh issue template
 
