@@ -14,7 +14,7 @@
     },
     {
       "path": "scripts/collector-containment.sh",
-      "sha256": "724f2de35c9227983c0ac008f92e87942ebde9a8672a52fd973afc5e4d786d4b"
+      "sha256": "d4bfaa4a546baf6f74523afb112144d2831183baed6c9731b8be83639e63aa77"
     },
     {
       "path": "scripts/collector-git-surface.sh",

@@ -203,11 +203,13 @@ leg_probe_status() {
 wait_wrappers() {
   local quorum_needed="${1:-off}" want_base="${2:-}" want_head="${3:-}" grok_recovery="${4:-permit}" grace_seconds="${5:-off}"
   local index pid name rc running reaped remaining="${#REVIEW_PIDS[@]}" elapsed leg_status
-  local grace_active=0 ok_count=0 grace_deadline="" grace_signaled=0 active_remaining active_names next_deadline wait_s dl fin_budget cand mut_msg
+  local grace_active=0 ok_count=0 grace_deadline="" grace_signaled=0 active_remaining active_names next_deadline dl fin_budget cand mut_msg
+  local jobs_file="$STAGING/.wait-jobs"
   local -A kill_deadlines=() quorum_ok_legs=() quorum_checked_legs=()
   if [ "$quorum_needed" != off ] && [ "$grace_seconds" != off ]; then grace_active=1; fi
   while [ "$remaining" -gt 0 ]; do
-    running="$(jobs -pr)"
+    jobs -pr > "$jobs_file"
+    IFS= read -r -d "" running < "$jobs_file" || true
     reaped=0
     local -a reaped_names=() reaped_rcs=()
     local r_idx
@@ -300,9 +302,11 @@ wait_wrappers() {
             kill_deadlines[$index]=$((SECONDS + 3))
           fi
         done
+        reaped=1
       fi
       if [ "$grace_signaled" -eq 1 ]; then
-        running="$(jobs -pr)"
+        jobs -pr > "$jobs_file"
+        IFS= read -r -d "" running < "$jobs_file" || true
         for index in "${!REVIEW_PIDS[@]}"; do
           [ -n "${kill_deadlines[$index]:-}" ] && [ "$SECONDS" -ge "${kill_deadlines[$index]}" ] || continue
           pid="${REVIEW_PIDS[$index]}"; name="${REVIEW_NAMES[$index]}"
@@ -332,25 +336,23 @@ wait_wrappers() {
         done
       fi
       stop_wait_timer
-      wait_s=""
-      if [ -n "$next_deadline" ]; then
-        wait_s=$((next_deadline - SECONDS))
-        [ "$wait_s" -gt 0 ] || continue
-        [ "$wait_s" -le 5 ] || wait_s=5
-      elif [ "$grace_active" -eq 1 ]; then
-        # Bound wait -n so a completion missed after jobs -pr is reaped within 5s.
-        wait_s=5
+      if [ -n "$next_deadline" ] && [ "$SECONDS" -ge "$next_deadline" ]; then
+        continue
       fi
-      if [ -n "$wait_s" ]; then
-        sleep "$wait_s" & WAIT_TIMER_PID=$!
-      fi
+      # Bound wait -n to 1s so any completion missed after jobs -pr on Bash 5.2 is reaped promptly.
+      sleep 1 & WAIT_TIMER_PID=$!
       wait -n || true
-      if [ -n "$WAIT_TIMER_PID" ] && [[ $'\n'"$(jobs -pr)"$'\n' != *$'\n'"$WAIT_TIMER_PID"$'\n'* ]]; then
+      if [ -n "$WAIT_TIMER_PID" ]; then
+        jobs -pr > "$jobs_file"
+        IFS= read -r -d "" running < "$jobs_file" || true
+      fi
+      if [ -n "$WAIT_TIMER_PID" ] && [[ $'\n'"$running"$'\n' != *$'\n'"$WAIT_TIMER_PID"$'\n'* ]]; then
         wait "$WAIT_TIMER_PID" 2>/dev/null || true; WAIT_TIMER_PID=""
       fi
     fi
   done
   stop_wait_timer
+  rm -f "$jobs_file"
   REVIEW_PIDS=(); REVIEW_NAMES=()
 }
 
