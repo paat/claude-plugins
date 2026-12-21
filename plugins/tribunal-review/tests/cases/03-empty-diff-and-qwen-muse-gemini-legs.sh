@@ -257,7 +257,7 @@ EOF
   out="$(select_panel)"
   tr_check "signed-in default selection runs the T2 Codex Claude Gemini panel" jqe '
     .panel == [{provider:"codex",model:"gpt-6.2-sol",effort:"medium"},
-      {provider:"claude",model:"claude-sonnet-5-5",effort:"medium"},
+      {provider:"claude",model:"claude-sonnet-5-6",effort:"medium"},
       {provider:"gemini",model:"gemini-helium-medium",effort:null}]
     and .toggles == {codex:"on",claude:"on",gemini:"on",grok:"off",muse:"off",deepseek:"off",qwen:"off",vibe:"off"}' <<< "$out"
   tr_check "default backup order uses the remaining available T2 rows" jqe \
@@ -445,7 +445,7 @@ EOF
   tr_check "default T2 selection sends Codex Sol medium to the CLI" bash -c '
     grep -qxF -- gpt-6.2-sol "$1" && grep -qxF -- "model_reasoning_effort=\"medium\"" "$1"' _ "$work/codex.args"
   tr_check "default T2 selection sends Claude Sonnet medium to the CLI" bash -c '
-    grep -qxF -- claude-sonnet-5-5 "$1" && grep -qxF -- --effort "$1" && grep -qxF -- medium "$1"' _ "$work/claude.args"
+    grep -qxF -- claude-sonnet-5-6 "$1" && grep -qxF -- --effort "$1" && grep -qxF -- medium "$1"' _ "$work/claude.args"
   rm -f "$work/codex.args" "$work/claude.args"
   run_selected_tier T3 || true
   tr_check "T3 selection runs the Codex leg successfully" jq -e \
@@ -455,7 +455,7 @@ EOF
   tr_check "T3 selection sends Codex Astra high to the CLI" bash -c '
     grep -qxF -- gpt-6.3-astra "$1" && grep -qxF -- "model_reasoning_effort=\"high\"" "$1"' _ "$work/codex.args"
   tr_check "T3 selection sends Claude Opus high to the CLI" bash -c '
-    grep -qxF -- claude-opus-5-5 "$1" && grep -qxF -- --effort "$1" && grep -qxF -- high "$1"' _ "$work/claude.args"
+    grep -qxF -- claude-opus-5-6 "$1" && grep -qxF -- --effort "$1" && grep -qxF -- high "$1"' _ "$work/claude.args"
   rm -rf "$work"
 }
 

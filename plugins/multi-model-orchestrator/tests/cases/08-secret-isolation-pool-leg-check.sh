@@ -182,13 +182,13 @@ out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bas
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T2 --allow muse --mode review --usage /dev/null 2>/dev/null)" || true
 [ "$(printf '%s\n' "$out" | head -n1 | cut -f2-4 | tr '\t' ' ')" = "muse muse-ember-1.1 medium" ] || fail "shipped T2 table routes Muse Ember, including review: $out"
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T3 --usage /dev/null 2>/dev/null)" || true
-[ "$(printf '%s\n' "$out" | cut -f2-4 | tr '\t' ' ' | tr '\n' '|')" = "codex gpt-6.3-astra high|claude claude-opus-5-5 high|agy claude-opus-5-5 high|muse muse-wonder-full-1.0 high|codex gpt-6.2-sol high|agy gemini-4-neon high|agy gemini-helium high|agy gemini-4-hydrogen high|agy gemini-4-carbon high|codex gpt-6.2-astra high|codex gpt-6.1-sol high|" ] \
+[ "$(printf '%s\n' "$out" | cut -f2-4 | tr '\t' ' ' | tr '\n' '|')" = "codex gpt-6.3-astra high|claude claude-opus-5-6 high|agy claude-opus-5-5 high|muse muse-wonder-full-1.0 high|codex gpt-6.2-sol high|agy gemini-4-neon high|agy gemini-helium high|agy gemini-4-hydrogen high|agy gemini-4-carbon high|codex gpt-6.2-astra high|codex gpt-6.1-sol high|" ] \
   || fail "shipped T3 table keeps Astra and Opus ahead of muse-wonder-full-1.0: $out"
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T3 --allow muse-wonder-full-1.0 --usage /dev/null 2>/dev/null)" || true
 [ "$(printf '%s\n' "$out" | cut -f2-4 | tr '\t' ' ')" = "muse muse-wonder-full-1.0 high" ] || fail "allow muse-wonder-full-1.0 keeps only that T3 worker: $out"
 out="$("${pool_env[@]}" MMO_POOL_TIERS="$PLUGIN_ROOT/scripts/pool-tiers.tsv" bash "$POOL" pick --tier T3 --deny muse-wonder-full-1.0 --usage /dev/null 2>/dev/null)" || true
 case "$out" in *muse-wonder-full-1.0*) fail "deny muse-wonder-full-1.0 still listed it: $out" ;; esac
-[ "$(printf '%s\n' "$out" | cut -f3 | tr '\n' ' ')" = "gpt-6.3-astra claude-opus-5-5 claude-opus-5-5 gpt-6.2-sol gemini-4-neon gemini-helium gemini-4-hydrogen gemini-4-carbon gpt-6.2-astra gpt-6.1-sol " ] || fail "deny muse-wonder-full-1.0 keeps the other T3 workers: $out"
+[ "$(printf '%s\n' "$out" | cut -f3 | tr '\n' ' ')" = "gpt-6.3-astra claude-opus-5-6 claude-opus-5-5 gpt-6.2-sol gemini-4-neon gemini-helium gemini-4-hydrogen gemini-4-carbon gpt-6.2-astra gpt-6.1-sol " ] || fail "deny muse-wonder-full-1.0 keeps the other T3 workers: $out"
 # The agy review fixture leaves f.txt dirty; implement preflight would stop these runs.
 git -C "$AR" checkout -q -- f.txt
 rm -rf "$PL/muse-calls"; mkdir -p "$PL/muse-calls"

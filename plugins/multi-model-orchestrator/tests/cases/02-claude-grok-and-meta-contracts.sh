@@ -18,8 +18,8 @@ pass 'Claude review is current-model pinned, bounded, and diff-aware'
 printf 'new file\n' > "$WORK/repo/new.txt"
 printf 'review new file\n' | "$PLUGIN_ROOT/scripts/run-opus.sh" --mode review --repo "$WORK/repo" --base HEAD --timeout 5 >/dev/null 2> "$WORK/opus-untracked.err"
 contains "$WORK/claude.prompt" 'new.txt' 'Opus receives untracked file diff'
-exact_line "$WORK/claude.args" 'claude-opus-5-5' 'Compatibility wrapper pins Opus 5.5'
-pass 'Opus compatibility wrapper uses Opus 5.5 and includes untracked files'
+exact_line "$WORK/claude.args" 'claude-opus-5-6' 'Compatibility wrapper pins Opus 5.6'
+pass 'Opus compatibility wrapper uses Opus 5.6 and includes untracked files'
 
 printf 'architecture question\n' | "$PLUGIN_ROOT/scripts/run-claude.sh" --mode advise --repo "$WORK/repo" --model claude-sonnet-5-5 --effort high --timeout 5 >/dev/null 2> "$WORK/claude-advice.err"
 contains "$WORK/claude.prompt" 'architecture question' 'Opus advice prompt'
@@ -51,7 +51,13 @@ fi
 if printf x | "$PLUGIN_ROOT/scripts/run-claude.sh" --mode advise --repo "$WORK/repo" --model 'claude-fable-5-1|claude-opus-5-5' >/dev/null 2>"$WORK/claude-pipe-model.err"; then
   fail 'pipe-joined Claude model ids rejected'
 fi
-contains "$WORK/claude-unknown-model.err" 'claude-fable-5-2|claude-fable-5-1|claude-opus-5-5|claude-sonnet-5-5|claude-fable-5|claude-opus-5|claude-sonnet-5|claude-haiku-5-5|claude-haiku-4-5' 'unsupported model lists the full catalog'
+contains "$WORK/claude-unknown-model.err" 'claude-fable-5-2|claude-fable-5-1|claude-opus-5-6|claude-sonnet-5-6|claude-opus-5-5|claude-sonnet-5-5|claude-fable-5|claude-opus-5|claude-sonnet-5|claude-haiku-5-5|claude-haiku-4-5' 'unsupported model lists the full catalog'
+printf 'pin opus 5.6\n' | "$PLUGIN_ROOT/scripts/run-claude.sh" --mode advise --repo "$WORK/repo" --model claude-opus-5-6 --effort high --timeout 5 >/dev/null 2>"$WORK/claude-opus56.err" \
+  || fail 'claude-opus-5-6 accepted'
+exact_line "$WORK/claude.args" 'claude-opus-5-6' 'claude-opus-5-6 pinned in args'
+printf 'pin sonnet 5.6\n' | "$PLUGIN_ROOT/scripts/run-claude.sh" --mode advise --repo "$WORK/repo" --model claude-sonnet-5-6 --effort medium --timeout 5 >/dev/null 2>"$WORK/claude-sonnet56.err" \
+  || fail 'claude-sonnet-5-6 accepted'
+exact_line "$WORK/claude.args" 'claude-sonnet-5-6' 'claude-sonnet-5-6 pinned in args'
 printf 'pin opus 5.5\n' | "$PLUGIN_ROOT/scripts/run-claude.sh" --mode advise --repo "$WORK/repo" --model claude-opus-5-5 --effort high --timeout 5 >/dev/null 2>"$WORK/claude-opus55.err" \
   || fail 'claude-opus-5-5 accepted'
 exact_line "$WORK/claude.args" 'claude-opus-5-5' 'claude-opus-5-5 pinned in args'
@@ -262,7 +268,7 @@ pass 'Claude and Grok reject empty or verdict-free success'
 
 out="$(printf 'legacy alias\n' | MMO_OPUS_MODEL=opus "$PLUGIN_ROOT/scripts/run-claude.sh" --mode advise --repo "$WORK/repo" --timeout 5 2> "$WORK/legacy-opus.err")"
 [ "$out" = $'claude findings\nAPPROVE' ] || fail 'Legacy Opus alias output'
-exact_line "$WORK/claude.args" 'claude-opus-5-5' 'Legacy Opus alias maps to Opus 5.5'
+exact_line "$WORK/claude.args" 'claude-opus-5-6' 'Legacy Opus alias maps to Opus 5.6'
 pass 'Legacy Opus alias maps only to the current model'
 
 printf 'primary config\n' | MMO_CLAUDE_MODEL=claude-sonnet-5-5 MMO_CLAUDE_EFFORT=xhigh "$PLUGIN_ROOT/scripts/run-opus.sh" --mode advise --repo "$WORK/repo" --timeout 5 >/dev/null 2> "$WORK/primary-config.err"

@@ -28,9 +28,9 @@ base_ref="HEAD"
 if [ -n "${MMO_CLAUDE_MODEL:-}" ]; then
   model="$MMO_CLAUDE_MODEL"
 elif [ "${MMO_OPUS_MODEL:-}" = opus ]; then
-  model=claude-opus-5-5
+  model=claude-opus-5-6
 else
-  model="${MMO_OPUS_MODEL:-claude-opus-5-5}"
+  model="${MMO_OPUS_MODEL:-claude-opus-5-6}"
 fi
 effort="${MMO_CLAUDE_EFFORT:-${MMO_OPUS_EFFORT:-high}}"
 effort_set=0

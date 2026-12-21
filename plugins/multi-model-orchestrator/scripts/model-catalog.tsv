@@ -8,6 +8,8 @@
 claude	claude-fable-5-2	direct-pin
 claude	claude-fable-5-1	compat
 claude	*	pool
+claude	claude-opus-5-5	compat
+claude	claude-sonnet-5-5	compat
 claude	claude-fable-5	compat
 claude	claude-opus-5	compat
 claude	claude-sonnet-5	compat
