@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
-"""Stdlib-only HTTPS MCP client for Ärikratt ``legal_evidence``."""
+"""Stdlib-only HTTPS MCP client for Ärikratt ``legal_evidence`` (OAuth 2.1 PKCE)."""
 
 from __future__ import annotations
 
-import datetime as dt, http.client, json, os, re, socket, ssl, sys, time, unicodedata
+import base64, contextlib, datetime as dt, fcntl, hashlib, hmac, http.client, http.server, json, os, re, secrets, shlex, socket, ssl, sys, tempfile, threading, time, unicodedata, urllib.parse, webbrowser
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
 MCP_HOST, MCP_PORT, MCP_PATH, MCP_PROTOCOL_VERSION = "arikratt.ee", 443, "/mcp", "2026-07-28"
-MCP_METHOD, MCP_TOOL_NAME, API_KEY_ENV, USER_AGENT = "tools/call", "legal_evidence", "ARIKRATT_API_KEY", "paat-lawyer-mcp/2.0"
+MCP_ORIGIN, MCP_RESOURCE = f"https://{MCP_HOST}", f"https://{MCP_HOST}{MCP_PATH}"
+OAUTH_PR_METADATA_PATH = "/.well-known/oauth-protected-resource/mcp"
+OAUTH_AS_METADATA_PATH = "/.well-known/oauth-authorization-server"
+OAUTH_SCOPE, TOKEN_FILE_ENV = "mcp:read", "LAWYER_ARIKRATT_TOKEN_FILE"
+REFRESH_SKEW_SECONDS, LOGIN_CALLBACK_TIMEOUT, CALLBACK_SOCKET_TIMEOUT = 60, 180.0, 5.0
+MCP_METHOD, MCP_TOOL_NAME, USER_AGENT = "tools/call", "legal_evidence", "paat-lawyer-mcp/3.0"
+LOGIN_HINT = f"run: python3 {shlex.quote(os.path.abspath(__file__))} --login"
 MCP_REQUEST_META = {
     "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
     "io.modelcontextprotocol/clientCapabilities": {},
 }
 REQUEST_TIMEOUT, TOTAL_TIMEOUT = 20.0, 60.0
-MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MAX_CITATION_BYTES, READ_CHUNK_BYTES = 8000, 131072, 524288, 8192
+MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MAX_OAUTH_RESPONSE_BYTES, MAX_CITATION_BYTES, READ_CHUNK_BYTES = 8000, 131072, 65536, 524288, 8192
 MAX_SERVER_LIMIT = 25
 MAX_CITATION_PAGES, MAX_CHANGES_PAGES, MAX_CHANGES_PAGE_LIMIT = 20, 40, MAX_SERVER_LIMIT
 MAX_ID, MAX_OFFSET, MAX_CHANGES_LIMIT, MAX_STR_LEN = 10**12, 10_000_000, 1000, 1000
@@ -56,14 +62,526 @@ class HttpResponse:
 
 
 TransportFn = Callable[[bytes, str, float], HttpResponse]
+OAuthTransportFn = Callable[[str, str, bytes | None, Mapping[str, str] | None, float], HttpResponse]
 _is_int = lambda v: isinstance(v, int) and not isinstance(v, bool)
 _has_ctrl = lambda s: any(ord(c) < 32 or ord(c) == 127 for c in s)
 
 
-def _sanitize(text: str, secret: str | None = None, max_len: int = 200) -> str:
-    s = _BEARER_RE.sub("Bearer [REDACTED]", str(text).replace(secret, "[REDACTED]") if secret else str(text))
+def _sanitize(text: str, secret: str | Sequence[str] | None = None, max_len: int = 200) -> str:
+    raw = str(text)
+    items = [secret] if isinstance(secret, str) else list(secret or ())
+    for sec in items:
+        if sec:
+            raw = raw.replace(sec, "[REDACTED]")
+    s = _BEARER_RE.sub("Bearer [REDACTED]", raw)
     s = " ".join("".join(" " if (ord(c) < 32 or ord(c) == 127) else c for c in s).split())
     return s[: max_len - 3].rstrip() + "..." if len(s) > max_len else s
+
+
+def default_token_path(env: Mapping[str, str]) -> str:
+    override = env.get(TOKEN_FILE_ENV, "").strip()
+    if override:
+        return override
+    xdg = env.get("XDG_CONFIG_HOME", "").strip()
+    if not xdg:
+        home = env.get("HOME", "").strip() or os.path.expanduser("~")
+        xdg = os.path.join(home, ".config")
+    return os.path.join(xdg, "paat-lawyer", "arikratt-oauth.json")
+
+
+def _validate_arikratt_https_url(url: str, label: str) -> str:
+    if not isinstance(url, str) or not url or _has_ctrl(url):
+        raise ClientError(EXIT_AUTH, f"invalid {label} URL")
+    try:
+        u = urllib.parse.urlsplit(url)
+        port = u.port
+    except ValueError as exc:
+        raise ClientError(EXIT_AUTH, f"invalid {label} URL") from exc
+    if (
+        u.scheme != "https"
+        or u.hostname != MCP_HOST
+        or port not in (None, MCP_PORT)
+        or u.username is not None
+        or u.password is not None
+        or u.fragment
+    ):
+        raise ClientError(EXIT_AUTH, f"untrusted {label} host (must be {MCP_ORIGIN})")
+    path = u.path or "/"
+    return f"{path}?{u.query}" if u.query else path
+
+
+def https_oauth_request(
+    method: str,
+    url: str,
+    body: bytes | None = None,
+    headers: Mapping[str, str] | None = None,
+    timeout: float = REQUEST_TIMEOUT,
+) -> HttpResponse:
+    target = _validate_arikratt_https_url(url, "OAuth endpoint")
+    if timeout <= 0:
+        raise ClientError(EXIT_UNAVAILABLE, "OAuth request timeout exceeded")
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    conn = http.client.HTTPSConnection(MCP_HOST, MCP_PORT, timeout=timeout, context=ctx)
+    req_headers = {"Host": MCP_HOST, "User-Agent": USER_AGENT, "Accept": "application/json"}
+    if headers:
+        req_headers.update(headers)
+    resp = None
+    try:
+        conn.request(method, target, body=body, headers=req_headers)
+        resp = conn.getresponse()
+        read_fn = resp.read1 if hasattr(resp, "read1") else resp.read
+        buf = bytearray()
+        while len(buf) <= MAX_OAUTH_RESPONSE_BYTES:
+            chunk = read_fn(min(READ_CHUNK_BYTES, MAX_OAUTH_RESPONSE_BYTES + 1 - len(buf)))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        if len(buf) > MAX_OAUTH_RESPONSE_BYTES:
+            raise ClientError(EXIT_ERROR, "OAuth response exceeded byte limit")
+        return HttpResponse(resp.status, resp.getheader("Content-Type") or "", bytes(buf))
+    except ClientError:
+        raise
+    except (socket.timeout, TimeoutError, ssl.SSLError, http.client.HTTPException, OSError) as exc:
+        raise ClientError(EXIT_UNAVAILABLE, f"OAuth transport error: {_sanitize(str(exc), None, 120)}") from exc
+    finally:
+        if resp is not None:
+            resp.close()
+        conn.close()
+
+
+def _parse_oauth_json(resp: HttpResponse, label: str, secrets_to_redact: Sequence[str] = ()) -> dict[str, Any]:
+    if len(resp.body) > MAX_OAUTH_RESPONSE_BYTES:
+        raise ClientError(EXIT_ERROR, f"{label}: response exceeded byte limit")
+    if 300 <= resp.status < 400:
+        raise ClientError(EXIT_AUTH, f"{label}: HTTP {resp.status} (redirect refused)")
+    if resp.status not in (200, 201):
+        code = EXIT_AUTH if resp.status in (400, 401, 403) else EXIT_UNAVAILABLE if (resp.status == 429 or 500 <= resp.status < 600) else EXIT_ERROR
+        raise ClientError(code, f"{label}: HTTP {resp.status}")
+    try:
+        data = json.loads(resp.body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ClientError(EXIT_ERROR, f"{label}: invalid JSON response") from exc
+    if not isinstance(data, dict):
+        raise ClientError(EXIT_ERROR, f"{label}: response must be a JSON object")
+    if data.get("error"):
+        raise ClientError(EXIT_AUTH, f"{label}: {_sanitize(str(data.get('error')), secrets_to_redact, 80)}")
+    return data
+
+
+def discover_oauth(oauth_transport: OAuthTransportFn = https_oauth_request, timeout: float = REQUEST_TIMEOUT) -> dict[str, str]:
+    pr_resp = oauth_transport("GET", f"{MCP_ORIGIN}{OAUTH_PR_METADATA_PATH}", None, None, timeout)
+    pr = _parse_oauth_json(pr_resp, "OAuth protected resource discovery")
+    auth_servers = pr.get("authorization_servers")
+    if pr.get("resource") != MCP_RESOURCE or not isinstance(auth_servers, list) or MCP_ORIGIN not in auth_servers:
+        raise ClientError(EXIT_AUTH, "OAuth protected resource metadata mismatch")
+    as_resp = oauth_transport("GET", f"{MCP_ORIGIN}{OAUTH_AS_METADATA_PATH}", None, None, timeout)
+    meta = _parse_oauth_json(as_resp, "OAuth authorization server discovery")
+    methods = meta.get("code_challenge_methods_supported")
+    if meta.get("issuer") != MCP_ORIGIN or not isinstance(methods, list) or "S256" not in methods:
+        raise ClientError(EXIT_AUTH, "OAuth authorization server missing issuer or S256 PKCE")
+    endpoints: dict[str, str] = {}
+    for key in ("authorization_endpoint", "token_endpoint", "registration_endpoint"):
+        val = meta.get(key)
+        _validate_arikratt_https_url(val, key)
+        endpoints[key] = val
+    return endpoints
+
+
+def _valid_token_str(val: Any) -> bool:
+    return isinstance(val, str) and bool(val.strip()) and val == val.strip() and not _has_ctrl(val)
+
+
+def _load_token_data(token_path: str) -> dict[str, Any]:
+    try:
+        with open(token_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError as exc:
+        raise ClientError(EXIT_AUTH, f"Ärikratt OAuth token not found ({token_path}); {LOGIN_HINT}") from exc
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ClientError(EXIT_AUTH, f"Ärikratt OAuth token file unreadable or invalid; {LOGIN_HINT}") from exc
+    if not isinstance(data, dict):
+        raise ClientError(EXIT_AUTH, f"Ärikratt OAuth token file invalid; {LOGIN_HINT}")
+    if not _valid_token_str(data.get("access_token")) or not _valid_token_str(data.get("client_id")):
+        raise ClientError(EXIT_AUTH, f"Ärikratt OAuth token file missing required fields; {LOGIN_HINT}")
+    refresh = data.get("refresh_token")
+    if refresh is not None and not _valid_token_str(refresh):
+        raise ClientError(EXIT_AUTH, f"Ärikratt OAuth refresh_token invalid; {LOGIN_HINT}")
+    exp = data.get("expires_at")
+    if exp is not None and (isinstance(exp, bool) or not isinstance(exp, (int, float))):
+        raise ClientError(EXIT_AUTH, f"Ärikratt OAuth expires_at invalid; {LOGIN_HINT}")
+    try:
+        _validate_arikratt_https_url(data.get("token_endpoint", ""), "token_endpoint")
+    except ClientError as exc:
+        raise ClientError(EXIT_AUTH, f"{exc.message}; {LOGIN_HINT}") from exc
+    return data
+
+
+@contextlib.contextmanager
+def _token_lock(token_path: str):
+    lock_path = f"{token_path}.lock"
+    parent = os.path.dirname(os.path.abspath(lock_path))
+    fd = None
+    try:
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError as exc:
+        if fd is not None:
+            os.close(fd)
+        raise ClientError(EXIT_ERROR, f"failed to lock OAuth token file ({_sanitize(str(exc), None, 120)})") from exc
+    try:
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _save_token_data(token_path: str, data: dict[str, Any]) -> None:
+    parent = os.path.dirname(os.path.abspath(token_path))
+    tmp_path = None
+    try:
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".arikratt-oauth-", dir=parent)
+        os.chmod(tmp_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, separators=(",", ":"))
+            fh.write("\n")
+        os.replace(tmp_path, token_path)
+    except OSError as exc:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise ClientError(EXIT_ERROR, f"failed to write OAuth token file ({_sanitize(str(exc), None, 120)})") from exc
+
+
+def _pkce_pair() -> tuple[str, str]:
+    verifier = secrets.token_urlsafe(64)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def _build_token_record(
+    payload: dict[str, Any],
+    *,
+    client_id: str,
+    token_endpoint: str,
+    wall_clock: Callable[[], float],
+    fallback_refresh: str | None = None,
+) -> dict[str, Any]:
+    access_token = payload.get("access_token")
+    if not _valid_token_str(access_token):
+        raise ClientError(EXIT_AUTH, "OAuth token response missing access_token")
+    refresh_token = payload.get("refresh_token") if payload.get("refresh_token") is not None else fallback_refresh
+    if refresh_token is not None and not _valid_token_str(refresh_token):
+        raise ClientError(EXIT_AUTH, "OAuth token response contained invalid refresh_token")
+    expires_at: int | None = None
+    expires_in = payload.get("expires_in")
+    if _is_int(expires_in) and expires_in > 0:
+        expires_at = int(wall_clock()) + expires_in
+    elif isinstance(expires_in, float) and expires_in > 0:
+        expires_at = int(wall_clock() + expires_in)
+    record: dict[str, Any] = {
+        "issuer": MCP_ORIGIN,
+        "resource": MCP_RESOURCE,
+        "token_endpoint": token_endpoint,
+        "client_id": client_id,
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "token_type": "Bearer",
+        "expires_at": expires_at,
+    }
+    return record
+
+
+class OAuthTokenManager:
+    def __init__(
+        self,
+        token_path: str,
+        data: dict[str, Any],
+        *,
+        oauth_transport: OAuthTransportFn = https_oauth_request,
+        wall_clock: Callable[[], float] = time.time,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._path = token_path
+        self._data = dict(data)
+        self._oauth_transport = oauth_transport
+        self._wall_clock = wall_clock
+        self._clock = clock
+
+    @classmethod
+    def from_file(
+        cls,
+        token_path: str,
+        *,
+        oauth_transport: OAuthTransportFn = https_oauth_request,
+        wall_clock: Callable[[], float] = time.time,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> "OAuthTokenManager":
+        return cls(
+            token_path,
+            _load_token_data(token_path),
+            oauth_transport=oauth_transport,
+            wall_clock=wall_clock,
+            clock=clock,
+        )
+
+    def secrets(self) -> list[str]:
+        return [v for k in ("access_token", "refresh_token") if isinstance((v := self._data.get(k)), str) and v]
+
+    def can_refresh(self) -> bool:
+        return _valid_token_str(self._data.get("refresh_token"))
+
+    def _is_expiring(self, record: dict[str, Any]) -> bool:
+        exp = record.get("expires_at")
+        return exp is not None and exp - self._wall_clock() <= REFRESH_SKEW_SECONDS
+
+    def get_access_token(self, *, deadline: float | None = None) -> str:
+        if self._is_expiring(self._data) and self.can_refresh():
+            return self.refresh(deadline=deadline)
+        return self._data["access_token"]
+
+    def refresh(self, *, failed_token: str | None = None, deadline: float | None = None) -> str:
+        with _token_lock(self._path):
+            latest = _load_token_data(self._path)
+            if latest.get("access_token") != self._data.get("access_token") and not self._is_expiring(latest):
+                if failed_token is None or latest.get("access_token") != failed_token:
+                    self._data = latest
+                    return latest["access_token"]
+            self._data = latest
+            refresh_token = self._data.get("refresh_token")
+            if not _valid_token_str(refresh_token):
+                raise ClientError(EXIT_AUTH, f"Ärikratt OAuth token expired and no refresh_token is stored; {LOGIN_HINT}")
+            token_endpoint = self._data["token_endpoint"]
+            _validate_arikratt_https_url(token_endpoint, "token_endpoint")
+            timeout = REQUEST_TIMEOUT if deadline is None else min(REQUEST_TIMEOUT, deadline - self._clock())
+            if timeout <= 0:
+                raise ClientError(EXIT_UNAVAILABLE, "total pagination timeout exceeded")
+            form = urllib.parse.urlencode(
+                {
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh_token,
+                    "client_id": self._data["client_id"],
+                    "resource": MCP_RESOURCE,
+                }
+            ).encode("ascii")
+            resp = self._oauth_transport(
+                "POST",
+                token_endpoint,
+                form,
+                {"Content-Type": "application/x-www-form-urlencoded"},
+                timeout,
+            )
+            if deadline is not None and self._clock() > deadline:
+                raise ClientError(EXIT_UNAVAILABLE, "total pagination timeout exceeded")
+            try:
+                payload = _parse_oauth_json(resp, "OAuth token refresh", self.secrets())
+            except ClientError as exc:
+                if exc.code == EXIT_AUTH:
+                    raise ClientError(EXIT_AUTH, f"Ärikratt OAuth refresh failed ({exc.message}); {LOGIN_HINT}") from exc
+                raise
+            updated = _build_token_record(
+                payload,
+                client_id=self._data["client_id"],
+                token_endpoint=token_endpoint,
+                wall_clock=self._wall_clock,
+                fallback_refresh=refresh_token,
+            )
+            _save_token_data(self._path, updated)
+            self._data = updated
+            return updated["access_token"]
+
+
+def _bytes_equal_safe(a: str, b: str) -> bool:
+    return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+
+
+def oauth_login(
+    token_path: str,
+    *,
+    open_browser: bool = True,
+    callback_port: int = 0,
+    oauth_transport: OAuthTransportFn = https_oauth_request,
+    wall_clock: Callable[[], float] = time.time,
+    callback_timeout: float = LOGIN_CALLBACK_TIMEOUT,
+    auth_url_writer: Callable[[str], Any] | None = None,
+    on_authorize_url: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    endpoints = discover_oauth(oauth_transport=oauth_transport, timeout=REQUEST_TIMEOUT)
+    verifier, challenge = _pkce_pair()
+    state = secrets.token_urlsafe(32)
+    result_box: dict[str, Any] = {}
+    result_lock = threading.Lock()
+    done = threading.Event()
+
+    class _CallbackServer(http.server.ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    class _CallbackHandler(http.server.BaseHTTPRequestHandler):
+        def setup(self) -> None:
+            self.request.settimeout(CALLBACK_SOCKET_TIMEOUT)
+            super().setup()
+
+        def do_GET(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path != "/callback":
+                self.send_response(404)
+                self.end_headers()
+                return
+            qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            params = {k: v[0] for k, v in qs.items() if v}
+            got_state = params.get("state", "")
+            iss_ok = "iss" not in params or params["iss"] == MCP_ORIGIN
+            has_outcome = "code" in params or "error" in params
+            if not _bytes_equal_safe(got_state, state) or not iss_ok or not has_outcome:
+                body = b"<!doctype html><meta charset=utf-8><title>Arikratt OAuth</title><p>Invalid callback parameters; login is still waiting.</p>"
+                self.send_response(400)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            with result_lock:
+                if done.is_set():
+                    self.send_response(409)
+                    self.end_headers()
+                    return
+                result_box["params"] = params
+                done.set()
+            body = b"<!doctype html><meta charset=utf-8><title>Arikratt OAuth</title><p>Authorization received. You may close this tab.</p>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+    try:
+        server = _CallbackServer(("127.0.0.1", callback_port), _CallbackHandler)
+    except OSError as exc:
+        raise ClientError(EXIT_ERROR, f"failed to bind loopback callback port {callback_port}: {_sanitize(str(exc), None, 100)}") from exc
+    port = server.server_address[1]
+    redirect_uri = f"http://127.0.0.1:{port}/callback"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        reg_body = json.dumps(
+            {
+                "client_name": "paat-lawyer-mcp",
+                "redirect_uris": [redirect_uri],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none",
+                "scope": OAUTH_SCOPE,
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+        reg_resp = oauth_transport(
+            "POST",
+            endpoints["registration_endpoint"],
+            reg_body,
+            {"Content-Type": "application/json"},
+            REQUEST_TIMEOUT,
+        )
+        reg = _parse_oauth_json(reg_resp, "OAuth dynamic client registration")
+        client_id = reg.get("client_id")
+        if not _valid_token_str(client_id):
+            raise ClientError(EXIT_AUTH, "OAuth client registration missing client_id")
+
+        auth_query = urllib.parse.urlencode(
+            {
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "scope": OAUTH_SCOPE,
+                "state": state,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": MCP_RESOURCE,
+            }
+        )
+        auth_url = f"{endpoints['authorization_endpoint']}?{auth_query}"
+        if auth_url_writer is not None:
+            if not open_browser or callback_port != 0:
+                auth_url_writer(f"Using loopback callback {redirect_uri} (for a remote/host browser, forward with: ssh -L {port}:127.0.0.1:{port} <host>).\n")
+            auth_url_writer(f"Authorize Ärikratt MCP in your browser:\n{auth_url}\n")
+        if open_browser:
+            try:
+                webbrowser.open(auth_url)
+            except Exception:
+                pass
+        if on_authorize_url is not None:
+            on_authorize_url(auth_url)
+
+        if not done.wait(timeout=callback_timeout):
+            raise ClientError(EXIT_UNAVAILABLE, "OAuth login timed out waiting for browser callback")
+        params = result_box.get("params", {})
+        if params.get("error"):
+            raise ClientError(EXIT_AUTH, f"OAuth login denied: {_sanitize(params['error'], None, 80)}")
+        got_state = params.get("state", "")
+        if not _bytes_equal_safe(got_state, state):
+            raise ClientError(EXIT_AUTH, "OAuth callback state mismatch")
+        if "iss" in params and params["iss"] != MCP_ORIGIN:
+            raise ClientError(EXIT_AUTH, "OAuth callback issuer mismatch")
+        code = params.get("code", "")
+        if not _valid_token_str(code):
+            raise ClientError(EXIT_AUTH, "OAuth callback missing authorization code")
+
+        pkce_secrets = [code, verifier]
+        token_form = urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "client_id": client_id,
+                "code_verifier": verifier,
+                "resource": MCP_RESOURCE,
+            }
+        ).encode("ascii")
+        try:
+            token_resp = oauth_transport(
+                "POST",
+                endpoints["token_endpoint"],
+                token_form,
+                {"Content-Type": "application/x-www-form-urlencoded"},
+                REQUEST_TIMEOUT,
+            )
+            token_payload = _parse_oauth_json(token_resp, "OAuth token exchange", pkce_secrets)
+        except ClientError as exc:
+            raise ClientError(exc.code, _sanitize(exc.message, pkce_secrets)) from exc
+        record = _build_token_record(
+            token_payload,
+            client_id=client_id,
+            token_endpoint=endpoints["token_endpoint"],
+            wall_clock=wall_clock,
+        )
+        with _token_lock(token_path):
+            _save_token_data(token_path, record)
+        return {"ok": True, "auth": "oauth", "token_file": token_path, "expires_at": record["expires_at"]}
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+def oauth_logout(token_path: str) -> dict[str, Any]:
+    with _token_lock(token_path):
+        try:
+            os.unlink(token_path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise ClientError(EXIT_ERROR, f"failed to remove OAuth token file ({_sanitize(str(exc), None, 120)})") from exc
+    return {"ok": True}
 
 
 def _normalize_coord(value: str) -> str:
@@ -107,11 +625,32 @@ def _coords_match(payload: dict[str, Any], params: dict[str, Any]) -> bool:
 
 def parse_cli(argv: Sequence[str]) -> tuple[str, dict[str, Any]]:
     if not argv:
-        raise ClientError(EXIT_USAGE, "usage: lawyer-mcp.py ACTION [name=value ...] | --self-test")
+        raise ClientError(EXIT_USAGE, "usage: lawyer-mcp.py ACTION [name=value ...] | --self-test | --login [--no-browser] [--callback-port PORT] | --logout")
     if argv[0] == "--self-test":
         if len(argv) != 1:
             raise ClientError(EXIT_USAGE, "--self-test takes no additional arguments")
         return "__self_test__", {}
+    if argv[0] == "--login":
+        open_browser, callback_port, seen_port = True, 0, False
+        i = 1
+        while i < len(argv):
+            tok = argv[i]
+            if tok == "--no-browser" and open_browser:
+                open_browser = False
+                i += 1
+            elif tok == "--callback-port" and not seen_port and i + 1 < len(argv):
+                port_str = argv[i + 1]
+                if not _INT_RES[1].match(port_str) or not (1 <= int(port_str) <= 65535):
+                    raise ClientError(EXIT_USAGE, "invalid integer for --callback-port (expected 1..65535)")
+                callback_port, seen_port = int(port_str), True
+                i += 2
+            else:
+                raise ClientError(EXIT_USAGE, "usage: lawyer-mcp.py --login [--no-browser] [--callback-port PORT]")
+        return "__login__", {"open_browser": open_browser, "callback_port": callback_port}
+    if argv[0] == "--logout":
+        if len(argv) != 1:
+            raise ClientError(EXIT_USAGE, "--logout takes no additional arguments")
+        return "__logout__", {}
     action = argv[0]
     if action not in ACTIONS:
         raise ClientError(EXIT_USAGE, f"unsupported action: {_sanitize(action, max_len=40)}")
@@ -221,7 +760,7 @@ def https_post_mcp(
         conn.close()
 
 
-def decode_mcp_response(resp: HttpResponse, expected_id: int, secret: str | None = None) -> dict[str, Any]:
+def decode_mcp_response(resp: HttpResponse, expected_id: int, secret: str | Sequence[str] | None = None) -> dict[str, Any]:
     if len(resp.body) > MAX_RESPONSE_BYTES:
         raise ClientError(EXIT_ERROR, "MCP response exceeded byte limit")
     s = resp.status
@@ -233,7 +772,8 @@ def decode_mcp_response(resp: HttpResponse, expected_id: int, secret: str | None
         body_text = resp.body.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ClientError(EXIT_ERROR, "MCP response is not valid UTF-8") from exc
-    if secret and len(secret) >= 6 and secret in body_text:
+    secret_list = [secret] if isinstance(secret, str) else list(secret or ())
+    if any(sec and len(sec) >= 6 and sec in body_text for sec in secret_list):
         raise ClientError(EXIT_ERROR, "MCP response contained credential material")
     media = resp.content_type.split(";", 1)[0].strip().lower()
     if media == "application/json":
@@ -303,8 +843,15 @@ def _check_status(p: dict[str, Any], action: str) -> str:
 
 
 class LawyerMcpClient:
-    def __init__(self, api_key: str, *, transport: TransportFn = https_post_mcp, clock: Callable[[], float] = time.monotonic) -> None:
-        self._api_key, self._transport, self._clock, self._rpc_id = api_key, transport, clock, 0
+    def __init__(self, token_source: str | OAuthTokenManager, *, transport: TransportFn = https_post_mcp, clock: Callable[[], float] = time.monotonic) -> None:
+        self._token_manager = token_source if isinstance(token_source, OAuthTokenManager) else None
+        self._static_token = None if isinstance(token_source, OAuthTokenManager) else token_source
+        self._transport, self._clock, self._rpc_id = transport, clock, 0
+
+    def _secrets(self) -> list[str]:
+        if self._token_manager is not None:
+            return self._token_manager.secrets()
+        return [self._static_token] if self._static_token else []
 
     def call_tool(self, arguments: dict[str, Any], *, deadline: float | None = None) -> dict[str, Any]:
         if "limit" in arguments and not (_is_int(arguments["limit"]) and 1 <= arguments["limit"] <= MAX_SERVER_LIMIT):
@@ -323,10 +870,23 @@ class LawyerMcpClient:
         body = json.dumps(req_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(body) > MAX_REQUEST_BYTES:
             raise ClientError(EXIT_USAGE, "MCP request exceeds 8000-byte limit")
-        timeout = REQUEST_TIMEOUT if deadline is None else min(REQUEST_TIMEOUT, deadline - self._clock())
-        if timeout <= 0:
+        def _remaining_timeout() -> float:
+            rem = REQUEST_TIMEOUT if deadline is None else min(REQUEST_TIMEOUT, deadline - self._clock())
+            if rem <= 0:
+                raise ClientError(EXIT_UNAVAILABLE, "total pagination timeout exceeded")
+            return rem
+
+        _remaining_timeout()
+        token = self._token_manager.get_access_token(deadline=deadline) if self._token_manager is not None else (self._static_token or "")
+        resp = self._transport(body, token, _remaining_timeout())
+        if deadline is not None and self._clock() > deadline:
             raise ClientError(EXIT_UNAVAILABLE, "total pagination timeout exceeded")
-        return decode_mcp_response(self._transport(body, self._api_key, timeout), self._rpc_id, self._api_key)
+        if resp.status == 401 and self._token_manager is not None and self._token_manager.can_refresh():
+            token = self._token_manager.refresh(failed_token=token, deadline=deadline)
+            resp = self._transport(body, token, _remaining_timeout())
+            if deadline is not None and self._clock() > deadline:
+                raise ClientError(EXIT_UNAVAILABLE, "total pagination timeout exceeded")
+        return decode_mcp_response(resp, self._rpc_id, self._secrets())
 
     def execute(self, action: str, params: dict[str, Any]) -> dict[str, Any]:
         if action == "__self_test__":
@@ -508,19 +1068,45 @@ class LawyerMcpClient:
         raise ClientError(EXIT_ERROR, "changes: exceeded maximum page limit without completion")
 
 
-def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None, transport: TransportFn = https_post_mcp, clock: Callable[[], float] = time.monotonic, stdout: Any = None, stderr: Any = None) -> int:
-    out, err, api_key = stdout or sys.stdout, stderr or sys.stderr, None
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    transport: TransportFn = https_post_mcp,
+    oauth_transport: OAuthTransportFn = https_oauth_request,
+    clock: Callable[[], float] = time.monotonic,
+    wall_clock: Callable[[], float] = time.time,
+    stdout: Any = None,
+    stderr: Any = None,
+    on_authorize_url: Callable[[str], None] | None = None,
+) -> int:
+    out, err, manager = stdout or sys.stdout, stderr or sys.stderr, None
+    active_env = os.environ if env is None else env
     try:
         action, params = parse_cli(sys.argv[1:] if argv is None else argv)
-        key = (os.environ if env is None else env).get(API_KEY_ENV)
-        if not key or not key.strip() or key != key.strip() or _has_ctrl(key):
-            raise ClientError(EXIT_AUTH, f"missing or invalid {API_KEY_ENV}")
-        api_key = key
-        res = LawyerMcpClient(api_key, transport=transport, clock=clock).execute(action, params)
+        token_path = default_token_path(active_env)
+        if action == "__login__":
+            res = oauth_login(
+                token_path,
+                open_browser=params["open_browser"],
+                callback_port=params["callback_port"],
+                oauth_transport=oauth_transport,
+                wall_clock=wall_clock,
+                auth_url_writer=err.write,
+                on_authorize_url=on_authorize_url,
+            )
+            out.write(json.dumps(res, ensure_ascii=False, separators=(",", ":")) + "\n")
+            return EXIT_OK
+        if action == "__logout__":
+            res = oauth_logout(token_path)
+            out.write(json.dumps(res, ensure_ascii=False, separators=(",", ":")) + "\n")
+            return EXIT_OK
+        manager = OAuthTokenManager.from_file(token_path, oauth_transport=oauth_transport, wall_clock=wall_clock, clock=clock)
+        res = LawyerMcpClient(manager, transport=transport, clock=clock).execute(action, params)
         out.write(json.dumps(res, ensure_ascii=False, separators=(",", ":")) + "\n")
         return EXIT_OK
     except ClientError as exc:
-        err.write(_sanitize(exc.message, api_key) + "\n")
+        err.write(_sanitize(exc.message, manager.secrets() if manager is not None else None, max_len=500) + "\n")
         return exc.code
 
 

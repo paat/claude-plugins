@@ -8,7 +8,7 @@
 
 LAWYER_DEFAULT_DATALAKE_URL="https://datalake.r-53.com"
 : "${DATALAKE_URL:=$LAWYER_DEFAULT_DATALAKE_URL}"
-: "${LAWYER_SOURCE:=datalake}"
+: "${LAWYER_SOURCE:=arikratt}"
 : "${RT_PUBLIC_API:=https://www.riigiteataja.ee/public-api/api/v1}"
 REGISTRY=".startup/law-registry.json"
 LAWS_DIR=".startup/laws"
@@ -17,17 +17,17 @@ LAWYER_COMMON_SH="$LAWYER_SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 LAWYER_MCP_CLIENT="$LAWYER_SCRIPT_DIR/lawyer-mcp.py"
 
 lawyer_validate_source() {
-  case "${LAWYER_SOURCE:-datalake}" in
+  case "${LAWYER_SOURCE:-arikratt}" in
     datalake|arikratt) return 0 ;;
     *)
-      echo "lawyer: unsupported LAWYER_SOURCE='${LAWYER_SOURCE}' (expected 'datalake' or 'arikratt')" >&2
+      echo "lawyer: unsupported LAWYER_SOURCE='${LAWYER_SOURCE}' (expected 'arikratt' or 'datalake')" >&2
       return 2
       ;;
   esac
 }
 
 lawyer_is_mcp_source() {
-  [ "${LAWYER_SOURCE:-datalake}" = "arikratt" ]
+  [ "${LAWYER_SOURCE:-arikratt}" = "arikratt" ]
 }
 
 # Canonical identity of the active feed/catalog source (for cursor & event origin tracking).

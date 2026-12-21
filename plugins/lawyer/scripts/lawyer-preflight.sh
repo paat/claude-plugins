@@ -21,8 +21,6 @@ fi
   || die ".startup/laws exists but is not a directory"
 
 if lawyer_is_mcp_source; then
-  [ -n "${ARIKRATT_API_KEY:-}" ] \
-    || die "LAWYER_SOURCE=arikratt requires ARIKRATT_API_KEY"
   [ -f "$LAWYER_MCP_CLIENT" ] \
     || die "missing MCP client at $LAWYER_MCP_CLIENT"
   mcp_err_file=$(mktemp)
@@ -32,10 +30,13 @@ if lawyer_is_mcp_source; then
   mcp_err=$(tr '\n' ' ' < "$mcp_err_file" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')
   rm -f "$mcp_err_file"
   trap - EXIT
+  if [ "$mcp_rc" -eq 5 ]; then
+    die "arikratt OAuth authentication required (${mcp_err:-run: python3 $LAWYER_MCP_CLIENT --login})"
+  fi
   if [ "$mcp_rc" -ne 0 ] || ! printf '%s' "$mcp_out" | jq -e '.ok == true' >/dev/null 2>&1; then
     die "arikratt MCP search probe failed (${mcp_err:-exit $mcp_rc})"
   fi
-  echo "lawyer preflight: ok (arikratt MCP)"
+  echo "lawyer preflight: ok (arikratt OAuth MCP)"
   exit 0
 fi
 

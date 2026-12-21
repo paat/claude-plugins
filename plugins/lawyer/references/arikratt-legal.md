@@ -7,13 +7,17 @@ Load this reference when using a connected Ärikratt MCP server (`legal_evidence
 
 Both legal backends are supported and kept distinct:
 
-- **Connected Ärikratt MCP (topic research)**: Uses direct MCP tool auth managed
-  by the client session. Works in MCP-only clients with no datalake API key and
-  no shell credentials.
+- **Connected Ärikratt MCP (default for topic research)**: Uses OAuth
+  managed directly by the client session. Works in MCP-only clients with no
+  datalake API key and no shell credentials.
 - **Standalone deterministic shell path**: Registry scripts and CLI checks
-  support `LAWYER_SOURCE=arikratt` + `ARIKRATT_API_KEY`, as well as the existing
-  datalake path (`EST_DATALAKE_API_KEY` / `with-datalake` / custom keyless
-  `DATALAKE_URL`).
+  default to `LAWYER_SOURCE=arikratt` using OAuth 2.1 PKCE (`S256`) + refresh
+  tokens via `python3 plugins/lawyer/scripts/lawyer-mcp.py --login` (token file
+  stored outside git with mode `0600` at
+  `${XDG_CONFIG_HOME:-$HOME/.config}/paat-lawyer/arikratt-oauth.json` or
+  `LAWYER_ARIKRATT_TOKEN_FILE`; `ARIKRATT_API_KEY` is not used). Explicit
+  `LAWYER_SOURCE=datalake` remains available as opt-in (`EST_DATALAKE_API_KEY` /
+  `with-datalake` / custom keyless `DATALAKE_URL`).
 
 Rules:
 - Distinguish direct MCP tool auth from shell auth. Never ask the user to copy
@@ -45,6 +49,15 @@ Rules:
   EUR-Lex, official agency/court pages). Where no equivalent MCP capability or
   independent primary source exists, explicitly record the coverage gap and
   downgrade/stop — never invent workarounds.
+- **Be explicit on known live MCP gaps (as of 2026-12-21)**:
+  - `eu_search` misses short acronyms such as `"GDPR"` (use official titles like
+    `"General Data Protection Regulation"` or pass CELEX directly to
+    `eu_citation`; tracked in `paat/arikratt#905`).
+  - `legal_evidence` covers state statutes and regulations only
+    (`municipal_acts: not_published`); `enforcement` (AKI/TTJA) is withheld on
+    MCP (tracked in `paat/arikratt#906`).
+  - `search_legal_vectors` is switched off (`paat/arikratt#598`, `#611`);
+    sanctions datasets are withheld (`paat/arikratt#420`).
 - Be explicit on partial data, coverage gaps, and no exact matches; never run
   broad exploratory sweeps against metered tools.
 

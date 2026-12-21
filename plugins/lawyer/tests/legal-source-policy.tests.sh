@@ -14,9 +14,11 @@ test_legal_source_policy() {
   assert_file_contains "LSP2: SKILL references arikratt-legal.md" "$skill" '../../references/arikratt-legal.md'
   assert_file_contains "LSP3: agent references arikratt-legal.md" "$agent" 'references/arikratt-legal.md'
 
-  # --- Dual-source & auth separation ---
-  assert_file_contains "LSP4: SKILL keeps standalone shell LAWYER_SOURCE=arikratt + ARIKRATT_API_KEY" "$skill" 'LAWYER_SOURCE=arikratt'
-  assert_file_contains "LSP5: SKILL keeps ARIKRATT_API_KEY shell auth" "$skill" 'ARIKRATT_API_KEY'
+  # --- OAuth-first source & auth separation ---
+  assert_file_contains "LSP4: SKILL defaults standalone shell to LAWYER_SOURCE=arikratt OAuth" "$skill" 'LAWYER_SOURCE=arikratt'
+  assert_file_contains "LSP5: SKILL uses lawyer-mcp.py --login instead of ARIKRATT_API_KEY" "$skill" 'lawyer-mcp.py --login'
+  assert_file_contains "LSP5b: SKILL documents full Riigi Teataja blob-html API URL" "$skill" 'https://www.riigiteataja.ee/public-api/api/v1/akt/{aktId}/blob-html'
+  assert_file_contains "LSP5c: SKILL triggers EU applicability check for named EU acts" "$skill" 'eu_search'
   assert_file_contains "LSP6: SKILL keeps datalake RAG path" "$skill" 'datalake RAG query'
   assert_file_contains "LSP7: SKILL supports MCP-only client without datalake/shell creds" "$skill" 'do not require datalake API keys or shell credentials'
   assert_file_contains "LSP8: SKILL distinguishes direct MCP auth from shell auth" "$skill" 'Distinguish direct MCP tool auth from shell auth'

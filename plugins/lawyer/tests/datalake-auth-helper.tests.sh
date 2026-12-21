@@ -59,7 +59,7 @@ chmod +x "$dla_bin/with-datalake"
 
 dla_reset() { : > "$dla_root/args"; : > "$dla_root/hdrs"; : > "$dla_root/first"; printf '0\n' > "$dla_root/hits"; }
 dla_env() {
-  env -u EST_DATALAKE_API_KEY -u DATALAKE_URL -u LAWYER_DATALAKE_HELPER_ACTIVE -u LAWYER_SOURCE -u LAWYER_SKIP_INTEGRATION \
+  env -u EST_DATALAKE_API_KEY -u DATALAKE_URL -u LAWYER_DATALAKE_HELPER_ACTIVE -u LAWYER_SKIP_INTEGRATION LAWYER_SOURCE=datalake \
     DLA_FIRST_ARG="$dla_root/first" DLA_CURL_ARGS="$dla_root/args" \
     DLA_CURL_HDRS="$dla_root/hdrs" DLA_HELPER_HITS="$dla_root/hits" "$@"
 }
@@ -182,7 +182,7 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 ch = os.path.join(work, "curlhome"); os.makedirs(ch, exist_ok=True)
 open(os.path.join(ch, ".curlrc"), "w").write("location\n")
 env = {**os.environ, "CURL_HOME": ch, "EST_DATALAKE_API_KEY": "syn-loop-key", "DATALAKE_URL": f"http://127.0.0.1:{port}"}
-env.pop("LAWYER_SOURCE", None)
+env["LAWYER_SOURCE"] = "datalake"
 p1 = subprocess.run(["bash", "-c", 'source "$1/scripts/lawyer-common.sh"; lawyer_dl_curl -s -o /dev/null -w "%{http_code}" "$2"', "_", plugin_root, f"http://127.0.0.1:{port}/redir"], env=env, text=True, capture_output=True, check=True)
 p2 = subprocess.run(["bash", "-c", 'source "$1/scripts/lawyer-common.sh"; lawyer_dl_curl -s -X POST -H "Content-Type: application/json" --data-binary @- "$2"', "_", plugin_root, f"http://127.0.0.1:{port}/rag"], input='{"q":"x"}', env=env, text=True, capture_output=True, check=True)
 srv.shutdown()

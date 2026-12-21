@@ -1,3 +1,6 @@
+# LAWYER_TEST_DATALAKE_SCOPE
+_prev_lawyer_src_set="${LAWYER_SOURCE+x}"; _prev_lawyer_src="${LAWYER_SOURCE-}"
+export LAWYER_SOURCE=datalake
 # Sourced by run-tests.sh: Round 3 tribunal T-001, T-002, T-004 regression tests
 # for datalake act identity verification (/graph + /redactions), cross-source
 # transitions (arikratt -> datalake and missing act_id_source), legacy datalake
@@ -230,3 +233,6 @@ MOCK
 }
 
 test_cross_catalog_identity
+
+if [ -n "$_prev_lawyer_src_set" ]; then export LAWYER_SOURCE="$_prev_lawyer_src"; else unset LAWYER_SOURCE; fi
+unset _prev_lawyer_src_set _prev_lawyer_src

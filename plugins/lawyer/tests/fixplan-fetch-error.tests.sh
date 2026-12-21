@@ -1,3 +1,6 @@
+# LAWYER_TEST_DATALAKE_SCOPE
+_prev_lawyer_src_set="${LAWYER_SOURCE+x}"; _prev_lawyer_src="${LAWYER_SOURCE-}"
+export LAWYER_SOURCE=datalake
 #!/usr/bin/env bash
 # Regression tests: fixplan collector records failed citation fetches as
 # fetch_error instead of presenting them as empty new law text.
@@ -286,3 +289,6 @@ MOCK
 
 test_fixplan_fetch_error
 test_fixplan_large_text_and_atomic_write
+
+if [ -n "$_prev_lawyer_src_set" ]; then export LAWYER_SOURCE="$_prev_lawyer_src"; else unset LAWYER_SOURCE; fi
+unset _prev_lawyer_src_set _prev_lawyer_src

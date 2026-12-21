@@ -1,3 +1,6 @@
+# LAWYER_TEST_DATALAKE_SCOPE
+_prev_lawyer_src_set="${LAWYER_SOURCE+x}"; _prev_lawyer_src="${LAWYER_SOURCE-}"
+export LAWYER_SOURCE=datalake
 # Sourced by run-tests.sh: deterministic lawyer prerequisite checks.
 
 echo -e "${CYAN}Suite LPF: lawyer preflight${NC}"
@@ -69,3 +72,6 @@ assert_equals "LPF10: invalid registry makes no network request" \
   "$(wc -l < "$lpf_log" | tr -d ' ')" "0"
 
 rm -rf "$lpf_root"
+
+if [ -n "$_prev_lawyer_src_set" ]; then export LAWYER_SOURCE="$_prev_lawyer_src"; else unset LAWYER_SOURCE; fi
+unset _prev_lawyer_src_set _prev_lawyer_src

@@ -1,3 +1,6 @@
+# LAWYER_TEST_DATALAKE_SCOPE
+_prev_lawyer_src_set="${LAWYER_SOURCE+x}"; _prev_lawyer_src="${LAWYER_SOURCE-}"
+export LAWYER_SOURCE=datalake
 # Real-script citation verification: mock curl on PATH; no key or network needed.
 lifecycle_fixture() {
   mkdir -p "$1/bin" "$1/.startup/laws"
@@ -185,3 +188,6 @@ test_citation_lifecycle() {
 }
 
 test_citation_lifecycle
+
+if [ -n "$_prev_lawyer_src_set" ]; then export LAWYER_SOURCE="$_prev_lawyer_src"; else unset LAWYER_SOURCE; fi
+unset _prev_lawyer_src_set _prev_lawyer_src

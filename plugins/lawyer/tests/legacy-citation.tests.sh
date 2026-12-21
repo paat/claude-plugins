@@ -1,3 +1,6 @@
+# LAWYER_TEST_DATALAKE_SCOPE
+_prev_lawyer_src_set="${LAWYER_SOURCE+x}"; _prev_lawyer_src="${LAWYER_SOURCE-}"
+export LAWYER_SOURCE=datalake
 # Legacy v2 entries whose citation_parts predate qualifier fields (#593): the real
 # registered-entry builder must recover qualifiers from the citation or refuse.
 legacy_fixture() {
@@ -288,3 +291,6 @@ CASES
 }
 
 test_legacy_citation
+
+if [ -n "$_prev_lawyer_src_set" ]; then export LAWYER_SOURCE="$_prev_lawyer_src"; else unset LAWYER_SOURCE; fi
+unset _prev_lawyer_src_set _prev_lawyer_src

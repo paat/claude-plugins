@@ -21,8 +21,9 @@ lawyer_validate_source || exit 2
 fail() { echo "FAIL: $1"; exit 1; }
 
 if lawyer_is_mcp_source; then
-  if [ -z "${ARIKRATT_API_KEY:-}" ]; then
-    echo "SKIP: test-integration (LAWYER_SOURCE=arikratt; set ARIKRATT_API_KEY to enable)"
+  TOKEN_FILE="${LAWYER_ARIKRATT_TOKEN_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/paat-lawyer/arikratt-oauth.json}"
+  if [ ! -f "$TOKEN_FILE" ]; then
+    echo "SKIP: test-integration (LAWYER_SOURCE=arikratt; run: python3 plugins/lawyer/scripts/lawyer-mcp.py --login)"
     exit 0
   fi
 
