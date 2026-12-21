@@ -13,7 +13,7 @@
 # installed, an advisory engine (local qwen, agy, vibe; agy claude-opus-5-5 excepted, paat/ai-overlord#474, 2026-11-18) on a review, or a tight plan window
 # that resets after the timeout (>= 85% used for weekly 7d/7d_* windows, >= 90% for other windows).
 # claude-api shares Claude's identity, but not its plan windows.
-# --deny claude also removes agy's claude-* rows (same model).
+# --deny claude also removes agy's claude-* rows (same vendor family).
 # Within each tier, --prefer's rows go first, then the rows a 7d window binds when it is
 # <= 60% used and resets within 24h (use it or lose it).
 # Usage comes from --usage (usage.sh output) or a fresh usage.sh run. T1 and T2 workers are
