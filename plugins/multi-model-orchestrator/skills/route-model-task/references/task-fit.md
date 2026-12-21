@@ -8,13 +8,13 @@ the complexity/risk tier first; a task label never lowers it. Local records over
 | Task and acceptance | Starting candidates and effort | Selection rule |
 |---|---|---|
 | Mechanical edits, extraction, triage with an exact check | Muse Ember 1.1 `low`; GPT-6 Luna `low`; existing local T1 route | Use the cheapest route that passes the check. Local `default` needs an identified served model; its name alone proves no capability. |
-| Well-specified implementation and tests | Sonnet 5.5 `medium` or GPT-6.2 Sol `medium` | Sonnet has explicit bounded-agent guidance; Sol has technical-work guidance. Use local results/headroom when neither is distinguished by the task. |
+| Well-specified implementation and tests | Sonnet 5.6 `medium` or GPT-6.2 Sol `medium` | Sonnet has explicit bounded-agent guidance; Sol has technical-work guidance. Use local results/headroom when neither is distinguished by the task. |
 | Tight tool loops, cost-sensitive subagents, bounded reproduction | Muse Ember 1.1 `medium`; Grok 4.7 `medium` | Ember 1.1 is Meta's high-efficiency execution model; Grok is another implementation/reproduction candidate. Use `low` for genuinely simple calls, not a whole ambiguous feature. |
-| Cross-module debugging, subtle root cause, refactor | GPT-6.3 Astra `high`, GPT-6.2 Sol `high`, Opus 5.5 `high`, or Neon `high` | Select from T3. Neon has vendor engineering/debugging evidence; no inspected source proves it always beats the peers. Require executable reproductions and regression tests. |
-| Contained architecture advice vs broad delivery | Opus 5.5 `medium` for contained advice; Astra `medium` for broad-context delivery; `high` for harder integration | Do not inherit Opus 5's `high` merely from its name. Keep T3 eligibility even when choosing a lower effort for a clear task. |
+| Cross-module debugging, subtle root cause, refactor | GPT-6.3 Astra `high`, GPT-6.2 Sol `high`, Opus 5.6 `high`, or Neon `high` | Select from T3. Neon has vendor engineering/debugging evidence; no inspected source proves it always beats the peers. Require executable reproductions and regression tests. |
+| Contained architecture advice vs broad delivery | Opus 5.6 `medium` for contained advice; Astra `medium` for broad-context delivery; `high` for harder integration | Do not inherit Opus 5's `high` merely from its name. Keep T3 eligibility even when choosing a lower effort for a clear task. |
 | Polished frontend, connected visual systems, conflicting design evidence | GPT-6.2 Sol `xhigh` when those demands are real; `medium` for ordinary frontend edits | OpenAI recommends this task/effort pairing for 6.1 Sol; carried to 6.2 Sol as its successor, not measured. It is not proof of a universal UI winner. Require screenshot/browser tools and rendered acceptance; text coding scores cannot establish visual fidelity. |
 | Sustained multi-file or multi-hour implementation | Muse Wonder Full 1.0 `high`; existing Opus/Astra T3 routes; Fable 5.2 `high` when unusually hard | Full is an explicit model, not Ember, Spark, or plain Wonder with more effort. Fable remains a direct, outside-pool route after restriction/usage checks. Start with a bounded packet and checkpoints. |
-| Source research and evidence reconciliation | Grok 4.7 `medium`, Sonnet 5.5 `medium`, or Muse Ember 1.1 `medium`; escalate for conflicting evidence | Require the runner's research mode and web/source access. agy has no research mode in this plugin (advise is the read-only in-repo leg). Source verification matters more than unsupported provider stereotypes. |
+| Source research and evidence reconciliation | Grok 4.7 `medium`, Sonnet 5.6 `medium`, or Muse Ember 1.1 `medium`; escalate for conflicting evidence | Require the runner's research mode and web/source access. agy has no research mode in this plugin (advise is the read-only in-repo leg). Source verification matters more than unsupported provider stereotypes. |
 | Security, payments, destructive migration, subtle concurrency | Existing T4 Astra/Opus routes at `xhigh` | Preserve the high-risk floor, independent provider and executable validation. Vendor security anecdotes alone do not promote a new model to T4. |
 | Adversarial review | Eligible model from another provider, task tier and at least T2; `medium` for bounded diffs, `high` for deep reasoning, T4 as above | Pick by defect/tool requirements. agy (except `agy/claude-opus-5-5`) and local reviews remain advisory; higher effort cannot turn them into executing reviewers. Different providers do not guarantee independent errors. |
 
@@ -47,8 +47,8 @@ run-codex.sh --mode implement --repo . --model gpt-6.2-sol --effort xhigh < task
 
 ## Effort is provider- and transport-specific
 
-- Sonnet 5.5: `medium` for specified agentic coding; `high` for harder/longer tasks. Its API
-  default is `high`, while Opus 5.5's is `medium`; neither dictates every task's setting.
+- Sonnet 5.6: `medium` for specified agentic coding; `high` for harder/longer tasks. Opus 5.6:
+  `medium` or `high` by task complexity; neither upstream default dictates every task's setting.
 - Codex: Luna `low` for narrow edits, Sol (6.2) `medium` for technical work, Sol `xhigh` for demanding
   visual/evidence work, Astra `medium` for broad projects. Higher settings need task evidence.
 - Grok: `low` for simple tool use, `medium` for analysis, `high` for difficult multistep work;

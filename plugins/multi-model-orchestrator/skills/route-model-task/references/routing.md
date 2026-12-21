@@ -7,9 +7,11 @@ tracks the latest Haiku 5.5 release instead of pinning an earlier dated snapshot
 |---|---|---|---|
 | Claude Code | `claude-haiku-5-5` | Fast, high-volume triage, file maps, simple checks | `n/a`; plugin policy runs Haiku without `--effort` |
 | Claude Code | `claude-haiku-4-5` | Prior-generation Haiku compatibility route | `n/a` |
-| Claude Code | `claude-sonnet-5-5` | Current Sonnet: ordinary coding, tool use, browser/visual work, cost-aware agents | `low`–`max` |
+| Claude Code | `claude-sonnet-5-6` | Current Sonnet: ordinary coding, tool use, browser/visual work, cost-aware agents | `low`–`max` |
+| Claude Code | `claude-sonnet-5-5` | Prior-generation Sonnet compatibility route | `low`–`max` |
 | Claude Code | `claude-sonnet-5` | Directly pinnable only; not in the pool (weak public evidence) | `low`–`max` |
-| Claude Code | `claude-opus-5-5` | Current Opus: complex agentic coding, hard review, large refactors, vision-heavy work | `low`–`max` |
+| Claude Code | `claude-opus-5-6` | Current Opus: complex agentic coding, hard review, large refactors, vision-heavy work | `low`–`max` |
+| Claude Code | `claude-opus-5-5` | Prior-generation Opus compatibility route | `low`–`max` |
 | Claude Code | `claude-opus-5` | Prior-generation Opus compatibility route | `low`–`max` |
 | Claude Code | `claude-fable-5-2` | Current Fable: highest-capability, long-running or unusually hard coding and knowledge work | `low`–`max` |
 | Claude Code | `claude-fable-5-1` | Prior-generation Fable compatibility route | `low`–`max` |
@@ -95,7 +97,7 @@ silently; select a supported level or return an incompatibility.
 ## Restrictions and fallbacks
 
 - `Codex only`: choose Luna, Sol, or Astra by task complexity; Astra Ultra is not the default.
-- `Claude only`: choose Haiku 5.5, Sonnet 5.5, Opus 5.5, or Fable 5.2; use `n/a` for Haiku.
+- `Claude only`: choose Haiku 5.5, Sonnet 5.6, Opus 5.6, or Fable 5.2; use `n/a` for Haiku.
 - `Grok only`: use Grok 4.7 by default (or Grok 4.6 or Grok 4.5 when explicitly pinned) and scale
   only across that model's supported efforts.
 - `Muse only`: use `muse-ember-1.1` for ordinary bounded work and pin `muse-wonder-full-1.0` for complex coding; `default` passes no `--model`. Scale across `minimal`–`max`.
@@ -119,8 +121,7 @@ pinned model not served (or several served and none pinned), or no wrapper. Loca
 worker on `75`, `77`, or `127` (a provider/model that already exited `75` is not retried later in the run); if that leg changed the repository it exits `55` instead (salvage
 or reset first). Its own `75` means nobody in the tier chain was available. Local Qwen,
 agy, and Vibe reviews remain advisory except agy `claude-opus-5-5` (paat/ai-overlord#474, 2026-11-18). Local implementation stays bounded and mechanical; agy
-Helium is the default agy model and a T2 `medium` worker (with Hydrogen as fallback); Neon, Helium, Hydrogen, and Carbon (behind Hydrogen, not preferred) are T3 implementation candidates, in that order. agy Sonnet 5.5 (T2) and Opus
-5.5 (T3) follow the same model's Claude plan/API rows: a tight usage window enables API overflow;
+Helium is the default agy model and a T2 `medium` worker (with Hydrogen as fallback); Neon, Helium, Hydrogen, and Carbon (behind Hydrogen, not preferred) are T3 implementation candidates, in that order. agy `claude-sonnet-5-5` (T2) and `claude-opus-5-5` (T3) overflow rows stay on `5-5` while `agy models` still serves `5-5` (checked 2026-12-21), following the Claude plan/API rows: a tight usage window enables API overflow;
 a plan leg returning `75` with `failure=limit` enables matching API overflow; transient
 failures fall through to agy. `agy -p=/usage` on agy 1.5.26 (2026-12-08) reports two quota groups, "Gemini Models" (`gemini-5h`, `gemini-weekly`) and "Claude and GPT models" (`3p-5h`, `3p-weekly`), and no Argon bucket. `usage.sh` binds the Gemini group to every agy `gemini-*` row (Helium, Neon, Hydrogen, Carbon) and the Claude/GPT group to agy `claude-*` rows; binding every Gemini row follows from the group label, since `/usage` does not list members. None of agy's routes is
 a T4 route. For reviewer independence an `agy/claude-*` worker counts as Claude: its reviewer must

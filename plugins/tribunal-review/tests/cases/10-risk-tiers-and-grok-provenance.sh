@@ -33,7 +33,7 @@ EOF
   out="$(select_panel)"
   tr_check "default selection runs the T2 Codex Claude Gemini panel and disables every other provider" jqe '
     .panel == [{provider:"codex",model:"gpt-6.2-sol",effort:"medium"},
-      {provider:"claude",model:"claude-sonnet-5-5",effort:"medium"},
+      {provider:"claude",model:"claude-sonnet-5-6",effort:"medium"},
       {provider:"gemini",model:"gemini-helium-medium",effort:null}]
     and .toggles == {codex:"on",claude:"on",gemini:"on",grok:"off",muse:"off",deepseek:"off",qwen:"off",vibe:"off"}' <<< "$out"
   tr_check "default backup order uses the remaining available T2 rows" jqe \
@@ -41,7 +41,7 @@ EOF
   out="$(select_panel TRIBUNAL_RISK=T3)"
   tr_check "T3 selection uses tiered Codex Claude and Gemini models and efforts" jqe '
     .panel == [{provider:"codex",model:"gpt-6.3-astra",effort:"high"},
-      {provider:"claude",model:"claude-opus-5-5",effort:"high"},
+      {provider:"claude",model:"claude-opus-5-6",effort:"high"},
       {provider:"gemini",model:"gemini-4-neon-high",effort:null}]' <<< "$out"
   out="$(select_panel TRIBUNAL_CLAUDE=off TRIBUNAL_CODEX=off)"
   tr_check "explicitly disabled legs are replaced by Gemini Grok and Muse" jqe \

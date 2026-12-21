@@ -22,11 +22,11 @@ denied provider, model, or unsupported effort.
 
 ## Current model catalog
 
-Prior Claude generations (Opus 5, Sonnet 5, Fable 5.1, Fable 5, Haiku 4.5) are kept for compatibility and are never routed by default.
+Prior Claude generations (Opus 5.5, Sonnet 5.5, Opus 5, Sonnet 5, Fable 5.1, Fable 5, Haiku 4.5) are kept for compatibility (`agy` overflow stays on 5.5 until `agy models` lists 5.6).
 
 | Provider | Models | Typical role |
 |---|---|---|
-| Claude Code | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`; prior-generation `claude-haiku-4-5`, `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5-1`, `claude-fable-5` | Fast triage through highest-capability long-running work |
+| Claude Code | `claude-haiku-5-5`, `claude-sonnet-5-6`, `claude-opus-5-6`, `claude-fable-5-2`; prior-generation `claude-haiku-4-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5-1`, `claude-fable-5` | Fast triage through highest-capability long-running work |
 | Codex | `gpt-6-luna`, `gpt-6.2-sol`, `gpt-6.3-astra`; fallbacks `gpt-6.1-sol`, `gpt-6.2-astra`, `gpt-5.6-luna`; directly pinnable only, not in the pool: `gpt-6-astra`, `gpt-6-sol`, `gpt-6.1-terra`, `gpt-5.6-terra` | Mechanical work through hard technical implementation and review |
 | Grok Build | `grok-4.7` (default), `grok-4.6`, `grok-4.5` | Fast bounded implementation, reproduction, and independent review |
 | Muse Code (`muse`) | `muse-ember-1.1` (bounded default; T1 `low`, T2 `medium`), `muse-wonder-full-1.0` (T3 `high`); prior-generation `muse-spark-1.3` directly pinnable only; `default` passes no `--model` | Bounded implementation, reproduction, research, and review. Plain `muse-wonder-1.0` is not routed |
@@ -35,7 +35,7 @@ Prior Claude generations (Opus 5, Sonnet 5, Fable 5.1, Fable 5, Haiku 4.5) are k
 | Mistral Vibe (`vibe`) | `mistral-5-flash` (T2/T3 `high`), `mistral-5-nano` (T1 `low`), fallback `mistral-large-4` (T2 `medium`, T3 `high`, lowest preference); `default` omits `--model` unless `active_model` resolved via catalog cache | Worker-only. Mistral 5 preview models (released 2026-12-17) support `low`, `high`, `max` (no `medium`, `off`, or `xhigh`). Vibe rows run only with a zero-priced model in `~/.vibe/config.toml` (`input_price`, `output_price`, and `cached_input_price` all required to be 0); otherwise `run-vibe.sh` exits 77 before launch. That zero-spend gate needs `python3` 3.11+ (`tomllib`). `--max-price 0` is only a backstop (vibe 3.1.4 admits the first priced call). Prices may be set to 0 only when the account behind the key cannot be billed at all (free, or a plan with pay-as-you-go overage turned off), never for a pay-as-you-go key or a plan with pay-as-you-go overage enabled (because vibe meters spend from local prices, zeroing them prevents `--max-price 0` from stopping overage). Review is advisory; vibe 3+ only |
 
 Haiku 5.5 is the latest Haiku; the wrapper runs it without `--effort`. Claude Fable 5.2,
-Fable 5.1, Fable 5, Opus 5.5, Opus 5, Sonnet 5.5, and Sonnet 5 support `low` through `max`; GPT-5.6 and GPT-6 support `low` through `max`, with
+Fable 5.1, Fable 5, Opus 5.6, Opus 5.5, Opus 5, Sonnet 5.6, Sonnet 5.5, and Sonnet 5 support `low` through `max`; GPT-5.6 and GPT-6 support `low` through `max`, with
 Astra-only `ultra` available for bounded internal fan-out and `gpt-6.3-astra`-only `persistent` for long-running autonomous tasks; Grok 4.7 and Grok 4.6 support `low`,
 `medium`, `high`, and `xhigh`; Grok 4.5, Gemini 4 Neon, Helium, Hydrogen, and Carbon support `low`, `medium`, and `high`; Muse catalog models support
 `minimal` through `max`. Vibe's CLI `--effort default` passes no `--thinking`, so the resolved entry's configured or catalog level applies; routes resolving to Mistral 5 (`mistral-5-flash`, `mistral-5-0-flash`, `mistral-flash-5-0`, `mistral-5-nano`, `mistral-5-0-nano`, `mistral-nano-5-0`, directly or via `default`/custom/catalog alias) accept CLI `default` (when inherited config/catalog thinking is compatible), `low`, `high`, `max`, and reject `off`, `medium`, `xhigh`, or an incompatible inherited value (including literal `thinking = "default"`, exiting 2); Mistral Large 4 by name (`mistral-large-4-0`, or `mistral-large-4`) takes only `low`, `medium`, `high` (`off`, `xhigh`, `max` exit 2: API 400, mistral-vibe#1439, 2026-11-05), while non-Mistral-5 `default` and other aliases pass the level unchecked.
@@ -54,9 +54,9 @@ Complexity sets a tier; `scripts/pool-tiers.tsv` lists each tier's workers in or
 | Tier | Task evidence | Workers, in order |
 |---|---|---|
 | T1 | Exact rename, fixture, file map, focused check | Local Qwen, Muse `muse-ember-1.1` low, GPT-6 Luna low, GPT-5.6 Luna low, Mistral 5 Nano low |
-| T2 | Well-specified change with known tests | Sonnet 5.5 plan/API, Sonnet 5.5 via agy, GPT-6.2 Sol, Grok 4.7, Gemini Helium, Muse `muse-ember-1.1`, GPT-6.1 Sol, Gemini 4 Hydrogen, Mistral 5 Flash (high), Mistral Large 4 (all medium unless noted) |
-| T3 | Cross-module work, hard debugging, ambiguous design | GPT-6.3 Astra, Opus 5.5 plan/API, Opus 5.5 via agy, Muse `muse-wonder-full-1.0`, GPT-6.2 Sol, Gemini 4 Neon, Gemini Helium, Gemini 4 Hydrogen, Gemini 4 Carbon, GPT-6.2 Astra, GPT-6.1 Sol, Mistral 5 Flash, Mistral Large 4 (all high unless noted) |
-| T4 | Security, payments, destructive migration, concurrency | GPT-6.3 Astra xhigh, Opus 5.5 plan xhigh, GPT-6.2 Astra xhigh |
+| T2 | Well-specified change with known tests | Sonnet 5.6 plan/API, Sonnet 5.5 via agy, GPT-6.2 Sol, Grok 4.7, Gemini Helium, Muse `muse-ember-1.1`, GPT-6.1 Sol, Gemini 4 Hydrogen, Mistral 5 Flash (high), Mistral Large 4 (all medium unless noted) |
+| T3 | Cross-module work, hard debugging, ambiguous design | GPT-6.3 Astra, Opus 5.6 plan/API, Opus 5.5 via agy, Muse `muse-wonder-full-1.0`, GPT-6.2 Sol, Gemini 4 Neon, Gemini Helium, Gemini 4 Hydrogen, Gemini 4 Carbon, GPT-6.2 Astra, GPT-6.1 Sol, Mistral 5 Flash, Mistral Large 4 (all high unless noted) |
+| T4 | Security, payments, destructive migration, concurrency | GPT-6.3 Astra xhigh, Opus 5.6 plan xhigh, GPT-6.2 Astra xhigh |
 
 `pool.sh` drops workers that are not allowed, not installed, advisory on a review (local Qwen,
 agy, Vibe; agy `claude-opus-5-5` excepted, paat/ai-overlord#474, 2026-11-18), or bound by a tight
@@ -409,7 +409,7 @@ Check `truncated=` on the exit line of every Grok review or advise leg. Advice m
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MMO_CLAUDE_MODEL` | `claude-opus-5-5` | Claude worker/reviewer model |
+| `MMO_CLAUDE_MODEL` | `claude-opus-5-6` | Claude worker/reviewer model |
 | `MMO_CLAUDE_EFFORT` | `high` | Claude effort except Haiku |
 | `MMO_CODEX_MODEL` | `gpt-6.3-astra` | Codex worker/reviewer model |
 | `MMO_GROK_MODEL` | `grok-4.7` | Grok worker/reviewer model |
@@ -436,8 +436,8 @@ Check `truncated=` on the exit line of every Grok review or advise leg. Advice m
 | `MMO_HARNESS_ADJUSTMENTS` | `scripts/harness-adjustments.tsv` | Replacement harness-adjustments table, same format |
 
 `MMO_OPUS_MODEL` and `MMO_OPUS_EFFORT` remain compatibility variables for `run-opus.sh`. The old
-moving value `MMO_OPUS_MODEL=opus` maps explicitly to `claude-opus-5-5`; versioned IDs older than the previous generation are
-still rejected. The default is `claude-opus-5-5` at `high`.
+moving value `MMO_OPUS_MODEL=opus` maps explicitly to `claude-opus-5-6`; versioned IDs older than the previous generation are
+still rejected. The default is `claude-opus-5-6` at `high`.
 
 `run-claude.sh` accepts repeatable `--mcp NAME=URL` to attach named HTTP MCP servers to that leg
 (for example a local browser server). Each server is `{"type":"http","url":URL}` inside
