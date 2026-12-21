@@ -66,6 +66,8 @@ narrow point qualifier recovered|§ 3¹ lg 1 p 2¹|{"paragraph":"3","section":"1
 modern superscript entry|§ 14 lõige 1¹|{"paragraph":"14","paragraph_qualifier":"","section":"1","section_qualifier":"1","point":"","point_qualifier":""}|paragraph=14&section=1%C2%B9
 legacy plain entry|§ 14 lõige 1|{"paragraph":"14","section":"1"}|paragraph=14&section=1
 modern plain entry|§ 10 lõige 1 punkt 3|{"paragraph":"10","paragraph_qualifier":"","section":"1","section_qualifier":"","point":"3","point_qualifier":""}|paragraph=10&section=1&point=3
+legacy compact selector entry|§ 12 lg1 punkt3|{"paragraph":"12","section":"1","point":"3"}|paragraph=12&section=1&point=3
+legacy act-prefix entry|VÕS § 12 lg 1 punkt 3|{"paragraph":"12","section":"1","point":"3"}|paragraph=12&section=1&point=3
 CASES
 
   while IFS='|' read -r name cit parts; do
@@ -117,7 +119,37 @@ lg + p|§ 3¹ lg 1 p 2|paragraph=3%C2%B9&section=1&point=2|3|1|1||2|
 lg + p with superscript|§ 3¹ lg 1 p 2¹|paragraph=3%C2%B9&section=1&point=2%C2%B9|3|1|1||2|1
 lg. + p.|§ 3¹ lg. 1 p. 2|paragraph=3%C2%B9&section=1&point=2|3|1|1||2|
 lõike + punkti|§ 3¹ lõike 1 punkti 2|paragraph=3%C2%B9&section=1&point=2|3|1|1||2|
+compact lg1 + punkt3|§ 12 lg1 punkt3|paragraph=12&section=1&point=3|12||1||3|
+compact p2|§ 3¹ lg 1 p2|paragraph=3%C2%B9&section=1&point=2|3|1|1||2|
+act abbreviation prefix|VÕS § 12 lg 1 punkt 3|paragraph=12&section=1&point=3|12||1||3|
 CASES
+
+  # NBSP (U+00A0) and NNBSP (U+202F) citation registration and legacy reconciliation.
+  local nbsp_cit nnbsp_cit
+  nbsp_cit=$'§\u00a012\u00a0lg\u00a01\u00a0punkt\u00a03'
+  nnbsp_cit=$'§\u202f12\u202flg\u202f1\u202fpunkt\u202f3'
+  for cit in "$nbsp_cit" "$nnbsp_cit"; do
+    legacy_run check "$cit" '{"paragraph":"12","section":"1","point":"3"}'
+    ok=0
+    [ "$legacy_rc" -eq 0 ] || ok=1
+    [ "$legacy_url" = "${base}paragraph=12&section=1&point=3" ] || ok=1
+    record "legacy Unicode space / check: fetches paragraph=12&section=1&point=3" "$ok" "exit=$legacy_rc url=$legacy_url; $legacy_msg"
+    reg_dir=$(mktemp -d)
+    legacy_fixture "$reg_dir" "§ 1" '{"paragraph":"1"}' false
+    rm -f "$reg_dir/.startup/law-registry.json" "$reg_dir/.startup/laws/sample-law.txt"
+    reg_rc=0
+    (cd "$reg_dir" && PATH="$reg_dir/bin:$PATH" EST_DATALAKE_API_KEY=synthetic-key LEGACY_URL_LOG="$reg_dir/urls" \
+      bash "$PLUGIN_ROOT/scripts/lawyer-register.sh" unicode-law 123 "$cit" "Synthetic test purpose") > "$reg_dir/out" 2>&1 || reg_rc=$?
+    reg_url=$(cat "$reg_dir/urls")
+    reg_msg=$(cat "$reg_dir/out")
+    reg_parts=$(jq -r '.entries["unicode-law"].citation_parts | [.paragraph,.paragraph_qualifier,.section,.section_qualifier,.point,.point_qualifier] | join("|")' "$reg_dir/.startup/law-registry.json" 2>/dev/null || echo "")
+    ok=0
+    [ "$reg_rc" -eq 0 ] || ok=1
+    [ "$reg_url" = "${base}paragraph=12&section=1&point=3" ] || ok=1
+    [ "$reg_parts" = "12||1||3|" ] || ok=1
+    record "register Unicode space: fetches paragraph=12&section=1&point=3 and stores 12||1||3|" "$ok" "exit=$reg_rc url=$reg_url parts=$reg_parts; $reg_msg"
+    rm -rf "$reg_dir"
+  done
 
   while IFS='|' read -r name cit; do
     reg_dir=$(mktemp -d)
@@ -140,7 +172,9 @@ missing point coordinate|§ 3¹ lg 1 p
 point range|§ 3¹ lg 1 p 2-4
 compound point list|§ 3¹ lg 1 p 2, 3
 alapunkt selector|§ 3¹ lg 1 p 2 alapunkt 1
-missing word boundary|§ 3¹ lg 1 p2
+missing pre-keyword boundary|§ 3¹ lg1p2
+selector before paragraph|p 1 § 2
+prose prefix|see VÕS § 12 lg 1
 CASES
 
   # Direct parser unit matrix: narrow syntax, inflections, superscripts, fail-closed edge cases.
@@ -153,6 +187,14 @@ narrow lg + p;§ 3¹ lg 1 p 2;3|1|1||2|
 narrow lg + p superscript;§ 3¹ lg 1 p 2¹;3|1|1||2|1
 dotted lg. + p.;§ 3¹ lg. 1 p. 2;3|1|1||2|
 dotted compact lg.1 p.2;§ 3¹ lg.1 p.2;3|1|1||2|
+compact lg1 punkt3;§ 12 lg1 punkt3;12||1||3|
+compact lõige1 punkt3;§ 12 lõige1 punkt3;12||1||3|
+compact lg 1 p2;§ 3¹ lg 1 p2;3|1|1||2|
+compact lg1 p2 superscript;§ 3¹ lg1 p2¹;3|1|1||2|1
+compact punkt2;§ 3¹ lg 1 punkt2;3|1|1||2|
+act acronym prefix VÕS;VÕS § 12 lg 1 punkt 3;12||1||3|
+act mixed-case prefix TsÜS;TsÜS § 68 lg 1;68||1|||
+act single-word name prefix;Võlaõigusseadus § 12 lg 1;12||1|||
 inflected lõike + punkti;§ 3¹ lõike 1 punkti 2;3|1|1||2|
 inflected lõikes + punktis;§ 3¹ lõikes 1 punktis 2¹;3|1|1||2|1
 inflected lõiget + punkt;§ 10 lõiget 1 punkt 3;10||1||3|
@@ -184,15 +226,40 @@ reject ap. after point;§ 3¹ lg 1 p 2 ap. 1;|||||
 reject alapunkt without point;§ 3¹ lg 1 alapunkt 2;|||||
 reject lause selector;§ 3¹ lg 1 p 2 lause 1;|||||
 reject trailing subpoint letter;§ 3¹ lg 1 p 2¹ a;|||||
-reject lg word boundary;§ 3¹ lg1 p 2;|||||
-reject p word boundary;§ 3¹ lg 1 p2;|||||
-reject punkt word boundary;§ 3¹ lg 1 punkt2;|||||
+reject missing pre-keyword space (lg1p2);§ 3¹ lg1p2;|||||
+reject missing pre-keyword space (12lg1);§ 12lg1;|||||
 reject alg false match;§ 3¹ alg 1;|||||
+reject selector coordinate before §;p 1 § 2;|||||
+reject lg coordinate before §;lg 1 § 2;|||||
+reject selector keyword prefix lg;lg § 2;|||||
+reject selector keyword prefix lõige;lõige § 2;|||||
+reject selector keyword prefix punkt;punkt § 2;|||||
+reject selector keyword prefix pp;pp § 2;|||||
+reject selector keyword prefix ap;ap § 2;|||||
+reject selector keyword prefix alapunkt;alapunkt § 2;|||||
+reject selector keyword prefix lause;lause § 2;|||||
+reject embedded § prefix;§ 1 § 2;|||||
+reject punctuated prefix comma;VÕS, § 12;|||||
+reject punctuated prefix colon;VÕS: § 12;|||||
+reject digit prefix;RT1 § 12;|||||
+reject multi-word prose prefix;see VÕS § 12 lg 1;|||||
 reject out-of-order selectors;§ 3¹ p 2 lg 1;|||||
 reject duplicate section;§ 3¹ lg 1 lg 2;|||||
 reject duplicate point;§ 3¹ lg 1 p 2 p 3;|||||
 reject caret superscript;§ 3^1 lg 1 p 2;|||||
 CASES
+
+  # Line-break and Unicode-whitespace parser checks (cannot be represented cleanly in single-line heredoc).
+  got=$(bash -c 'source "$1/scripts/lawyer-common.sh"; lawyer_parse_citation "$2"' _ "$PLUGIN_ROOT" $'§\u00a012\u00a0lg\u00a01\u00a0punkt\u00a03')
+  assert_equals "parse NBSP (U+00A0) citation" "$got" "12||1||3|"
+  got=$(bash -c 'source "$1/scripts/lawyer-common.sh"; lawyer_parse_citation "$2"' _ "$PLUGIN_ROOT" $'§\u202f12\u202flg\u202f1\u202fpunkt\u202f3')
+  assert_equals "parse NNBSP (U+202F) citation" "$got" "12||1||3|"
+  got=$(bash -c 'source "$1/scripts/lawyer-common.sh"; lawyer_parse_citation "$2"' _ "$PLUGIN_ROOT" $'§ 12 lg 1\n§ 13')
+  assert_equals "reject multi-line citation" "$got" "|||||"
+  got=$(bash -c 'source "$1/scripts/lawyer-common.sh"; lawyer_parse_citation "$2"' _ "$PLUGIN_ROOT" $'§ 12\nlg 1')
+  assert_equals "reject embedded newline" "$got" "|||||"
+  got=$(bash -c 'source "$1/scripts/lawyer-common.sh"; lawyer_parse_citation "$2"' _ "$PLUGIN_ROOT" $'§ 12 lg 1\r\n')
+  assert_equals "reject trailing CRLF" "$got" "|||||"
 
   # Collector must record a refusal in the artifact rather than an empty new_text.
   local art

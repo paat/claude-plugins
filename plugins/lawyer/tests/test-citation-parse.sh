@@ -33,17 +33,30 @@ check "§ 3¹ lg 1 p 2"                 "3|1|1||2|"
 check "§ 3¹ lg 1 p 2¹"                "3|1|1||2|1"
 check "§ 3¹ lg. 1 p. 2"               "3|1|1||2|"
 check "§ 3¹ lõike 1 punkti 2"         "3|1|1||2|"
+# Compact numeric suffixes on selectors (backwards-compatible with prior parser)
+check "§ 12 lg1 punkt3"               "12||1||3|"
+check "§ 12 lõige1 punkt3"            "12||1||3|"
+check "§ 3¹ lg 1 p2"                  "3|1|1||2|"
+# Unicode horizontal spaces (U+00A0 NBSP, U+202F NNBSP)
+check $'§\u00a012\u00a0lg\u00a01\u00a0punkt\u00a03' "12||1||3|"
+check $'§\u202f12\u202flg\u202f1\u202fpunkt\u202f3' "12||1||3|"
+# Optional single act name/abbreviation prefix
+check "VÕS § 12 lg 1 punkt 3"         "12||1||3|"
+check "TsÜS § 68 lg 1"                "68||1|||"
 # ASCII fallback for 'loige' (no diacritic) — sometimes pasted that way
 check "§ 5 loige 2"                   "5||2|||"
 # Leading whitespace
 check "  §  42   lõige  7  "          "42||7|||"
-# Missing paragraph / unsupported selectors (fail closed — all empties)
+# Missing paragraph / unsupported selectors / unsafe prefixes / line breaks (fail closed — all empties)
 check "lõige 1"                       "|||||"
 check "§ 3¹ lg 1 p"                   "|||||"
 check "§ 3¹ lg 1 p 2-4"               "|||||"
 check "§ 3¹ lg 1 p 2, 3"              "|||||"
 check "§ 3¹ lg 1 p 2 alapunkt 1"      "|||||"
-check "§ 3¹ lg 1 p2"                  "|||||"
+check "§ 3¹ lg1p2"                    "|||||"
+check "p 1 § 2"                       "|||||"
+check "see VÕS § 12 lg 1"             "|||||"
+check $'§ 12 lg 1\n§ 13'              "|||||"
 
 # --- Superscript qualifiers (regression for issue #18) ---
 # Raamatupidamise seadus § 14 lõige 1¹ — micro-entity exemption (NOT lg 1)

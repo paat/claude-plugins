@@ -415,8 +415,9 @@ lawyer_slug_cite_url() {
   fi
 }
 
-# Parse an Estonian compound citation ("§ 10 lõige 1 punkt 3", "§ 3¹ lg 1 p 2¹")
-# into six pipe-separated fields: paragraph|para_q|section|sec_q|point|point_q.
+# Parse an Estonian compound citation ("§ 10 lõige 1 punkt 3", "§ 3¹ lg 1 p 2¹",
+# "VÕS § 12 lg 1 punkt 3") into six pipe-separated fields:
+# paragraph|para_q|section|sec_q|point|point_q.
 # Pipe (not whitespace) keeps consecutive empty qualifiers from collapsing under
 # bash read. Fails closed (prints "|||||") on unsupported or malformed selectors.
 lawyer_parse_citation() {
@@ -424,15 +425,18 @@ lawyer_parse_citation() {
 import re, sys, unicodedata
 SUP_TO_ASCII = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
 SUP = r"[⁰¹²³⁴⁵⁶⁷⁸⁹]"
-SEC_KW = r"(?:lg\.[ \t]*|(?:lg|l[oõ]i(?:get?|ke(?:s|st|sse|le|l|lt|ks|ni|na|ta|ga)?))[ \t]+)"
-PT_KW = r"(?:p\.[ \t]*|(?:p|punkt(?:i(?:s|st|sse|le|l|lt|ks|ni|na|ta|ga)?)?)[ \t]+)"
+SELECTOR_WORD = r"(?:lg|l[oõ]i(?:g|k)[a-zõäöüšž]*|pp?|punkt[a-zõäöüšž]*|ap|alapunkt[a-zõäöüšž]*|lause[a-zõäöüšž]*)"
+ACT_PREFIX = rf"(?:(?!{SELECTOR_WORD} )[A-Za-zÕÄÖÜŠŽõäöüšž]{{2,}} +)?"
+SEC_KW = r"(?:lg\.?|l[oõ]i(?:get?|ke(?:s|st|sse|le|l|lt|ks|ni|na|ta|ga)?)) *"
+PT_KW = r"(?:p\.?|punkt(?:i(?:s|st|sse|le|l|lt|ks|ni|na|ta|ga)?)?) *"
 CITE_RE = re.compile(
-    rf"§[ \t]*([0-9]+)({SUP}*)"
-    rf"(?:[ \t]+{SEC_KW}([0-9]+)({SUP}*))?"
-    rf"(?:[ \t]+{PT_KW}([0-9]+)({SUP}*))?",
+    rf"{ACT_PREFIX}§ *([0-9]+)({SUP}*)"
+    rf"(?: +{SEC_KW}([0-9]+)({SUP}*))?"
+    rf"(?: +{PT_KW}([0-9]+)({SUP}*))?",
     re.IGNORECASE,
 )
-t = unicodedata.normalize("NFC", sys.stdin.read().strip(" \t"))
+raw = unicodedata.normalize("NFC", sys.stdin.read())
+t = "".join(" " if c == "\t" or unicodedata.category(c) == "Zs" else c for c in raw).strip(" ")
 m = CITE_RE.fullmatch(t)
 if not m:
     print("|||||")
