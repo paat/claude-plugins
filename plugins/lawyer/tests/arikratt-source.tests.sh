@@ -385,7 +385,9 @@ mcp_reset_logs() { : > "$mcp_root/calls.log"; : > "$mcp_root/curl.log"; }
 mcp_tok="$mcp_root/arikratt-oauth.json"
 printf '{"access_token":"syn-oauth-tok"}\n' > "$mcp_tok"
 mcp_run() {
+  mkdir -p "$mcp_root/empty-xdg"
   env -u EST_DATALAKE_API_KEY -u DATALAKE_URL -u ARIKRATT_API_KEY -u LAWYER_ARIKRATT_TOKEN_FILE -u LAWYER_SOURCE -u LAWYER_SKIP_INTEGRATION \
+    XDG_CONFIG_HOME="$mcp_root/empty-xdg" \
     PATH="$mcp_bin:$PATH" MCP_CALL_LOG="$mcp_root/calls.log" MCP_CURL_LOG="$mcp_root/curl.log" "$@"
 }
 

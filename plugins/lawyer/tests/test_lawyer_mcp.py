@@ -400,6 +400,137 @@ class TestAuthTransportAndProtocol(unittest.TestCase):
             self.assertNotIn("old-ref-secret", err)
             self.assertIn("--login", err)
 
+    def test_oauth_round1_fixes_port_state_lock_deadline_url_and_redaction(self) -> None:
+        # T-008: LOGIN_HINT references actual installed script path
+        self.assertIn(str(SCRIPT_PATH), lm.LOGIN_HINT)
+
+        # T-009: malformed port raises ClientError(EXIT_AUTH), not ValueError
+        for bad_url in ("https://arikratt.ee:abc/oauth/token", "https://arikratt.ee:99999/oauth/token"):
+            with self.assertRaises(lm.ClientError) as ctx:
+                lm._validate_arikratt_https_url(bad_url, "token_endpoint")
+            self.assertEqual(ctx.exception.code, lm.EXIT_AUTH)
+
+        # T-001: --callback-port parsing & validation
+        self.assertEqual(lm.parse_cli(["--login", "--no-browser", "--callback-port", "4567"]), ("__login__", {"open_browser": False, "callback_port": 4567}))
+        for bad_argv in (["--login", "--callback-port"], ["--login", "--callback-port", "0"], ["--login", "--callback-port", "70000"], ["--login", "--callback-port", "1", "--callback-port", "2"]):
+            rc, _, _ = _run(bad_argv)
+            self.assertEqual(rc, lm.EXIT_USAGE)
+
+        # T-002 + T-010: bad/non-ASCII state returns 400 and keeps waiting; exchange error redacts code & verifier
+        captured: dict[str, str] = {}
+
+        def _fake_oauth(method: str, url: str, body: bytes | None, headers: Any, timeout: float) -> Any:
+            if url.endswith(lm.OAUTH_PR_METADATA_PATH):
+                return lm.HttpResponse(200, "application/json", json.dumps({"resource": lm.MCP_RESOURCE, "authorization_servers": [lm.MCP_ORIGIN]}).encode())
+            if url.endswith(lm.OAUTH_AS_METADATA_PATH):
+                return lm.HttpResponse(
+                    200,
+                    "application/json",
+                    json.dumps(
+                        {
+                            "issuer": lm.MCP_ORIGIN,
+                            "code_challenge_methods_supported": ["S256"],
+                            "authorization_endpoint": f"{lm.MCP_ORIGIN}/oauth/authorize",
+                            "token_endpoint": f"{lm.MCP_ORIGIN}/oauth/token",
+                            "registration_endpoint": f"{lm.MCP_ORIGIN}/oauth/register",
+                        }
+                    ).encode(),
+                )
+            if url.endswith("/oauth/register"):
+                return lm.HttpResponse(201, "application/json", json.dumps({"client_id": "dyn-c2"}).encode())
+            if url.endswith("/oauth/token"):
+                form = urllib.parse.parse_qs((body or b"").decode("ascii"))
+                captured["code"] = form["code"][0]
+                captured["verifier"] = form["code_verifier"][0]
+                return lm.HttpResponse(400, "application/json", json.dumps({"error": f"bad {captured['code']} {captured['verifier']}"}).encode())
+            raise AssertionError(url)
+
+        def _bad_then_good_callback(auth_url: str) -> None:
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(auth_url).query)
+            base = q["redirect_uri"][0]
+            for qs in ("code=spoof&state=wrong", f"code=spoof&state={urllib.parse.quote('äöü')}"):
+                try:
+                    urllib.request.urlopen(f"{base}?{qs}", timeout=5)
+                    raise AssertionError("Expected HTTP 400")
+                except urllib.error.HTTPError as he:
+                    self.assertEqual(he.code, 400)
+            ok_url = f"{base}?code=real-code-xyz&state={urllib.parse.quote(q['state'][0])}&iss={urllib.parse.quote(lm.MCP_ORIGIN)}"
+            with urllib.request.urlopen(ok_url, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+
+        with tempfile.TemporaryDirectory() as td:
+            tok_path = Path(td) / "oauth.json"
+            rc, _, err = _run(
+                ["--login", "--no-browser"],
+                oauth_transport=_fake_oauth,
+                env={lm.TOKEN_FILE_ENV: str(tok_path)},
+                on_authorize_url=_bad_then_good_callback,
+            )
+            self.assertEqual(rc, lm.EXIT_AUTH)
+            self.assertIn("ssh -L", err)
+            self.assertNotIn("real-code-xyz", err)
+            self.assertNotIn(captured["verifier"], err)
+
+            # T-004: locked refresh reuses token written by another process; fails after logout; wraps OSError
+            tok_path.write_text(
+                json.dumps(
+                    {
+                        "issuer": lm.MCP_ORIGIN,
+                        "resource": lm.MCP_RESOURCE,
+                        "token_endpoint": f"{lm.MCP_ORIGIN}/oauth/token",
+                        "client_id": "c1",
+                        "access_token": "stale-tok",
+                        "refresh_token": "ref-1",
+                        "expires_at": 100,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            mgr = lm.OAuthTokenManager.from_file(str(tok_path), oauth_transport=_fake_oauth, wall_clock=lambda: 1000.0)
+            tok_path.write_text(
+                json.dumps(
+                    {
+                        "issuer": lm.MCP_ORIGIN,
+                        "resource": lm.MCP_RESOURCE,
+                        "token_endpoint": f"{lm.MCP_ORIGIN}/oauth/token",
+                        "client_id": "c1",
+                        "access_token": "winner-tok",
+                        "refresh_token": "ref-2",
+                        "expires_at": 9000,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(mgr.refresh(failed_token="stale-tok"), "winner-tok")
+            tok_path.unlink()
+            with self.assertRaises(lm.ClientError) as ctx:
+                mgr.refresh(failed_token="winner-tok")
+            self.assertEqual(ctx.exception.code, lm.EXIT_AUTH)
+            with mock.patch("os.replace", side_effect=OSError("read-only")):
+                with self.assertRaises(lm.ClientError) as ctx:
+                    lm._save_token_data(str(tok_path), {"ok": True})
+                self.assertEqual(ctx.exception.code, lm.EXIT_ERROR)
+
+            # T-006: refresh respects absolute pagination deadline
+            tok_path.write_text(
+                json.dumps(
+                    {
+                        "issuer": lm.MCP_ORIGIN,
+                        "resource": lm.MCP_RESOURCE,
+                        "token_endpoint": f"{lm.MCP_ORIGIN}/oauth/token",
+                        "client_id": "c1",
+                        "access_token": "exp-tok",
+                        "refresh_token": "ref-1",
+                        "expires_at": 100,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            mgr_dl = lm.OAuthTokenManager.from_file(str(tok_path), oauth_transport=_fake_oauth, wall_clock=lambda: 1000.0, clock=lambda: 50.0)
+            with self.assertRaises(lm.ClientError) as ctx:
+                mgr_dl.get_access_token(deadline=49.0)
+            self.assertEqual(ctx.exception.code, lm.EXIT_UNAVAILABLE)
+
     def test_https_post_mcp_headers_tls_and_bounds(self) -> None:
         fake_resp = mock.Mock(spec=http.client.HTTPResponse, status=200)
         fake_resp.read1.side_effect = [b'{"jsonrpc":"2.0","id":1,"result":{}}', b""]
