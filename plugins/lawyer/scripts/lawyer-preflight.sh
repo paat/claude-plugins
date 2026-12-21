@@ -31,7 +31,15 @@ if lawyer_is_mcp_source; then
   rm -f "$mcp_err_file"
   trap - EXIT
   if [ "$mcp_rc" -eq 5 ]; then
-    die "arikratt OAuth authentication required (${mcp_err:-run: python3 $LAWYER_MCP_CLIENT --login})"
+    printf -v quoted_mcp_client '%q' "$LAWYER_MCP_CLIENT"
+    login_hint="run: python3 ${quoted_mcp_client} --login"
+    if [ -z "$mcp_err" ]; then
+      die "arikratt OAuth authentication required (${login_hint})"
+    elif [[ "$mcp_err" == *"run: python3 "*" --login"* ]]; then
+      die "arikratt OAuth authentication required (${mcp_err})"
+    else
+      die "arikratt OAuth authentication required (${mcp_err}; ${login_hint})"
+    fi
   fi
   if [ "$mcp_rc" -ne 0 ] || ! printf '%s' "$mcp_out" | jq -e '.ok == true' >/dev/null 2>&1; then
     die "arikratt MCP search probe failed (${mcp_err:-exit $mcp_rc})"

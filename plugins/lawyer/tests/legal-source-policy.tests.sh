@@ -197,6 +197,17 @@ MD
   assert_file_contains "LSP66: agents/lawyer.md constrains inherited MCP tools to read-only legal/catalog set" "$agent" 'legal_evidence'
   assert_file_contains "LSP67: arikratt-legal.md documents changes rt_id server filter" "$ref" 'opt. `rt_id`'
   assert_file_contains "LSP68: arikratt-legal.md documents eu_citation offset/next_offset pagination" "$ref" 'opt. `offset`'
+
+  # --- T-003 / T-007: explicit datalake routing; acronym caveat stays in the reference ---
+  assert_file_contains "LSP69: SKILL resolves explicit LAWYER_SOURCE=datalake first for topic runs" "$skill" \
+    'Resolve explicit `LAWYER_SOURCE=datalake` first'
+  assert_file_contains "LSP70: SKILL uses /eurlex when LAWYER_SOURCE=datalake is explicitly requested" "$skill" \
+    'use `/eurlex` when `LAWYER_SOURCE=datalake` is explicitly requested'
+  skill_body=$(<"$skill")
+  assert_output_not_contains "LSP71: SKILL.md does not mention short acronyms" "$skill_body" 'short acronyms'
+  assert_output_not_contains "LSP72: SKILL.md does not mention bare acronyms" "$skill_body" 'bare acronyms'
+  assert_file_contains "LSP73: arikratt-legal.md retains eu_search misses short acronyms" "$ref" \
+    'eu_search` misses short acronyms'
 }
 
 test_legal_source_policy

@@ -110,33 +110,82 @@ def _validate_arikratt_https_url(url: str, label: str) -> str:
     return f"{path}?{u.query}" if u.query else path
 
 
+LOCK_POLL_INTERVAL = 0.05
+
+
+def _remaining_deadline(deadline: float, clock: Callable[[], float], message: str) -> float:
+    rem = deadline - clock()
+    if rem <= 0:
+        raise ClientError(EXIT_UNAVAILABLE, message)
+    return rem
+
+
+def _sync_socket_timeout(conn_obj: Any, resp_obj: Any, remaining: float) -> None:
+    candidates = [getattr(conn_obj, "sock", None)]
+    raw = getattr(getattr(resp_obj, "fp", None), "raw", None)
+    if raw is not None:
+        candidates.append(getattr(raw, "_sock", raw))
+    for sock in candidates:
+        if sock is not None and hasattr(sock, "settimeout"):
+            sock.settimeout(remaining)
+
+
 def https_oauth_request(
     method: str,
     url: str,
     body: bytes | None = None,
     headers: Mapping[str, str] | None = None,
     timeout: float = REQUEST_TIMEOUT,
+    *,
+    clock: Callable[[], float] = time.monotonic,
 ) -> HttpResponse:
     target = _validate_arikratt_https_url(url, "OAuth endpoint")
     if timeout <= 0:
         raise ClientError(EXIT_UNAVAILABLE, "OAuth request timeout exceeded")
+    deadline = clock() + timeout
     ctx = ssl.create_default_context()
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    conn = http.client.HTTPSConnection(MCP_HOST, MCP_PORT, timeout=timeout, context=ctx)
+    conn = http.client.HTTPSConnection(
+        MCP_HOST,
+        MCP_PORT,
+        timeout=_remaining_deadline(deadline, clock, "OAuth request timeout exceeded"),
+        context=ctx,
+    )
     req_headers = {"Host": MCP_HOST, "User-Agent": USER_AGENT, "Accept": "application/json"}
     if headers:
         req_headers.update(headers)
     resp = None
     try:
         conn.request(method, target, body=body, headers=req_headers)
+        _sync_socket_timeout(conn, None, _remaining_deadline(deadline, clock, "OAuth request timeout exceeded"))
         resp = conn.getresponse()
         read_fn = resp.read1 if hasattr(resp, "read1") else resp.read
         buf = bytearray()
         while len(buf) <= MAX_OAUTH_RESPONSE_BYTES:
+            try:
+                rem = _remaining_deadline(deadline, clock, "OAuth request timeout exceeded")
+            except ClientError:
+                # CPython keeps resp.length=None for Transfer-Encoding: chunked until
+                # the zero-length terminator is read. Allow one short read when bytes
+                # are already buffered so a completed chunked refresh body is returned.
+                if getattr(resp, "chunked", False) and buf:
+                    _sync_socket_timeout(conn, resp, 0.05)
+                    try:
+                        tail = read_fn(min(READ_CHUNK_BYTES, MAX_OAUTH_RESPONSE_BYTES + 1 - len(buf)))
+                    except (socket.timeout, TimeoutError, BlockingIOError, ssl.SSLWantReadError):
+                        raise ClientError(EXIT_UNAVAILABLE, "OAuth request timeout exceeded") from None
+                    if not tail:
+                        break
+                raise
+            _sync_socket_timeout(conn, resp, rem)
             chunk = read_fn(min(READ_CHUNK_BYTES, MAX_OAUTH_RESPONSE_BYTES + 1 - len(buf)))
             if not chunk:
                 break
             buf.extend(chunk)
+            # Complete Content-Length body is usable even if the last byte arrived
+            # after the deadline; do not re-check the deadline on this EOF.
+            if getattr(resp, "length", None) == 0:
+                break
         if len(buf) > MAX_OAUTH_RESPONSE_BYTES:
             raise ClientError(EXIT_ERROR, "OAuth response exceeded byte limit")
         return HttpResponse(resp.status, resp.getheader("Content-Type") or "", bytes(buf))
@@ -218,14 +267,37 @@ def _load_token_data(token_path: str) -> dict[str, Any]:
 
 
 @contextlib.contextmanager
-def _token_lock(token_path: str):
+def _token_lock(
+    token_path: str,
+    *,
+    deadline: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep_fn: Callable[[float], None] = time.sleep,
+):
     lock_path = f"{token_path}.lock"
     parent = os.path.dirname(os.path.abspath(lock_path))
     fd = None
     try:
         os.makedirs(parent, mode=0o700, exist_ok=True)
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        if deadline is None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        else:
+            while True:
+                if deadline - clock() <= 0:
+                    raise ClientError(EXIT_UNAVAILABLE, "total pagination timeout exceeded")
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    rem = deadline - clock()
+                    if rem <= 0:
+                        raise ClientError(EXIT_UNAVAILABLE, "total pagination timeout exceeded")
+                    sleep_fn(min(LOCK_POLL_INTERVAL, rem))
+    except ClientError:
+        if fd is not None:
+            os.close(fd)
+        raise
     except OSError as exc:
         if fd is not None:
             os.close(fd)
@@ -348,11 +420,14 @@ class OAuthTokenManager:
         return self._data["access_token"]
 
     def refresh(self, *, failed_token: str | None = None, deadline: float | None = None) -> str:
-        with _token_lock(self._path):
+        with _token_lock(self._path, deadline=deadline, clock=self._clock):
             latest = _load_token_data(self._path)
             if latest.get("access_token") != self._data.get("access_token") and not self._is_expiring(latest):
                 if failed_token is None or latest.get("access_token") != failed_token:
                     self._data = latest
+                    # Keep self._data updated for later calls, but refuse to start a new HTTP call past deadline.
+                    if deadline is not None and self._clock() > deadline:
+                        raise ClientError(EXIT_UNAVAILABLE, "total pagination timeout exceeded")
                     return latest["access_token"]
             self._data = latest
             refresh_token = self._data.get("refresh_token")
@@ -371,15 +446,23 @@ class OAuthTokenManager:
                     "resource": MCP_RESOURCE,
                 }
             ).encode("ascii")
-            resp = self._oauth_transport(
-                "POST",
-                token_endpoint,
-                form,
-                {"Content-Type": "application/x-www-form-urlencoded"},
-                timeout,
-            )
-            if deadline is not None and self._clock() > deadline:
-                raise ClientError(EXIT_UNAVAILABLE, "total pagination timeout exceeded")
+            if self._oauth_transport is https_oauth_request:
+                resp = self._oauth_transport(
+                    "POST",
+                    token_endpoint,
+                    form,
+                    {"Content-Type": "application/x-www-form-urlencoded"},
+                    timeout,
+                    clock=self._clock,
+                )
+            else:
+                resp = self._oauth_transport(
+                    "POST",
+                    token_endpoint,
+                    form,
+                    {"Content-Type": "application/x-www-form-urlencoded"},
+                    timeout,
+                )
             try:
                 payload = _parse_oauth_json(resp, "OAuth token refresh", self.secrets())
             except ClientError as exc:
@@ -395,6 +478,8 @@ class OAuthTokenManager:
             )
             _save_token_data(self._path, updated)
             self._data = updated
+            if deadline is not None and self._clock() > deadline:
+                raise ClientError(EXIT_UNAVAILABLE, "total pagination timeout exceeded")
             return updated["access_token"]
 
 
@@ -497,19 +582,26 @@ def oauth_login(
         if not _valid_token_str(client_id):
             raise ClientError(EXIT_AUTH, "OAuth client registration missing client_id")
 
-        auth_query = urllib.parse.urlencode(
-            {
-                "response_type": "code",
-                "client_id": client_id,
-                "redirect_uri": redirect_uri,
-                "scope": OAUTH_SCOPE,
-                "state": state,
-                "code_challenge": challenge,
-                "code_challenge_method": "S256",
-                "resource": MCP_RESOURCE,
-            }
+        auth_parts = urllib.parse.urlsplit(endpoints["authorization_endpoint"])
+        oauth_params = {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "scope": OAUTH_SCOPE,
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "resource": MCP_RESOURCE,
+        }
+        merged_query = [
+            (k, v)
+            for k, v in urllib.parse.parse_qsl(auth_parts.query, keep_blank_values=True)
+            if k not in oauth_params
+        ]
+        merged_query.extend(oauth_params.items())
+        auth_url = urllib.parse.urlunsplit(
+            auth_parts._replace(query=urllib.parse.urlencode(merged_query))
         )
-        auth_url = f"{endpoints['authorization_endpoint']}?{auth_query}"
         if auth_url_writer is not None:
             if not open_browser or callback_port != 0:
                 auth_url_writer(f"Using loopback callback {redirect_uri} (for a remote/host browser, forward with: ssh -L {port}:127.0.0.1:{port} <host>).\n")
@@ -709,25 +801,11 @@ def https_post_mcp(
         raise ClientError(EXIT_UNAVAILABLE, "request timeout exceeded")
     deadline = clock() + timeout
 
-    def _remaining() -> float:
-        rem = deadline - clock()
-        if rem <= 0:
-            raise ClientError(EXIT_UNAVAILABLE, "request timeout exceeded")
-        return rem
-
-    def _sync_timeout(conn_obj: Any, resp_obj: Any = None) -> None:
-        rem = _remaining()
-        candidates = [getattr(conn_obj, "sock", None)]
-        raw = getattr(getattr(resp_obj, "fp", None), "raw", None)
-        if raw is not None:
-            candidates.append(getattr(raw, "_sock", raw))
-        for sock in candidates:
-            if sock is not None and hasattr(sock, "settimeout"):
-                sock.settimeout(rem)
-
     ctx = ssl.create_default_context()
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    conn = http.client.HTTPSConnection(MCP_HOST, MCP_PORT, timeout=_remaining(), context=ctx)
+    conn = http.client.HTTPSConnection(
+        MCP_HOST, MCP_PORT, timeout=_remaining_deadline(deadline, clock, "request timeout exceeded"), context=ctx
+    )
     headers = {
         "Host": MCP_HOST, "Authorization": f"Bearer {api_key}", "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
         "Mcp-Method": MCP_METHOD, "Mcp-Name": MCP_TOOL_NAME, "Content-Type": "application/json",
@@ -736,17 +814,17 @@ def https_post_mcp(
     resp = None
     try:
         conn.request("POST", MCP_PATH, body=body, headers=headers)
-        _sync_timeout(conn)
+        _sync_socket_timeout(conn, None, _remaining_deadline(deadline, clock, "request timeout exceeded"))
         resp = conn.getresponse()
         read_fn = resp.read1 if hasattr(resp, "read1") else resp.read
         buf = bytearray()
         while len(buf) <= MAX_RESPONSE_BYTES:
-            _sync_timeout(conn, resp)
+            _sync_socket_timeout(conn, resp, _remaining_deadline(deadline, clock, "request timeout exceeded"))
             chunk = read_fn(min(READ_CHUNK_BYTES, MAX_RESPONSE_BYTES + 1 - len(buf)))
             if not chunk:
                 break
             buf.extend(chunk)
-        _remaining()
+        _remaining_deadline(deadline, clock, "request timeout exceeded")
         if len(buf) > MAX_RESPONSE_BYTES:
             raise ClientError(EXIT_ERROR, "MCP response exceeded byte limit")
         return HttpResponse(resp.status, resp.getheader("Content-Type") or "", bytes(buf))

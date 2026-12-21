@@ -53,7 +53,7 @@
     {
       "name": "lawyer",
       "description": "On-demand Estonian/EU legal risk analysis for SaaS projects via est-saas-datalake and primary sources, with a law registry that flags load-bearing provisions when they change",
-      "version": "0.2.1",
+      "version": "0.2.4",
       "author": {
         "name": "Andre Paat"
       },
