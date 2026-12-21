@@ -926,6 +926,32 @@ class TestAuthTransportAndProtocol(unittest.TestCase):
         fake_resp_timeout.close.assert_called_once()
         fake_conn_timeout.close.assert_called_once()
 
+        # isclosed() with unread Content-Length bytes is not a complete body.
+        now[0] = 0.0
+        truncated = b'{"access_token":"truncated"'
+
+        def closed_incomplete(_n: int) -> bytes:
+            now[0] = 50.0
+            return truncated
+
+        fake_resp_closed = mock.Mock(spec=http.client.HTTPResponse, status=200)
+        fake_resp_closed.read1.side_effect = closed_incomplete
+        fake_resp_closed.length = 50
+        fake_resp_closed.chunked = False
+        fake_resp_closed.isclosed.return_value = True
+        fake_resp_closed.fp = None
+        fake_resp_closed.getheader.return_value = "application/json"
+        fake_conn_closed = mock.Mock()
+        fake_conn_closed.sock = mock.Mock()
+        fake_conn_closed.getresponse.return_value = fake_resp_closed
+        with mock.patch("http.client.HTTPSConnection", return_value=fake_conn_closed):
+            with self.assertRaises(lm.ClientError) as ctx_closed:
+                lm.https_oauth_request("POST", f"{lm.MCP_ORIGIN}/oauth/token", b"grant", timeout=1.0, clock=fake_clock)
+        self.assertEqual(ctx_closed.exception.code, lm.EXIT_UNAVAILABLE)
+        self.assertEqual(ctx_closed.exception.message, "OAuth request timeout exceeded")
+        fake_resp_closed.close.assert_called_once()
+        fake_conn_closed.close.assert_called_once()
+
     def test_https_post_mcp_headers_tls_and_bounds(self) -> None:
         fake_resp = mock.Mock(spec=http.client.HTTPResponse, status=200)
         fake_resp.read1.side_effect = [b'{"jsonrpc":"2.0","id":1,"result":{}}', b""]

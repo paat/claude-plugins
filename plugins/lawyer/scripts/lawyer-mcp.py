@@ -182,9 +182,9 @@ def https_oauth_request(
             if not chunk:
                 break
             buf.extend(chunk)
-            # Complete Content-Length or closed body is usable even if the last byte arrived
+            # Complete Content-Length body is usable even if the last byte arrived
             # after the deadline; do not re-check the deadline on this EOF.
-            if getattr(resp, "length", None) == 0 or (hasattr(resp, "isclosed") and resp.isclosed() is True):
+            if getattr(resp, "length", None) == 0:
                 break
         if len(buf) > MAX_OAUTH_RESPONSE_BYTES:
             raise ClientError(EXIT_ERROR, "OAuth response exceeded byte limit")

@@ -1270,4 +1270,13 @@ mcp_login_count=$(printf '%s' "$mcp_out" | grep -o -- '--login' | wc -l | tr -d 
 assert_equals "MCP49: --login is not duplicated when stderr already includes it" "$mcp_login_count" "1"
 assert_output_contains "MCP50: original --login hint is preserved" "$mcp_out" "python3 foo --login"
 
+# A --login substring that is not a runnable "run: python3 … --login" hint is kept and the real hint is appended.
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt LAWYER_ARIKRATT_TOKEN_FILE="$mcp_tok" \
+  MCP_FORCE_RC=5 MCP_FORCE_STDERR="HTTP 401; header --login rejected" \
+  bash "$mcp_scripts/lawyer-preflight.sh" 2>&1) || mcp_ec=$?
+assert_exit_code "MCP51: non-runnable --login substring preflight exits 2" "$mcp_ec" 2
+assert_output_contains "MCP52: non-runnable --login stderr is preserved" "$mcp_out" "HTTP 401; header --login rejected"
+assert_output_contains "MCP53: non-runnable --login stderr still appends shell-quoted --login" "$mcp_out" "python3 ${mcp_quoted} --login"
+
 rm -rf "$mcp_root"

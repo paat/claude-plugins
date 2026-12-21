@@ -35,7 +35,7 @@ if lawyer_is_mcp_source; then
     login_hint="run: python3 ${quoted_mcp_client} --login"
     if [ -z "$mcp_err" ]; then
       die "arikratt OAuth authentication required (${login_hint})"
-    elif [[ "$mcp_err" == *"--login"* ]]; then
+    elif [[ "$mcp_err" == *"run: python3 "*" --login"* ]]; then
       die "arikratt OAuth authentication required (${mcp_err})"
     else
       die "arikratt OAuth authentication required (${mcp_err}; ${login_hint})"
