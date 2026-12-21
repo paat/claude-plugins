@@ -39,7 +39,7 @@ if not tok_path or not os.path.isfile(tok_path):
     sys.exit(5)
 
 if os.environ.get("MCP_FORCE_RC"):
-    print("forced failure", file=sys.stderr)
+    print(os.environ.get("MCP_FORCE_STDERR", "forced failure"), file=sys.stderr)
     sys.exit(int(os.environ["MCP_FORCE_RC"]))
 
 argv = sys.argv[1:]
@@ -428,14 +428,14 @@ assert_exit_code "MCP9: default unset LAWYER_SOURCE succeeds via arikratt OAuth 
 assert_output_contains "MCP10: preflight reports arikratt OAuth MCP" "$mcp_out" "lawyer preflight: ok (arikratt OAuth MCP)"
 assert_output_contains "MCP11: preflight invokes --self-test" "$(cat "$mcp_root/calls.log")" "--self-test"
 assert_equals "MCP12: preflight makes zero curl calls" "$(wc -l < "$mcp_root/curl.log" | tr -d ' ')" "0"
-assert_output_not_contains "MCP13: preflight never prints ARIKRATT_API_KEY" "$mcp_out" "syn-arikratt-secret"
-assert_output_not_contains "MCP13b: preflight never passes ARIKRATT_API_KEY in argv" "$(cat "$mcp_root/calls.log")" "syn-arikratt-secret"
+assert_output_not_contains "MCP13: preflight never prints OAuth access_token" "$mcp_out" "syn-oauth-tok"
+assert_output_not_contains "MCP13b: preflight never passes OAuth access_token in argv" "$(cat "$mcp_root/calls.log")" "syn-oauth-tok"
 
 mcp_reset_logs; mcp_ec=0
 mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt LAWYER_ARIKRATT_TOKEN_FILE="$mcp_tok" MCP_FORCE_RC=3 bash "$mcp_scripts/lawyer-preflight.sh" 2>&1) || mcp_ec=$?
 assert_exit_code "MCP14: preflight fails when MCP probe fails" "$mcp_ec" 2
 assert_equals "MCP15: failed MCP preflight never falls back to curl" "$(wc -l < "$mcp_root/curl.log" | tr -d ' ')" "0"
-assert_output_not_contains "MCP16: failed preflight never prints key" "$mcp_out" "syn-arikratt-secret"
+assert_output_not_contains "MCP16: failed preflight never prints OAuth access_token" "$mcp_out" "syn-oauth-tok"
 
 # 3. Register (with superscripts + real MCP valid_from/redaction_id) + ack + fixplan-collect
 mcp_reset_logs; mcp_ec=0
@@ -448,7 +448,7 @@ assert_json_field "MCP18b: register stores actual MCP valid_from in redaktsioon_
 assert_json_field "MCP18c: register stores actual MCP redaction_id in redaktsioon_id" "$mcp_proj/.startup/law-registry.json" '.entries["test-law"].redaktsioon_id' "12345099"
 assert_output_contains "MCP19: register invokes direct act action" "$(cat "$mcp_root/calls.log")" "act act_id=42"
 assert_output_contains "MCP19b: register invokes direct citation with preserved superscripts" "$(cat "$mcp_root/calls.log")" "citation act_id=42 paragraph=1¹ section=2² point=3³"
-assert_output_not_contains "MCP19c: register never passes ARIKRATT_API_KEY in argv" "$(cat "$mcp_root/calls.log")" "syn-reg-key"
+assert_output_not_contains "MCP19c: register never passes OAuth access_token in argv" "$(cat "$mcp_root/calls.log")" "syn-oauth-tok"
 assert_equals "MCP20: register makes zero curl calls" "$(wc -l < "$mcp_root/curl.log" | tr -d ' ')" "0"
 
 # 3b. Null text on verified-invalid (repealed) vs unknown lifecycle (no fabricated evidence)
@@ -532,7 +532,7 @@ assert_exit_code "MCP25b: fixplan-collect completes when MCP impact fails" "$mcp
 assert_json_field "MCP25c: failed MCP impact is null (not silent {})" "$mcp_fp_tmp/test-law.json" '.impact' "null"
 assert_output_contains "MCP25d: failed MCP impact records impact_error" "$(jq -r '.impact_error' "$mcp_fp_tmp/test-law.json")" "impact service unavailable"
 assert_output_contains "MCP25e: failed MCP impact emits WARNING gap" "$mcp_out" "WARNING: test-law: MCP impact unavailable"
-assert_output_not_contains "MCP25f: failed MCP impact never leaks key" "$mcp_out" "syn-fp-secret"
+assert_output_not_contains "MCP25f: failed MCP impact never leaks OAuth access_token" "$mcp_out" "syn-oauth-tok"
 
 # Impact status=unknown on MCP reports gap while keeping payload
 mcp_reset_logs; mcp_ec=0
@@ -658,7 +658,7 @@ assert_exit_code "MCP33b: first-time 90d paginated feed exits 1" "$mcp_ec" 1
 assert_json_field "MCP33c: first-time 90d paginated feed keeps cursor null" "$mcp_proj/.startup/law-registry.json" '.last_feed_check_at' "null"
 assert_output_contains "MCP33d: first-time 90d paginated feed gives actionable message" "$mcp_out" "initial 90-day lookback"
 assert_output_contains "MCP33e: first-time 90d paginated feed reports next_offset" "$mcp_out" "next_offset=5000"
-assert_output_not_contains "MCP33f: first-time 90d paginated feed never leaks key" "$mcp_out" "syn-chk-secret"
+assert_output_not_contains "MCP33f: first-time 90d paginated feed never leaks OAuth access_token" "$mcp_out" "syn-oauth-tok"
 
 # 4e. Check distinguishes null-text verified-invalid (repealed -> lifecycle flag) vs unknown (incomplete, no lifecycle flag)
 jq '.last_feed_check_at = "2026-12-15T12:30:00Z" | .entries["test-law"].needs_review = false | .entries["test-law"].change = null' \
@@ -1225,7 +1225,7 @@ rm -f "$mcp_proj/.startup/laws/legacy-alias.txt" "$mcp_proj/.startup/laws/a-lega
 # 5. test-integration.sh in LAWYER_SOURCE=arikratt mode (skip without key, live path with fake MCP)
 mcp_reset_logs; mcp_ec=0
 mcp_out=$(mcp_run LAWYER_SOURCE=arikratt bash "$mcp_tests/test-integration.sh" 2>&1) || mcp_ec=$?
-assert_exit_code "MCP34: test-integration skips cleanly without ARIKRATT_API_KEY" "$mcp_ec" 0
+assert_exit_code "MCP34: test-integration skips cleanly without OAuth token" "$mcp_ec" 0
 assert_output_contains "MCP35: test-integration prints SKIP for arikratt" "$mcp_out" "SKIP: test-integration"
 
 mcp_reset_logs; mcp_ec=0
@@ -1234,7 +1234,40 @@ assert_exit_code "MCP36: test-integration passes in arikratt mode" "$mcp_ec" 0
 assert_output_contains "MCP37: test-integration reports arikratt MCP pass" "$mcp_out" "PASS: test-integration (arikratt MCP)"
 assert_output_contains "MCP38: test-integration exercises direct eu_citation action" "$(cat "$mcp_root/calls.log")" "eu_citation celex=32016R0679 article=6 language=EN"
 assert_equals "MCP39: test-integration in arikratt mode makes zero curl calls" "$(wc -l < "$mcp_root/curl.log" | tr -d ' ')" "0"
-assert_output_not_contains "MCP40: test-integration never prints ARIKRATT_API_KEY" "$mcp_out" "syn-int-secret"
-assert_output_not_contains "MCP40b: test-integration never passes ARIKRATT_API_KEY in argv" "$(cat "$mcp_root/calls.log")" "syn-int-secret"
+assert_output_not_contains "MCP40: test-integration never prints OAuth access_token" "$mcp_out" "syn-oauth-tok"
+assert_output_not_contains "MCP40b: test-integration never passes OAuth access_token in argv" "$(cat "$mcp_root/calls.log")" "syn-oauth-tok"
+
+# T-006: rc=5 keeps MCP stderr and appends a shell-quoted --login hint once.
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt LAWYER_ARIKRATT_TOKEN_FILE="$mcp_tok" \
+  MCP_FORCE_RC=5 MCP_FORCE_STDERR="MCP HTTP 401" \
+  bash "$mcp_scripts/lawyer-preflight.sh" 2>&1) || mcp_ec=$?
+assert_exit_code "MCP41: OAuth HTTP 401 preflight exits 2" "$mcp_ec" 2
+assert_output_contains "MCP42: OAuth HTTP 401 preflight keeps MCP stderr" "$mcp_out" "MCP HTTP 401"
+printf -v mcp_quoted '%q' "$mcp_scripts/lawyer-mcp.py"
+assert_output_contains "MCP43: OAuth HTTP 401 preflight appends shell-quoted --login" "$mcp_out" "python3 ${mcp_quoted} --login"
+
+mcp_space="$mcp_root/dir with space"
+mkdir -p "$mcp_space/scripts"
+cp "$PLUGIN_ROOT"/scripts/*.sh "$mcp_space/scripts/"
+cp "$mcp_scripts/lawyer-mcp.py" "$mcp_space/scripts/lawyer-mcp.py"
+chmod +x "$mcp_space/scripts/lawyer-mcp.py"
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt LAWYER_ARIKRATT_TOKEN_FILE="$mcp_tok" \
+  MCP_FORCE_RC=5 MCP_FORCE_STDERR="MCP HTTP 401" \
+  bash "$mcp_space/scripts/lawyer-preflight.sh" 2>&1) || mcp_ec=$?
+assert_exit_code "MCP44: spaced MCP client path preflight exits 2" "$mcp_ec" 2
+assert_output_contains "MCP45: spaced path preflight keeps MCP HTTP 401" "$mcp_out" "MCP HTTP 401"
+printf -v mcp_space_quoted '%q' "$mcp_space/scripts/lawyer-mcp.py"
+assert_output_contains "MCP46: spaced path --login command is shell-quoted" "$mcp_out" "python3 ${mcp_space_quoted} --login"
+
+mcp_reset_logs; mcp_ec=0
+mcp_out=$(cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt LAWYER_ARIKRATT_TOKEN_FILE="$mcp_tok" \
+  MCP_FORCE_RC=5 MCP_FORCE_STDERR="token invalid; run: python3 foo --login" \
+  bash "$mcp_scripts/lawyer-preflight.sh" 2>&1) || mcp_ec=$?
+assert_exit_code "MCP48: stderr that already contains --login exits 2" "$mcp_ec" 2
+mcp_login_count=$(printf '%s' "$mcp_out" | grep -o -- '--login' | wc -l | tr -d ' ')
+assert_equals "MCP49: --login is not duplicated when stderr already includes it" "$mcp_login_count" "1"
+assert_output_contains "MCP50: original --login hint is preserved" "$mcp_out" "python3 foo --login"
 
 rm -rf "$mcp_root"

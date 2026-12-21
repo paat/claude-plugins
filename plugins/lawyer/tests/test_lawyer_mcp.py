@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import http.client
 import importlib.util
 import io
@@ -530,6 +531,294 @@ class TestAuthTransportAndProtocol(unittest.TestCase):
             with self.assertRaises(lm.ClientError) as ctx:
                 mgr_dl.get_access_token(deadline=49.0)
             self.assertEqual(ctx.exception.code, lm.EXIT_UNAVAILABLE)
+
+    def test_refresh_persists_rotated_tokens_before_deadline(self) -> None:
+        # T-001: a refresh that finishes after the pagination deadline must still
+        # persist rotated credentials before raising EXIT_UNAVAILABLE.
+        now = {"v": 0.0}
+        seen = {"called": False}
+
+        def clock() -> float:
+            return now["v"]
+
+        def transport(method: str, url: str, body: bytes | None, headers: Any, timeout: float) -> Any:
+            seen["called"] = True
+            self.assertEqual(method, "POST")
+            now["v"] = 100.0
+            return lm.HttpResponse(
+                200,
+                "application/json",
+                json.dumps(
+                    {"access_token": "rotated-access", "refresh_token": "rotated-refresh", "expires_in": 3600}
+                ).encode(),
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            tok_path = Path(td) / "oauth.json"
+            tok_path.write_text(
+                json.dumps(
+                    {
+                        "issuer": lm.MCP_ORIGIN,
+                        "resource": lm.MCP_RESOURCE,
+                        "token_endpoint": f"{lm.MCP_ORIGIN}/oauth/token",
+                        "client_id": "c1",
+                        "access_token": "old-access",
+                        "refresh_token": "old-refresh",
+                        "expires_at": 100,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            mgr = lm.OAuthTokenManager.from_file(
+                str(tok_path), oauth_transport=transport, wall_clock=lambda: 1000.0, clock=clock
+            )
+            with self.assertRaises(lm.ClientError) as ctx:
+                mgr.refresh(deadline=5.0)
+            self.assertTrue(seen["called"])
+            self.assertEqual(ctx.exception.code, lm.EXIT_UNAVAILABLE)
+            self.assertEqual(ctx.exception.message, "total pagination timeout exceeded")
+            saved = json.loads(tok_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["access_token"], "rotated-access")
+            self.assertEqual(saved["refresh_token"], "rotated-refresh")
+            self.assertIn("rotated-access", mgr.secrets())
+            self.assertIn("rotated-refresh", mgr.secrets())
+
+            # Lock-reuse fast path still records the other process's token, then
+            # raises when the clock is already past the deadline.
+            now["v"] = 0.0
+            calls = {"n": 0}
+
+            def stepped_clock() -> float:
+                calls["n"] += 1
+                return 0.0 if calls["n"] == 1 else 100.0
+
+            tok_path.write_text(
+                json.dumps(
+                    {
+                        "issuer": lm.MCP_ORIGIN,
+                        "resource": lm.MCP_RESOURCE,
+                        "token_endpoint": f"{lm.MCP_ORIGIN}/oauth/token",
+                        "client_id": "c1",
+                        "access_token": "old-access",
+                        "refresh_token": "old-refresh",
+                        "expires_at": 100,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            mgr2 = lm.OAuthTokenManager.from_file(
+                str(tok_path), oauth_transport=transport, wall_clock=lambda: 1000.0, clock=stepped_clock
+            )
+            winner = {
+                "issuer": lm.MCP_ORIGIN,
+                "resource": lm.MCP_RESOURCE,
+                "token_endpoint": f"{lm.MCP_ORIGIN}/oauth/token",
+                "client_id": "c1",
+                "access_token": "winner-access",
+                "refresh_token": "winner-refresh",
+                "expires_at": 9000,
+            }
+            tok_path.write_text(json.dumps(winner), encoding="utf-8")
+            seen["called"] = False
+            with self.assertRaises(lm.ClientError) as ctx2:
+                mgr2.refresh(deadline=5.0)
+            self.assertFalse(seen["called"])
+            self.assertEqual(ctx2.exception.code, lm.EXIT_UNAVAILABLE)
+            self.assertEqual(ctx2.exception.message, "total pagination timeout exceeded")
+            self.assertEqual(json.loads(tok_path.read_text(encoding="utf-8"))["access_token"], "winner-access")
+            self.assertIn("winner-access", mgr2.secrets())
+            self.assertIn("winner-refresh", mgr2.secrets())
+
+    def test_oauth_login_merges_existing_authorization_query(self) -> None:
+        # T-002: authorization_endpoint query params are merged, not double-question-marked.
+        captured: dict[str, str] = {}
+
+        def _fake_oauth(method: str, url: str, body: bytes | None, headers: Any, timeout: float) -> Any:
+            if url.endswith(lm.OAUTH_PR_METADATA_PATH):
+                return lm.HttpResponse(
+                    200,
+                    "application/json",
+                    json.dumps({"resource": lm.MCP_RESOURCE, "authorization_servers": [lm.MCP_ORIGIN]}).encode(),
+                )
+            if url.endswith(lm.OAUTH_AS_METADATA_PATH):
+                return lm.HttpResponse(
+                    200,
+                    "application/json",
+                    json.dumps(
+                        {
+                            "issuer": lm.MCP_ORIGIN,
+                            "code_challenge_methods_supported": ["S256"],
+                            "authorization_endpoint": f"{lm.MCP_ORIGIN}/oauth/authorize?tenant=ee&client_id=shadowed&flag=",
+                            "token_endpoint": f"{lm.MCP_ORIGIN}/oauth/token",
+                            "registration_endpoint": f"{lm.MCP_ORIGIN}/oauth/register",
+                        }
+                    ).encode(),
+                )
+            if url.endswith("/oauth/register"):
+                return lm.HttpResponse(201, "application/json", json.dumps({"client_id": "registered-client"}).encode())
+            if url.endswith("/oauth/token"):
+                return lm.HttpResponse(
+                    200,
+                    "application/json",
+                    json.dumps({"access_token": "login-access", "refresh_token": "login-refresh", "expires_in": 3600}).encode(),
+                )
+            raise AssertionError(url)
+
+        def _finish(auth_url: str) -> None:
+            captured["url"] = auth_url
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(auth_url).query, keep_blank_values=True)
+            base = q["redirect_uri"][0]
+            ok_url = f"{base}?code=real-code&state={urllib.parse.quote(q['state'][0])}"
+            with urllib.request.urlopen(ok_url, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+
+        with tempfile.TemporaryDirectory() as td:
+            tok_path = Path(td) / "oauth.json"
+            rc, _, err = _run(
+                ["--login", "--no-browser"],
+                oauth_transport=_fake_oauth,
+                env={lm.TOKEN_FILE_ENV: str(tok_path)},
+                on_authorize_url=_finish,
+            )
+            self.assertEqual(rc, 0, err)
+        auth_url = captured["url"]
+        self.assertEqual(auth_url.count("?"), 1)
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(auth_url).query, keep_blank_values=True)
+        self.assertEqual(query["tenant"], ["ee"])
+        self.assertEqual(query["flag"], [""])
+        self.assertEqual(query["client_id"], ["registered-client"])
+        self.assertNotIn("shadowed", auth_url)
+        self.assertIn("code_challenge", query)
+        self.assertIn("state", query)
+        self.assertEqual(query["code_challenge_method"], ["S256"])
+        self.assertEqual(query["response_type"], ["code"])
+        self.assertEqual(query["resource"], [lm.MCP_RESOURCE])
+        self.assertEqual(query["scope"], [lm.OAUTH_SCOPE])
+
+    def test_token_lock_deadline_does_not_wrap_or_leak_fd(self) -> None:
+        # T-004: a held exclusive flock must surface EXIT_UNAVAILABLE, not EXIT_ERROR, and close the waiter fd.
+        def _fds() -> set[str]:
+            return set(os.listdir("/proc/self/fd"))
+
+        with tempfile.TemporaryDirectory() as td:
+            tok_path = Path(td) / "oauth.json"
+            tok_path.write_text(
+                json.dumps(
+                    {
+                        "issuer": lm.MCP_ORIGIN,
+                        "resource": lm.MCP_RESOURCE,
+                        "token_endpoint": f"{lm.MCP_ORIGIN}/oauth/token",
+                        "client_id": "c1",
+                        "access_token": "old-access",
+                        "refresh_token": "old-refresh",
+                        "expires_at": 100,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            lock_path = f"{tok_path}.lock"
+            holder = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            try:
+                now = {"v": 0.0}
+                sleeps: list[float] = []
+
+                def clock() -> float:
+                    return now["v"]
+
+                def sleep_fn(dt: float) -> None:
+                    sleeps.append(dt)
+                    now["v"] += dt
+
+                before = _fds()
+                with self.assertRaises(lm.ClientError) as ctx:
+                    with lm._token_lock(str(tok_path), deadline=0.12, clock=clock, sleep_fn=sleep_fn):
+                        raise AssertionError("lock should not be acquired")
+                after = _fds()
+                self.assertEqual(ctx.exception.code, lm.EXIT_UNAVAILABLE)
+                self.assertEqual(ctx.exception.message, "total pagination timeout exceeded")
+                self.assertNotEqual(ctx.exception.code, lm.EXIT_ERROR)
+                self.assertLess(sum(sleeps), 1.0)
+                self.assertTrue(sleeps)
+                self.assertEqual(before, after)
+
+                mgr = lm.OAuthTokenManager.from_file(
+                    str(tok_path),
+                    oauth_transport=lambda *a, **k: (_ for _ in ()).throw(AssertionError("transport must not run")),
+                    wall_clock=lambda: 1000.0,
+                )
+                before_refresh = _fds()
+                t0 = time.monotonic()
+                with self.assertRaises(lm.ClientError) as ctx2:
+                    mgr.refresh(deadline=time.monotonic() + 0.2)
+                elapsed = time.monotonic() - t0
+                after_refresh = _fds()
+                self.assertEqual(ctx2.exception.code, lm.EXIT_UNAVAILABLE)
+                self.assertEqual(ctx2.exception.message, "total pagination timeout exceeded")
+                self.assertNotEqual(ctx2.exception.code, lm.EXIT_ERROR)
+                self.assertLess(elapsed, 2.0)
+                self.assertEqual(before_refresh, after_refresh)
+            finally:
+                fcntl.flock(holder, fcntl.LOCK_UN)
+                os.close(holder)
+
+    def test_https_oauth_request_bounds_slow_stream_and_keeps_complete_body(self) -> None:
+        # T-004: trickling reads shrink the socket timeout and abort; a Content-Length
+        # body that finishes on the chunk which crosses the deadline is returned intact.
+        now = [0.0]
+        timeouts_set: list[float] = []
+
+        def fake_clock() -> float:
+            return now[0]
+
+        def slow_read1(_n: int) -> bytes:
+            now[0] += 0.4
+            return b"x"
+
+        fake_sock = mock.Mock()
+        fake_sock.settimeout.side_effect = lambda t: timeouts_set.append(round(t, 3))
+        fake_resp = mock.Mock(spec=http.client.HTTPResponse, status=200)
+        fake_resp.read1.side_effect = slow_read1
+        fake_resp.length = 100
+        fake_resp.fp = None
+        fake_resp.getheader.return_value = "application/json"
+        fake_conn = mock.Mock()
+        fake_conn.sock = fake_sock
+        fake_conn.getresponse.return_value = fake_resp
+
+        with mock.patch("http.client.HTTPSConnection", return_value=fake_conn):
+            with self.assertRaises(lm.ClientError) as ctx:
+                lm.https_oauth_request("GET", f"{lm.MCP_ORIGIN}/oauth/token", timeout=1.0, clock=fake_clock)
+        self.assertEqual(ctx.exception.code, lm.EXIT_UNAVAILABLE)
+        self.assertEqual(ctx.exception.message, "OAuth request timeout exceeded")
+        self.assertGreaterEqual(len(timeouts_set), 3)
+        self.assertTrue(all(a >= b for a, b in zip(timeouts_set, timeouts_set[1:])), timeouts_set)
+        self.assertLess(timeouts_set[-1], timeouts_set[0])
+        fake_resp.close.assert_called_once()
+        fake_conn.close.assert_called_once()
+
+        now[0] = 0.0
+        body = b'{"access_token":"rotated-access","refresh_token":"rotated-refresh"}'
+
+        def completing_read(_n: int) -> bytes:
+            now[0] = 50.0
+            fake_resp2.length = 0
+            return body
+
+        fake_resp2 = mock.Mock(spec=http.client.HTTPResponse, status=200)
+        fake_resp2.read1.side_effect = completing_read
+        fake_resp2.length = len(body)
+        fake_resp2.fp = None
+        fake_resp2.getheader.return_value = "application/json"
+        fake_conn2 = mock.Mock()
+        fake_conn2.sock = mock.Mock()
+        fake_conn2.getresponse.return_value = fake_resp2
+        with mock.patch("http.client.HTTPSConnection", return_value=fake_conn2):
+            got = lm.https_oauth_request("POST", f"{lm.MCP_ORIGIN}/oauth/token", b"grant", timeout=1.0, clock=fake_clock)
+        self.assertEqual(got.status, 200)
+        self.assertEqual(got.body, body)
+        fake_resp2.close.assert_called_once()
+        fake_conn2.close.assert_called_once()
 
     def test_https_post_mcp_headers_tls_and_bounds(self) -> None:
         fake_resp = mock.Mock(spec=http.client.HTTPResponse, status=200)
