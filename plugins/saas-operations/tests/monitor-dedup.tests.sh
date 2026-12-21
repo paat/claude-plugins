@@ -67,6 +67,20 @@ test_monitor_dedup() {
   assert_file_not_contains "W6: no create" "$L" "issue create"
   assert_file_not_contains "W6: no comment" "$L" "issue comment"
 
+  # W6b: huge already-seen finding must not SIGPIPE (141) the skip path and drop later findings (#817)
+  workdir=$(make_workdir); make_mock_gh "$workdir"; state="$workdir/state.json"; L="$workdir/gh.log"
+  printf '%s\n' '{"version":1,"last_run_at":null,"patterns":{"probe:repeat":{"gh_issue":1,"sessions":[""]}}}' > "$state"
+  cp "$state" "$workdir/orig.json"
+  jq -nc '{pattern_key:"probe:repeat",severity:"high",entity:null,title:"probe",body:("x"*131072)}, {pattern_key:"probe:later",severity:"high",entity:null,title:"later",body:"x"}' > "$workdir/f.jsonl"
+  ec=0; output=$(cd "$workdir" && PATH="$workdir/bin:$PATH" GH_CALLS_LOG="$L" \
+    bash "$script" commit --state "$state" --repo dry/run --dry-run < "$workdir/f.jsonl" 2>"$workdir/err.log") || ec=$?
+  assert_exit_code "W6b: large skip then later finding exits 0" "$ec" 0
+  assert_equals "W6b: line 1 skip" "$(sed -n '1p' <<< "$output")" '{"action":"skip","pattern_key":"probe:repeat","entity":"","issue":1}'
+  assert_equals "W6b: line 2 create" "$(sed -n '2p' <<< "$output")" '{"action":"create","pattern_key":"probe:later","entity":"","issue":null}'
+  assert_equals "W6b: two stdout lines" "$(printf '%s\n' "$output" | wc -l | tr -d ' ')" "2"
+  assert_equals "W6b: state unchanged" "$(cat "$state")" "$(cat "$workdir/orig.json")"
+  assert_file_not_exists "W6b: no gh calls" "$L"
+
   # W7: known pattern, NEW entity → COMMENT; entity appended (sessions length 2)
   workdir=$(make_workdir); make_mock_gh "$workdir"; state="$workdir/state.json"; L="$workdir/gh.log"
   printf '{"version":1,"last_run_at":null,"patterns":{"pipeline:err:categorize":{"gh_issue":142,"sessions":["S-1"],"first_seen":"2026-06-19T00:00:00Z","last_seen":"2026-06-19T00:00:00Z"}}}' > "$state"

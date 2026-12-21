@@ -207,7 +207,7 @@ cmd_commit() {
       issue="$(printf '%s' "$state" | jq -r --arg k "$pk" '.patterns[$k].gh_issue')"
       seen="$(printf '%s' "$state" | jq -r --arg k "$pk" --arg e "$ent" '(.patterns[$k].sessions // [])|index($e)|tostring')"
       if [ "$seen" != "null" ]; then
-        printf '%s' "$f" | jq -nc --arg pk "$pk" --arg e "$ent" --argjson i "$issue" '{action:"skip",pattern_key:$pk,entity:$e,issue:$i}'
+        jq -nc --arg pk "$pk" --arg e "$ent" --argjson i "$issue" '{action:"skip",pattern_key:$pk,entity:$e,issue:$i}'
         continue
       fi
       if _gh issue comment "$issue" --body "Recurrence ($(_now_iso)): $summary"; then
