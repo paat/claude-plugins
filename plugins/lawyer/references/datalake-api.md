@@ -142,8 +142,16 @@ Full paths under `/companies/`:
 - `GET /licenses/company/{registry_code}` (alias path also under companies)
 - `GET /tax-debt/company/{registry_code}`
 - `GET /announcements/company/{registry_code}` — optional `category`
-- Sanctions use `/v1` (not `/api/v1`): `GET /v1/sanctions/company/{registry_code}`,
-  `GET /v1/sanctions/screen`
+- Sanctions use `/v1` (outside `/api/v1`) and require a pro or admin API key:
+  - `GET /v1/sanctions/official/screen?name=...` — required `name` (URL-encode).
+  - `GET /v1/sanctions/official/company/{registry_code}` — read-only lookup
+    (`POST` on this company path persists; never use `POST` for lookup).
+  - Former OpenSanctions routes are retired (410 after auth); never retry or
+    fall back to them.
+  - 401/403/503 (denied/unavailable) means unavailable, never clearance; zero
+    matches never establish clearance. Check response `sources`, `coverage_note`
+    (no direct UN list; conditional EE/LV national feeds exclude natural-person
+    screening), company notices, and per-match `binding_in_ee` where relevant.
 
 ## Economic context
 
