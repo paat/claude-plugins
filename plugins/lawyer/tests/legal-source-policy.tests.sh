@@ -291,6 +291,29 @@ MD
     'third-party failures' '`feedback_id`' '`status == "received"`'; do
     assert_file_contains "LSP92: ref documents submit_feedback contract term $fb_term" "$ref" "$fb_term"
   done
+
+  # T-006: resolver lifecycle taxonomy (explicit expired vs terminal repealed/superseded vs unknown/unavailable)
+  for tax_term in 'explicit `status == "expired"`' '`text_status == "withheld_expired"`' \
+    'terminal `repealed`/`superseded`' '`in_force != true` alone never proves expiration' \
+    'non-terminal `status == "valid"` with `in_force == false`' 'absent `in_force`/lifecycle fields' \
+    'contradictory status/flags; never `verified`'; do
+    assert_file_contains "LSP93: ref clarifies resolver lifecycle mapping ($tax_term)" "$ref" "$tax_term"
+  done
+  local resolver_states
+  resolver_states=$(awk '/^\- \*\*Resolver must not conflate\*\*:/{f=1;next} f && /^  - `/{print} f && !/^  - `/{exit}' "$ref" | wc -l | tr -d ' ')
+  local states_ok=1
+  [ "$resolver_states" -eq 6 ] && states_ok=0
+  record "LSP93b: resolver taxonomy preserves exactly the 6 documented states ($resolver_states)" "$states_ok" \
+    "got $resolver_states states, expected 6"
+
+  # T-003: EU step 1 verifies operative wording via consolidated text + authentic OJ amendments/dates/corrigenda
+  for eu1_term in 'actually operative EU wording on the requested date' \
+    'current/as-of consolidated wording' 'authentic Official Journal text, amending provisions' \
+    'entry/application date clauses, and corrigenda' \
+    'authentic Official Journal Tier A authority' \
+    'report `uncertain` and draw no legal conclusions'; do
+    assert_file_contains "LSP94: ref EU step 1 requires operative-wording verification ($eu1_term)" "$ref" "$eu1_term"
+  done
 }
 
 test_legal_source_policy

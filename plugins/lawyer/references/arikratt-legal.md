@@ -56,9 +56,9 @@ legal_evidence(action, query=None, act_id=None, rt_id=None, paragraph=None,
   - Fail closed on stale or missing/partial final pages, mixed `edition_id`, changed `snapshot_id` or `as_of` (across `act`, date comparisons, EU metadata/text pairs, and pages), `redaction_id` or coordinate drift within the same request, and non-progressing (`next_offset <= offset`), skipped, or repeated slices. Never cite truncated, trimmed, or omitted words as verbatim Tier A evidence; downgrade unknowns.
 - **Registry change checks**: in `LAWYER_SOURCE=arikratt` mode, query `changes` per tracked `rt_id` with consistent `snapshot_id`/`as_of`; unfiltered `changes` remains available for explicit calls.
 - **Resolver must not conflate**:
-  - `unknown` — lifecycle or text cannot be established;
+  - `unknown` — lifecycle or text cannot be established (including `unavailable`, non-terminal `status == "valid"` with `in_force == false`, absent `in_force`/lifecycle fields, or contradictory status/flags; never `verified`);
   - `missing` (`not_found`) — absent from corpus (`UNVERIFIABLE-IN-CORPUS`, never refutation);
-  - `expired` — proven `repealed` or `superseded`; **never equate `in_force != true` to `expired`** (`unknown`, `unavailable`, `withheld`, and `scheduled` are also possible);
+  - `expired` — explicit `status == "expired"` (including `text_status == "withheld_expired"`) or proven terminal `repealed`/`superseded`; **never equate `in_force != true` to `expired`** (`in_force != true` alone never proves expiration — `unknown`/`unavailable`, `withheld`, and `scheduled` remain distinct);
   - `withheld` — locator/metadata only with text withheld and unverified (e.g. default `eu_citation`; cannot make a claim `CONFIRMED`);
   - `scheduled` — published future redaction; neither expired nor in force, may change or be repealed before taking effect, never guarantees future effectiveness, and gives no current in-force or registry confirmation;
   - `verified` — complete non-ellipsized Tier A verbatim operative text, HTTPS source URL, `status == "valid"`, `in_force == true`, and `text_status == "verified"`.
@@ -93,7 +93,7 @@ legal_evidence(action="eu_citation", celex="32016R0679", article="28", paragraph
 
 Reference (as-of 2026-12-20): [EU types of legislation](https://european-union.europa.eu/institutions-law-budget/law/types-legislation_en) and [EUR-Lex TFEU Art 288](https://eur-lex.europa.eu/eli/treaty/tfeu_2012/art_288/oj).
 
-1. **Verify primary texts**: check current **EUR-Lex** primary text (authentic OJ / amending acts' entry-and-application clauses) and **Riigi Teataja** (`blob-html` / Tier A) for Estonian measures. Treat EUR-Lex HTTP 202 bot challenges as unavailable, never as text.
+1. **Verify primary texts**: verify the actually operative EU wording on the requested date via the current **EUR-Lex** primary text — checking the corresponding current/as-of consolidated wording and authentic Official Journal text, amending provisions, entry/application date clauses, and corrigenda as applicable (consolidated text is documentary only, never replacing authentic Official Journal Tier A authority; if required text is missing or unavailable, report `uncertain` and draw no legal conclusions) — and **Riigi Teataja** (`blob-html` / Tier A) for Estonian measures. Treat EUR-Lex HTTP 202 bot challenges as unavailable, never as text.
 2. **Distinguish instrument type (TFEU Art 288)**:
    - **Regulation**: directly applicable in all Member States (including Estonia) without transposition; still check territorial scope, opt-outs, application dates, and national options.
    - **Directive**: binding as to result; check Riigi Teataja transposition and **do not assume duties on private individuals or businesses from a transposition deadline alone**.
