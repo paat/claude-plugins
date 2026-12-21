@@ -17,9 +17,8 @@ One Bash call, with the Bash-tool `timeout` set to 600000 ms. Claude Code caps a
 Bash `timeout` at 600000 ms, so do not ask for a longer one. When `TRIBUNAL_GROK_TIMEOUT_SECONDS`
 is unset, the command below sets an inspect cap of 450 seconds, leaving a margin of 30 seconds
 after the 120-second finalize default so inspect plus finalize fit inside that 600-second cap.
-If `TRIBUNAL_GROK_TIMEOUT_SECONDS` is already set, leave that value unchanged. The long T3
-inspect budget (2400s plus finalize) applies on the sealed collector path
-(`collect-review-evidence.sh`), which has no outer deadline. The canonical script owns
+If `TRIBUNAL_GROK_TIMEOUT_SECONDS` is already set, leave that value unchanged. The sealed
+collector path (`collect-review-evidence.sh`) has no outer deadline. The canonical script owns
 every mechanic — base-ref resolution, diff capture/truncation, context injection, prompt (with the
 diff inlined into the `--prompt-file`), `TRIBUNAL_GROK_MODEL` override, read-only tool restriction,
 and JSON extraction from Grok's `--output-format json` envelope (including rewriting the `model`

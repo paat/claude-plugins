@@ -192,8 +192,8 @@ check "grok leg stays ok when files_examined names its scratch diff" \
     "$work/grok.json"
 check "grok T3 default inspect turns are at least 60" \
   awk 'p=="--max-turns" && $0+0>=60 { found=1 } { p=$0 } END { exit !found }' "$work/grok.args"
-check "grok T3 default inspect timeout can finish 60 turns" \
-  awk 'NR==1 && $1+0>=2400 { ok=1 } END { exit !ok }' "$work/timeouts"
+check "grok T3 default inspect timeout is 600 seconds like other tiers" \
+  awk 'NR==1 && $1=="600" { ok=1 } END { exit !ok }' "$work/timeouts"
 
 run_grok "$work/grok-override.json" TRIBUNAL_RISK=T3 TRIBUNAL_GROK_MAX_TURNS=4 TRIBUNAL_GROK_TIMEOUT_SECONDS=90
 check "explicit grok turn and timeout overrides still win at T3" \
@@ -208,11 +208,11 @@ check "non-T3 grok inspect timeout stays 600 seconds" \
   awk 'NR==1 && $1=="600" { ok=1 } END { exit !ok }' "$work/timeouts"
 
 run_grok "$work/grok-t3-2000.json" TRIBUNAL_RISK=T3 TRIBUNAL_GROK_TIMEOUT_SECONDS=2000
-check "T3 grok timeout ceiling allows a 2000 second override" \
-  awk 'NR==1 && $1=="2000" { ok=1 } END { exit !ok }' "$work/timeouts"
+check "T3 grok timeout override of 2000 stays clamped at 1800" \
+  awk 'NR==1 && $1=="1800" { ok=1 } END { exit !ok }' "$work/timeouts"
 run_grok "$work/grok-t3-over.json" TRIBUNAL_RISK=T3 TRIBUNAL_GROK_TIMEOUT_SECONDS=3000
-check "T3 grok timeout ceiling stays 2400 seconds" \
-  awk 'NR==1 && $1=="2400" { ok=1 } END { exit !ok }' "$work/timeouts"
+check "T3 grok timeout override of 3000 stays clamped at 1800" \
+  awk 'NR==1 && $1=="1800" { ok=1 } END { exit !ok }' "$work/timeouts"
 for tier in T1 T2 T4; do
   run_grok "$work/grok-${tier}-2000.json" TRIBUNAL_RISK="$tier" TRIBUNAL_GROK_TIMEOUT_SECONDS=2000
   check "grok ${tier} timeout override of 2000 stays clamped at 1800" \

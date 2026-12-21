@@ -26,7 +26,6 @@ INSPECT_DEFAULT_TIMEOUT=600
 INSPECT_DEFAULT_MAX_TURNS=30
 if [ "${TRIBUNAL_RISK:-}" = T3 ]; then
   INSPECT_DEFAULT_MAX_TURNS=60
-  INSPECT_DEFAULT_TIMEOUT=2400
 fi
 INSPECT_TIMEOUT="${TRIBUNAL_GROK_TIMEOUT_SECONDS:-$INSPECT_DEFAULT_TIMEOUT}"
 FINALIZE_TIMEOUT="${TRIBUNAL_GROK_FINALIZE_TIMEOUT_SECONDS:-120}"
@@ -38,12 +37,7 @@ case "$FINALIZE_TIMEOUT" in ''|*[!0-9]*) FINALIZE_TIMEOUT=120 ;; esac
 case "$INSPECT_MAX_TURNS" in ''|*[!0-9]*) INSPECT_MAX_TURNS="$INSPECT_DEFAULT_MAX_TURNS" ;; esac
 case "$FINALIZE_MAX_TURNS" in ''|*[!0-9]*) FINALIZE_MAX_TURNS=6 ;; esac
 [ "$INSPECT_TIMEOUT" -ge 30 ] || INSPECT_TIMEOUT=30
-# T3 may run the full 2400s inspect budget. Other tiers keep the 1800s ceiling.
-if [ "${TRIBUNAL_RISK:-}" = T3 ]; then
-  [ "$INSPECT_TIMEOUT" -le 2400 ] || INSPECT_TIMEOUT=2400
-else
-  [ "$INSPECT_TIMEOUT" -le 1800 ] || INSPECT_TIMEOUT=1800
-fi
+[ "$INSPECT_TIMEOUT" -le 1800 ] || INSPECT_TIMEOUT=1800
 [ "$FINALIZE_TIMEOUT" -ge 15 ] || FINALIZE_TIMEOUT=15
 [ "$FINALIZE_TIMEOUT" -le 600 ] || FINALIZE_TIMEOUT=600
 [ "$INSPECT_MAX_TURNS" -ge 1 ] || INSPECT_MAX_TURNS=1
@@ -77,7 +71,45 @@ tribunal_grok_cleanup() {
   tribunal_grok_auth_writeback "$AUTH_ISOLATED" "$AUTH_SRC" 2>/dev/null || true
   rm -rf "$TMPDIR"
 }
+GROK_ACTIVE_PHASE=""
+GROK_CHILD_PID=""
+GROK_GRACE_INTERRUPTED=0
+GROK_FINALIZE_INTERRUPTED=0
+GROK_INSPECT_STARTED=0
+GROK_TERM_INTERRUPTED=0
+GROK_WAIT_INTERRUPTED=0
+# SIGTERM from the collector's post-quorum grace: stop the inspect child and fall
+# through to finalize. Bash only runs traps between foreground commands or during
+# `wait`, so run_grok waits on a background child.
+tribunal_grok_on_term() {
+  GROK_TERM_INTERRUPTED=1
+  GROK_WAIT_INTERRUPTED=1
+  if [ "$GROK_ACTIVE_PHASE" = inspect ]; then
+    [ -z "$GROK_CHILD_PID" ] || kill -TERM "$GROK_CHILD_PID" 2>/dev/null || true
+  elif [ "$GROK_ACTIVE_PHASE" = finalize ]; then
+    GROK_FINALIZE_INTERRUPTED=1
+    [ -z "$GROK_CHILD_PID" ] || kill -TERM "$GROK_CHILD_PID" 2>/dev/null || true
+  else
+    exit 143
+  fi
+}
 trap 'tribunal_grok_cleanup' EXIT
+# SIGUSR1 from the collector's post-quorum grace: stop inspect, but never interrupt
+# an already-running finalize.
+tribunal_grok_on_grace() {
+  GROK_WAIT_INTERRUPTED=1
+  if [ "$GROK_ACTIVE_PHASE" = inspect ] && [ "$GROK_GRACE_INTERRUPTED" -eq 0 ]; then
+    GROK_GRACE_INTERRUPTED=1
+    [ -z "$GROK_CHILD_PID" ] || kill -TERM "$GROK_CHILD_PID" 2>/dev/null || true
+  elif [ "$GROK_ACTIVE_PHASE" = finalize ]; then
+    # Grace does not interrupt an already-in-progress finalize within its timeout.
+    :
+  elif [ -z "$GROK_ACTIVE_PHASE" ] && [ "$GROK_INSPECT_STARTED" -eq 0 ]; then
+    exit 143
+  fi
+}
+trap 'tribunal_grok_on_term' TERM
+trap 'tribunal_grok_on_grace' USR1
 tribunal_prepare_review_input "$TMPDIR" || exit 1
 DIFF_FILE="$TRIBUNAL_REVIEW_INPUT_DIR/review.diff"
 CONTEXT_FILE="$TRIBUNAL_REVIEW_INPUT_DIR/context.md"
@@ -210,6 +242,8 @@ run_grok() {
     session_args=(--resume "$SESSION_ID")
     effort_args=(--reasoning-effort low)
   fi
+  GROK_ACTIVE_PHASE="$phase"
+  [ "$phase" != inspect ] || GROK_INSPECT_STARTED=1
   HOME="$ISOLATED_HOME" \
     GROK_HOME="$ISOLATED_HOME/.grok" \
     GROK_SANDBOX="$GROK_SANDBOX_PROFILE" \
@@ -223,7 +257,26 @@ run_grok() {
     --max-turns "$max_turns" \
     "${session_args[@]}" \
     --cwd "$WALK_ROOT" --prompt-file "$prompt" \
-    > "$out" 2> "$err"
+    > "$out" 2> "$err" &
+  GROK_CHILD_PID=$!
+  if [ "$GROK_TERM_INTERRUPTED" -eq 1 ] \
+      || { [ "$phase" = inspect ] && [ "$GROK_GRACE_INTERRUPTED" -eq 1 ]; } \
+      || { [ "$phase" = finalize ] && [ "$GROK_FINALIZE_INTERRUPTED" -eq 1 ]; }; then
+    kill -TERM "$GROK_CHILD_PID" 2>/dev/null || true
+  fi
+  local wait_rc=0
+  while true; do
+    GROK_WAIT_INTERRUPTED=0
+    wait_rc=0
+    wait "$GROK_CHILD_PID" || wait_rc=$?
+    if [ "$GROK_WAIT_INTERRUPTED" -eq 1 ] || kill -0 "$GROK_CHILD_PID" 2>/dev/null; then
+      continue
+    fi
+    break
+  done
+  GROK_CHILD_PID=""
+  GROK_ACTIVE_PHASE=""
+  return "$wait_rc"
 }
 
 emit_from_envelope() {
@@ -275,13 +328,16 @@ LAST_OUT="$INSPECT_OUT"
 LAST_ERR="$INSPECT_ERR"
 LAST_RC=$rc
 capture_session_id "$INSPECT_OUT"
+if [ "$GROK_TERM_INTERRUPTED" -eq 1 ]; then
+  exit 143
+fi
 
 if [ "$rc" -eq 0 ] && emit_from_envelope "$INSPECT_OUT" "$INSPECT_ERR" "$rc" inspect "$rc" "$GROK_EFFORT"; then
   exit 0
 fi
 
 # Preserve hard-failure diagnostics when recovery is forbidden or no session artifact exists.
-if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && { [ "$GROK_RECOVERY" = reject ] || [ ! -s "$INSPECT_OUT" ]; }; then
+if [ "$GROK_GRACE_INTERRUPTED" -eq 0 ] && [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && { [ "$GROK_RECOVERY" = reject ] || [ ! -s "$INSPECT_OUT" ]; }; then
   tribunal_error_with_diagnostics grok "Grok execution failed or timed out" execution \
     "$rc" "$INSPECT_OUT" "$INSPECT_ERR"
   exit 0
@@ -310,10 +366,15 @@ fi
 if [ ! -s "$FINALIZE_OUT" ] && [ -s "$INSPECT_OUT" ]; then
   LAST_OUT="$INSPECT_OUT"
   LAST_ERR="$INSPECT_ERR"
-  LAST_RC=$rc
+  if [ "$GROK_FINALIZE_INTERRUPTED" -eq 0 ] && [ "$frc" -eq 0 ]; then
+    LAST_RC=$rc
+  fi
 fi
 
-if [ "$rc" -eq 124 ] || [ "$frc" -eq 124 ]; then
+if [ "$GROK_GRACE_INTERRUPTED" -eq 1 ]; then
+  incomplete_error timeout "$LAST_RC" "$LAST_OUT" "$LAST_ERR" \
+    "inspect_rc=$rc finalize_rc=$frc; inspect interrupted by post-quorum grace timeout"
+elif [ "$rc" -eq 124 ] || [ "$frc" -eq 124 ]; then
   incomplete_error timeout "$LAST_RC" "$LAST_OUT" "$LAST_ERR" \
     "inspect_rc=$rc finalize_rc=$frc; timed out before schema verdict"
 elif [ "$frc" -ne 0 ] && [ "$rc" -ne 0 ]; then
