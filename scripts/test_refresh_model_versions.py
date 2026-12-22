@@ -1448,7 +1448,7 @@ case "$1 $2" in
   "run list") echo 101 ;;
   "run watch") [[ ! -f $F/ci-fail ]] ;;
   "run view") echo "FAILED test_pins" ;;
-  "pr merge") printf '%s\n' "$*" >> "$F/merged"; [[ -f $F/merge-noop ]] || echo MERGED > "$F/pr-state" ;;
+  "pr merge") [[ ! -f $F/merge-fail ]] || exit 1; printf '%s\n' "$*" >> "$F/merged"; [[ -f $F/merge-noop ]] || echo MERGED > "$F/pr-state" ;;
   "pr comment") [[ ! -f $F/comment-fail ]] || exit 1; cat >> "$F/comments" ;;
   *) exit 99 ;;
 esac
@@ -1684,6 +1684,39 @@ exec bash -s -- "$@"
         merge_at = log.index("gh pr merge")
         self.assertLess(comment_at, merge_at)
         self.assertIn(f"--match-head-commit {sha}", self.fake_text("merged"))
+
+    def test_gates_merge_failure_records_blocked_head(self):
+        self.main_baseline()
+        self.add_codex_model()
+        self.prepare_gates(verdicts=("APPROVE",))
+        (self.fake / "merge-fail").write_text("")
+        result, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.fake_text("merged"), "")
+        self.assertIn("BLOCKED https://example.invalid/pr/1: gh pr merge failed for head1", result.stdout)
+        comments = self.fake_text("comments")
+        self.assertIn("Blocker: gh pr merge failed for head1", comments)
+        fields = (self.state / "open-pr.tsv").read_text().rstrip("\n").split("\t")
+        self.assertEqual(fields[0], "https://example.invalid/pr/1")
+        self.assertEqual(fields[2:], ["0", "head1"])
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("still blocked at head1", result.stdout)
+        self.assertFalse({"claude", "reviewer", "git"} & set(calls))
+        self.assertEqual(self.fake_text("comments"), comments)
+        (self.fake / "head").write_text("head2\n")
+        (self.fake / "comment-fail").write_text("")
+        result, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        fields = (self.state / "open-pr.tsv").read_text().rstrip("\n").split("\t")
+        self.assertEqual(fields[3], "")
+        (self.fake / "comment-fail").unlink()
+        (self.fake / "merge-fail").unlink()
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("--match-head-commit head2", self.fake_text("merged"))
+        self.assertFalse((self.state / "open-pr.tsv").exists())
+        self.assertNotIn("claude", calls)
 
     def test_gates_still_needs_work_after_two_cycles_leaves_pr_open(self):
         result, calls = self.run_triggered(verdicts=("NEEDS_WORK",))

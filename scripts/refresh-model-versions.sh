@@ -477,8 +477,10 @@ run_gates() { # merge $pr after CI passed on its head and the review said APPROV
       if [[ $rv == 0 ]]; then
         post_review_approval ||
           block "could not post OTT-REVIEW comment for $head" "check gh auth; the next run resumes the gates"
-        gh pr merge "$pr" --merge --match-head-commit "$head" >/dev/null ||
-          block "gh pr merge failed for $head" "check conflicts; the next run resumes the gates"
+        gh pr merge "$pr" --merge --match-head-commit "$head" >/dev/null || {
+          blocked_head="$head"
+          block "gh pr merge failed for $head" "resolve conflicts and push to $branch (the next run resumes on the new head) or close the PR"
+        }
         confirm_merged
         trap - ERR
         log "merged $pr at $head after CI and an independent review"
@@ -618,6 +620,7 @@ resume() { # exits with the gates' result; returns only when the PR is closed un
     log "refresh PR $pr still blocked at $blocked_head; unblock: push a fix to $branch or close the PR"
     exit 1
   fi
+  blocked_head=''
   log "resuming gates for $pr"
   worktree_at "origin/$branch"
   gates_then_fleet
