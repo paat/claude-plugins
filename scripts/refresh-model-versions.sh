@@ -459,7 +459,7 @@ run_gates() { # merge $pr after CI passed on its head and the review said APPROV
   slug="$(git -C "$REPO" remote get-url origin | sed -E 's#^(git@[^:]+:|[a-z+]+://([^@/]+@)?[^/]+/)##; s#\.git$##')"
   [[ $slug =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || block "cannot derive owner/name from the origin URL" "set the origin remote to the GitHub repository"
   base="$(git -C "$wt" merge-base origin/main HEAD)"
-  local remote ci rv kind file before
+  local remote ci rv kind file before merge_err mergeable
   while :; do
     head="$(git -C "$wt" rev-parse HEAD)"
     remote="$(pr_head)" || block "could not read the PR head" "check gh auth; the next run resumes the gates"
@@ -477,8 +477,18 @@ run_gates() { # merge $pr after CI passed on its head and the review said APPROV
       if [[ $rv == 0 ]]; then
         post_review_approval ||
           block "could not post OTT-REVIEW comment for $head" "check gh auth; the next run resumes the gates"
-        gh pr merge "$pr" --merge --match-head-commit "$head" >/dev/null ||
-          block "gh pr merge failed for $head" "check conflicts; the next run resumes the gates"
+        merge_err=''
+        if ! merge_err="$(gh pr merge "$pr" --merge --match-head-commit "$head" 2>&1)"; then
+          merge_err="${merge_err//$'\r'/ }"
+          merge_err="${merge_err//$'\n'/ }"
+          merge_err="${merge_err:0:300}"
+          mergeable="$(gh pr view "$pr" --json mergeable -q .mergeable 2>/dev/null || true)"
+          if [[ $mergeable == CONFLICTING ]]; then
+            blocked_head="$head"
+            block "gh pr merge failed for $head (CONFLICTING)${merge_err:+: $merge_err}" "resolve conflicts and push to $branch (the next run resumes on the new head) or close the PR"
+          fi
+          block "gh pr merge failed for $head${merge_err:+ ($merge_err)}" "check gh auth/network or conflicts; the next run resumes the gates"
+        fi
         confirm_merged
         trap - ERR
         log "merged $pr at $head after CI and an independent review"
@@ -618,6 +628,7 @@ resume() { # exits with the gates' result; returns only when the PR is closed un
     log "refresh PR $pr still blocked at $blocked_head; unblock: push a fix to $branch or close the PR"
     exit 1
   fi
+  blocked_head=''
   log "resuming gates for $pr"
   worktree_at "origin/$branch"
   gates_then_fleet

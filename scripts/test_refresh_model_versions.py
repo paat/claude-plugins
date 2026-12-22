@@ -1441,6 +1441,7 @@ case "$1 $2" in
     if [[ $* == *state,headRefOid,baseRefName* ]]; then
       printf '%s\t%s\t%s\n' "$state" "$remote" "$(cat "$F/pr-base" 2>/dev/null || echo main)"
     elif [[ $* == *headRefOid* ]]; then printf '%s\n' "$remote"
+    elif [[ $* == *mergeable* ]]; then [[ ! -f $F/mergeable-fail ]] || exit 1; cat "$F/pr-mergeable" 2>/dev/null || echo MERGEABLE
     elif [[ $* == *mergeCommit* ]]; then [[ ! -f $F/merge-lookup-fail ]] || exit 1; echo merge1
     elif [[ $* == *"--json state"* ]]; then printf '%s\n' "$state"
     else printf 'chore: model refresh\n\nPins follow the codex catalog.\n'; fi
@@ -1448,7 +1449,7 @@ case "$1 $2" in
   "run list") echo 101 ;;
   "run watch") [[ ! -f $F/ci-fail ]] ;;
   "run view") echo "FAILED test_pins" ;;
-  "pr merge") printf '%s\n' "$*" >> "$F/merged"; [[ -f $F/merge-noop ]] || echo MERGED > "$F/pr-state" ;;
+  "pr merge") [[ ! -f $F/merge-fail ]] || { cat "$F/merge-fail" >&2; exit 1; }; printf '%s\n' "$*" >> "$F/merged"; [[ -f $F/merge-noop ]] || echo MERGED > "$F/pr-state" ;;
   "pr comment") [[ ! -f $F/comment-fail ]] || exit 1; cat >> "$F/comments" ;;
   *) exit 99 ;;
 esac
@@ -1684,6 +1685,83 @@ exec bash -s -- "$@"
         merge_at = log.index("gh pr merge")
         self.assertLess(comment_at, merge_at)
         self.assertIn(f"--match-head-commit {sha}", self.fake_text("merged"))
+
+    def test_gates_merge_failure_records_blocked_head(self):
+        self.main_baseline()
+        self.add_codex_model()
+        self.prepare_gates(verdicts=("APPROVE",))
+        (self.fake / "pr-mergeable").write_text("CONFLICTING\n")
+        (self.fake / "merge-fail").write_text("Pull Request is not mergeable\n")
+        result, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.fake_text("merged"), "")
+        self.assertIn(
+            "BLOCKED https://example.invalid/pr/1: gh pr merge failed for head1 (CONFLICTING): Pull Request is not mergeable",
+            result.stdout,
+        )
+        comments = self.fake_text("comments")
+        self.assertIn("Blocker: gh pr merge failed for head1 (CONFLICTING): Pull Request is not mergeable", comments)
+        fields = (self.state / "open-pr.tsv").read_text().rstrip("\n").split("\t")
+        self.assertEqual(fields[0], "https://example.invalid/pr/1")
+        self.assertEqual(fields[2:], ["0", "head1"])
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("still blocked at head1", result.stdout)
+        self.assertFalse({"claude", "reviewer", "git"} & set(calls))
+        self.assertEqual(self.fake_text("comments"), comments)
+        (self.fake / "head").write_text("head2\n")
+        (self.fake / "comment-fail").write_text("")
+        result, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        fields = (self.state / "open-pr.tsv").read_text().rstrip("\n").split("\t")
+        self.assertEqual(fields[3], "")
+        (self.fake / "comment-fail").unlink()
+        (self.fake / "merge-fail").unlink()
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("--match-head-commit head2", self.fake_text("merged"))
+        self.assertFalse((self.state / "open-pr.tsv").exists())
+        self.assertNotIn("claude", calls)
+
+    def test_gates_transient_merge_failure_stays_retryable(self):
+        self.main_baseline()
+        self.add_codex_model()
+        self.prepare_gates(verdicts=("APPROVE",))
+        (self.fake / "pr-mergeable").write_text("MERGEABLE\n")
+        (self.fake / "merge-fail").write_text("HTTP 502 Bad Gateway\n")
+        result, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.fake_text("merged"), "")
+        self.assertIn("BLOCKED https://example.invalid/pr/1: gh pr merge failed for head1 (HTTP 502 Bad Gateway)", result.stdout)
+        self.assertIn("the next run resumes the gates", self.fake_text("comments"))
+        fields = (self.state / "open-pr.tsv").read_text().rstrip("\n").split("\t")
+        self.assertEqual(fields[2:], ["0", ""])
+        (self.fake / "merge-fail").unlink()
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("--match-head-commit head1", self.fake_text("merged"))
+        self.assertFalse((self.state / "open-pr.tsv").exists())
+        self.assertNotIn("claude", calls)
+
+    def test_gates_mergeable_lookup_failure_stays_retryable(self):
+        self.main_baseline()
+        self.add_codex_model()
+        self.prepare_gates(verdicts=("APPROVE",))
+        (self.fake / "mergeable-fail").write_text("")
+        (self.fake / "merge-fail").write_text("network timeout\n")
+        result, _ = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.fake_text("merged"), "")
+        self.assertIn("gh pr merge failed for head1 (network timeout)", result.stdout)
+        fields = (self.state / "open-pr.tsv").read_text().rstrip("\n").split("\t")
+        self.assertEqual(fields[2:], ["0", ""])
+        (self.fake / "mergeable-fail").unlink()
+        (self.fake / "merge-fail").unlink()
+        result, calls = self.main_script(env=self.gate_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("--match-head-commit head1", self.fake_text("merged"))
+        self.assertFalse((self.state / "open-pr.tsv").exists())
+        self.assertNotIn("claude", calls)
 
     def test_gates_still_needs_work_after_two_cycles_leaves_pr_open(self):
         result, calls = self.run_triggered(verdicts=("NEEDS_WORK",))
