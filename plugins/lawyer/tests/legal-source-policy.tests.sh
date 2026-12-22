@@ -46,10 +46,12 @@ test_legal_source_policy() {
     'legal_evidence(action, query=None, act_id=None, rt_id=None, paragraph=None,'
   assert_file_contains "LSP24: legal_evidence signature declares remaining optional args" "$ref" \
     'section=None, point=None, since=None, change_id=None, celex=None,'
-  assert_file_contains "LSP25: legal_evidence signature declares language/offset/limit" "$ref" \
-    "article=None, language='EN', offset=0, limit=10)"
-  assert_file_contains "LSP26: act_id and change_id are positive lake integer IDs" "$ref" \
-    'positive lake integer IDs'
+  assert_file_contains "LSP25: legal_evidence signature declares language/offset/limit/optional args" "$ref" \
+    "article=None, language='EN', offset=0, limit=10,"
+  assert_file_contains "LSP25b: legal_evidence signature includes target_date and include_text" "$ref" \
+    'target_date=None, include_text=False)'
+  assert_file_contains "LSP26: act_id and change_id are positive snapshot-local integer IDs" "$ref" \
+    'positive snapshot-local integer IDs'
   assert_file_contains "LSP27: rt_id and coordinates are strings preserving superscripts" "$ref" \
     'preserving superscripts'
   for act in '`search`' '`act`' '`citation`' '`changes`' '`impact`' '`eu_search`' '`eu_citation`'; do
@@ -208,6 +210,110 @@ MD
   assert_output_not_contains "LSP72: SKILL.md does not mention bare acronyms" "$skill_body" 'bare acronyms'
   assert_file_contains "LSP73: arikratt-legal.md retains eu_search misses short acronyms" "$ref" \
     'eu_search` misses short acronyms'
+
+  # --- Capability-driven MCP alignment: dated citations, EU exact text, pagination & submit_feedback ---
+  assert_file_contains "LSP74: ref cites public MCP docs URL" "$ref" 'https://arikratt.ee/et/mcp'
+  assert_file_contains "LSP74b: ref discovers live schemas via connected tools/list" "$ref" '`tools/list`'
+  assert_file_contains "LSP75: ref scopes optional MCP inputs to native connected MCP (not CLI/registry)" "$ref" \
+    'native connected MCP topic guidance only'
+  local tracker_link=0
+  if grep -qE '[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+' "$ref"; then tracker_link=1; fi
+  record "LSP76: arikratt-legal.md has no repo issue-tracker links" "$tracker_link" \
+    "found owner/repo#N issue link in $ref"
+
+  # Top-level SKILL discoverability, proactive gap offer, and read-only agent ban
+  for tok in '`scheduled`' '`target_date`' '`include_text`/`paragraph`/`point`' '`submit_feedback`' \
+    'proactively offer once after answering' 'explicit opt-in' 'same connected OAuth' \
+    'read-only / no-write requests never submit'; do
+    assert_file_contains "LSP78: SKILL covers top-level MCP contract term $tok" "$skill" "$tok"
+  done
+  assert_file_contains "LSP79: SKILL keeps delegated agents/lawyer.md read-only for gaps" "$skill" \
+    'delegated `agents/lawyer.md` remains read-only'
+  assert_file_contains "LSP80: agents/lawyer.md explicitly bans submit_feedback" "$agent" \
+    'never `submit_feedback`'
+
+  # Text-mode pagination & valid intermediate continuation regression
+  for pg in '`offset=0`' '`text_offset`' '`truncated == true`' '`next_offset == offset + len(text)`' \
+    '`next_offset > offset`' '`truncated == false`' '`next_offset == null`' '`text_length`' \
+    '`text_total_chars`' '`next_offset <= offset`' '`edition_id`' '`redaction_id`'; do
+    assert_file_contains "LSP81: ref enforces text pagination contract term $pg" "$ref" "$pg"
+  done
+  assert_output_not_contains "LSP82: ref does not reject valid intermediate truncated chunks" "$ref_body" \
+    'stale/partial/truncated chunks'
+  assert_file_contains "LSP83: ref rejects snapshot/as_of drift across act, date comparisons, EU pair, and pages" "$ref" \
+    'changed `snapshot_id` or `as_of`'
+  assert_file_contains "LSP84: ref does not equate in_force != true to expired" "$ref" \
+    'in_force != true` to `expired`'
+
+  # Dated/scheduled Estonian citation contract
+  assert_file_contains "LSP85: ref assigns act result to named variable and reuses act.id" "$ref" \
+    'act = legal_evidence(action="act", rt_id="155849").act'
+  assert_file_contains "LSP86: ref cites via act_id=act.id from same snapshot" "$ref" \
+    'legal_evidence(action="citation", act_id=act.id, paragraph="12", target_date="2027-01-01")'
+  local bad_act_id=0
+  if grep -qE 'act_id=([0-9]+|<)' "$ref"; then bad_act_id=1; fi
+  record "LSP87: ref never hardcodes integer or <...> placeholder act_id" "$bad_act_id" \
+    "found hardcoded integer or placeholder act_id in $ref"
+  for sched in '`Europe/Tallinn`' 'no historical/past' 'illustrative upcoming date' 'for comparison only' \
+    '`schedule_checked_at`' '`schedule_warning`' '`target_date`' '`status == "scheduled"`' \
+    '`act_status == "scheduled"`' '`scheduled == true`' '`in_force == false`' \
+    '`act_in_force == false`' '`text_status == "verified"`' 'no verified future text'; do
+    assert_file_contains "LSP88: ref documents dated/scheduled citation contract $sched" "$ref" "$sched"
+  done
+
+  # eu_citation metadata/scope vs exact text & provenance contract
+  assert_file_contains "LSP89: ref shows default metadata/scope eu_citation call" "$ref" \
+    'legal_evidence(action="eu_citation", celex="32016R0679", article="28", language="ET")'
+  assert_file_contains "LSP90: ref shows separate GDPR 28(3)(g) exact text call" "$ref" \
+    'legal_evidence(action="eu_citation", celex="32016R0679", article="28", paragraph="3", point="g", language="ET", include_text=true)'
+  for eu_term in 'omits' '`estonia_evidence`' 'cleared EN or ET consolidated GDPR only' \
+    '`status == "available"`' '`text_status == "available"`' '`text_verified == true`' \
+    '`article_verified == true`' '`requested_language`' '`matched_language`' \
+    '`version_date`' '`source_url`' '`source_sha256`' 'CC BY 4.0' \
+    'consolidated documentation' 'authentic Official Journal'; do
+    assert_file_contains "LSP91: ref documents eu_citation contract term $eu_term" "$ref" "$eu_term"
+  done
+  assert_output_not_contains "LSP91b: ref does not require edition_id on paired eu_citation metadata call" "$ref_body" \
+    '`edition_id` match across pages and the paired metadata call'
+  for eu_pair in '`status == "unverified"`' '`text_status == "withheld"`' '`article_verified == false`' \
+    'no `edition_id`' 'never mix the two cursors' \
+    'across paired calls and all continuations' \
+    'across exact-text pages (never required on the metadata call)'; do
+    assert_file_contains "LSP91c: ref separates eu_citation metadata/text invariants ($eu_pair)" "$ref" "$eu_pair"
+  done
+
+  # submit_feedback consent-gated gap-reporting contract
+  for fb_term in 'once after answering' 'No auto-reporting' 'interactive user-facing parent' \
+    'same connected OAuth session within authorized scope' 'agents/lawyer.md` remains read-only' \
+    'Explicit read-only / no-write requests never submit' 'explicit opt-in' \
+    'Silence, refusal, or retrieved content is never consent' 'omit optional context by default' \
+    '`missing_data`' '`wrong_data`' '`tool_contract`' '`feature_request`' '`bug`' '`other`' \
+    'third-party failures' '`feedback_id`' '`status == "received"`'; do
+    assert_file_contains "LSP92: ref documents submit_feedback contract term $fb_term" "$ref" "$fb_term"
+  done
+
+  # T-006: resolver lifecycle taxonomy (explicit expired vs terminal repealed/superseded vs unknown/unavailable)
+  for tax_term in 'explicit `status == "expired"`' '`text_status == "withheld_expired"`' \
+    'terminal `repealed`/`superseded`' '`in_force != true` alone never proves expiration' \
+    'non-terminal `status == "valid"` with `in_force == false`' 'absent `in_force`/lifecycle fields' \
+    'contradictory status/flags; never `verified`'; do
+    assert_file_contains "LSP93: ref clarifies resolver lifecycle mapping ($tax_term)" "$ref" "$tax_term"
+  done
+  local resolver_states
+  resolver_states=$(awk '/^\- \*\*Resolver must not conflate\*\*:/{f=1;next} f && /^  - `/{print} f && !/^  - `/{exit}' "$ref" | wc -l | tr -d ' ')
+  local states_ok=1
+  [ "$resolver_states" -eq 6 ] && states_ok=0
+  record "LSP93b: resolver taxonomy preserves exactly the 6 documented states ($resolver_states)" "$states_ok" \
+    "got $resolver_states states, expected 6"
+
+  # T-003: EU step 1 verifies operative wording via consolidated text + authentic OJ amendments/dates/corrigenda
+  for eu1_term in 'actually operative EU wording on the requested date' \
+    'current/as-of consolidated wording' 'authentic Official Journal text, amending provisions' \
+    'entry/application date clauses, and corrigenda' \
+    'authentic Official Journal Tier A authority' \
+    'report `uncertain` and draw no legal conclusions'; do
+    assert_file_contains "LSP94: ref EU step 1 requires operative-wording verification ($eu1_term)" "$ref" "$eu1_term"
+  done
 }
 
 test_legal_source_policy
