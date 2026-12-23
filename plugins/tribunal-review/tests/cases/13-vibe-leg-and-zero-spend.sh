@@ -2042,10 +2042,24 @@ EOF
     [[ "$(tail -1 "$2")" == "vibe unavailable: "*"setting vibe_cli_model_catalog_filter in $3"*"model mistral-large-4"*"vibe >= 3.2.8"* ]]' \
     _ "$gb_rc" "$work/gb-auto.err" "$work/gbhome/experiment_eval_cache.json"
   gb_rc=0
+  "${gb_preflight[@]}" TRIBUNAL_CODEX=off bash "$PLUGIN_ROOT/scripts/preflight.sh" > /dev/null 2>"$work/gb-zero.err" || gb_rc=$?
+  tr_check "preflight reports the vibe eval-cache refusal when no legs are usable" bash -c '
+    [ "$1" -eq 1 ] && head -1 "$2" | grep -Fxq "PREFLIGHT FAIL: zero active reviewer legs are usable." &&
+    tail -n +2 "$2" | jq -e --arg reason "setting vibe_cli_model_catalog_filter in $3" \
+      "any(.[]; .name==\"vibe\" and .status==\"unavailable\" and (.note | contains(\$reason)))" >/dev/null' \
+    _ "$gb_rc" "$work/gb-zero.err" "$work/gbhome/experiment_eval_cache.json"
+  gb_rc=0
   "${gb_preflight[@]}" TRIBUNAL_VIBE=off bash "$PLUGIN_ROOT/scripts/preflight.sh" > /dev/null 2>"$work/gb-off.err" || gb_rc=$?
   tr_check "preflight omits explicitly disabled vibe" bash -c '
     [ "$1" -eq 1 ] && [ "$(cat "$2")" = "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)." ]' \
     _ "$gb_rc" "$work/gb-off.err"
+
+  printf 'T2\tcodex\tfixture\tmedium\n' > "$work/gb-panel.tsv"
+  gb_rc=0
+  "${gb_preflight[@]}" bash "$PLUGIN_ROOT/scripts/preflight.sh" > /dev/null 2>"$work/gb-codex.err" || gb_rc=$?
+  tr_check "preflight omits vibe when the panel only contains codex" bash -c '
+    [ "$1" -eq 1 ] && [ "$(cat "$2")" = "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)." ]' \
+    _ "$gb_rc" "$work/gb-codex.err"
 
   rm -f "$work/gbhome/experiment_eval_cache.json"
   cat > "$work/gbhome/experiment_held_eval_cache.json" <<EOF

@@ -222,22 +222,22 @@ if [ "$usable" -lt "$min_ok_legs" ]; then
       available_backup_names="${available_backup_names}${available_backup_names:+, }$backup"
     fi
   done <<< "$backup_legs"
-  if [ "$usable" -eq 0 ] && [ "$available_backup_count" -lt "$min_ok_legs" ]; then
-    echo "PREFLIGHT FAIL: zero active reviewer legs are usable." >&2
-    printf '%s\n' "$providers_json" >&2
-    exit 1
-  fi
   if [ $((usable + available_backup_count)) -lt "$min_ok_legs" ]; then
-    echo "PREFLIGHT FAIL: usable legs ($usable) below TRIBUNAL_MIN_OK_LEGS ($min_ok_legs)." >&2
     if [[ "$TRIBUNAL_VIBE" != on && "$TRIBUNAL_EXPLICIT_OFF" != *" vibe "* ]] && command -v vibe >/dev/null 2>&1; then
       # Selection only exports row defaults for active and backup legs.
       read -r row_model row_effort < <(awk -F '\t' -v tier="${risk_tier:-T2}" '
         $1 == tier && $2 == "vibe" { sub(/\r$/, "", $4); print $3, $4; exit }
       ' "${TRIBUNAL_REVIEW_PANEL:-$TRIBUNAL_LIB_DIR/review-panel.tsv}")
-      if ! vibe_note="$(tribunal_vibe_available "${TRIBUNAL_VIBE_MODEL:-$row_model}" "$(tribunal_repo_root)" "$row_effort" "${risk_tier:-T2}" "$row_model")"; then
+      if [ -n "$row_model" ] && ! vibe_note="$(tribunal_vibe_available "${TRIBUNAL_VIBE_MODEL:-$row_model}" "$(tribunal_repo_root)" "$row_effort" "${risk_tier:-T2}" "$row_model")"; then
         set_provider_result vibe unavailable "$vibe_note"
       fi
     fi
+    if [ "$usable" -eq 0 ]; then
+      echo "PREFLIGHT FAIL: zero active reviewer legs are usable." >&2
+      printf '%s\n' "$providers_json" >&2
+      exit 1
+    fi
+    echo "PREFLIGHT FAIL: usable legs ($usable) below TRIBUNAL_MIN_OK_LEGS ($min_ok_legs)." >&2
     jq -r '.[] | select(.status=="failed" or .status=="skipped" or .status=="unavailable")
       | "\(.name) \(.status): \(.note | gsub("[\r\n\u0085\u2028\u2029]+"; " "))"' <<< "$providers_json" >&2
     exit 1
