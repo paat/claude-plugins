@@ -2717,9 +2717,11 @@ vibe_rc 0 env VIBE_HOME="$mc_home" bash "$VIBE_RUN" --mode implement --model cat
 cat > "$mc_home/managed_config_cache.json" <<EOF
 {"acct":{"stored_at_timestamp":$cat_now,"payload":"compaction_model = \"mistral-large-4-0\"\n"}}
 EOF
+echo 'vibe 3.2.8' > "$mc_home/stub-version"
 before="$(vibe_calls)"
 vibe_rc 77 env VIBE_HOME="$mc_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
 vibe_same_calls "$before"
+contains "$VB/err" 'managed_config_cache.json' 'vibe 3.2.8 still refuses managed config'
 
 um_home="$VB/um-home"; mkdir -p "$um_home"
 cat > "$um_home/config.toml" <<'EOF'
@@ -2851,8 +2853,7 @@ for c_req in catalog-id old-alias; do
   vibe_same_calls "$before"
 done
 
-# Finding 3 (P2): active cached GrowthBook overrides in experiment_eval_cache.json / experiment_held_eval_cache.json fail closed,
-# while empty {} or expired entries succeed.
+# Older Vibe versions refuse active GrowthBook overrides, but allow empty or expired entries.
 gb_home="$VB/gb-home"; mkdir -p "$gb_home"
 cp "$acct_free/config.toml" "$gb_home/config.toml"
 cat > "$gb_home/experiment_eval_cache.json" <<EOF
@@ -2903,6 +2904,43 @@ EOF
   before="$(vibe_calls)"
   vibe_rc 77 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
   vibe_same_calls "$before"
+done
+
+gb_features='{"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"catalog-id":{"thinking":"medium"}}}},"vibe_cli_default_agent":{"defaultValue":"accept-edits"},"vibe_cli_smart_approve":{"defaultValue":true}}'
+rm -f "$gb_home/experiment_held_eval_cache.json"
+for cache in experiment_eval_cache.json experiment_held_eval_cache.json; do
+  payload="{\"features\":$gb_features}"
+  if [ "$cache" = experiment_held_eval_cache.json ]; then payload="{\"response\":$payload}"; fi
+  printf '{"acct":{"stored_at_timestamp":%s,"payload":%s}}\n' "$cat_now" "$payload" > "$gb_home/$cache"
+  before="$(vibe_calls)"
+  # A readable major passes the launcher's separate Vibe 3 check.
+  for version in 3.2.7 3.unknown; do
+    echo "vibe $version" > "$gb_home/stub-version"
+    vibe_rc 77 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+    vibe_same_calls "$before"
+    contains "$VB/err" "setting vibe_cli_model_catalog_filter in $gb_home/$cache" "vibe $version names the setting and cache"
+    contains "$VB/err" 'vibe >= 3.2.8' 'eval cache refusal gives the minimum version'
+    absent "$VB/err" 'no verified zero-price route' 'eval cache refusal identifies the override'
+  done
+  echo 'vibe 3.2.8' > "$gb_home/stub-version"
+  vibe_rc 0 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+  [ "$(vibe_calls)" = "$((before + 1))" ] || fail "vibe 3.2.8 ignores $cache"
+  rm "$gb_home/$cache"
+done
+
+for problem in malformed symlinked; do
+  cache="$gb_home/experiment_eval_cache.json"
+  if [ "$problem" = malformed ]; then printf '{' > "$cache"; else ln -s missing "$cache"; fi
+  echo 'vibe 3.2.7' > "$gb_home/stub-version"
+  before="$(vibe_calls)"
+  vibe_rc 77 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+  contains "$VB/err" "$problem" "eval cache refusal explains $problem file"
+  contains "$VB/err" "$cache" "eval cache refusal names $problem file"
+  echo 'vibe 3.2.8' > "$gb_home/stub-version"
+  vibe_rc 0 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+  [ "$(vibe_calls)" = "$((before + 1))" ] || fail "vibe 3.2.8 ignores $problem eval cache"
+  rm "$cache"
 done
 
 # Finding 4 (P3): array-root model_catalog_cache.json fails closed even when enable_model_catalog = false.
@@ -3034,6 +3072,7 @@ before="$(vibe_calls)"
 vibe_rc 0 env VIBE_HOME="$extmon_home" VIBE_MODELS="should-not-leak" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
 [ "$(vibe_calls)" = "$((before + 1))" ] || fail 'extmon launch baseline failed'
 exact_line "$VB/calls/call.${before}.env" 'VIBE_DISABLE_EXTERNAL_MONITORING=1' 'run-vibe sets VIBE_DISABLE_EXTERNAL_MONITORING=1 at launch'
+exact_line "$VB/calls/call.${before}.env" 'VIBE_EXPERIMENTAL_SHARED_APP_SERVER=0' 'run-vibe starts a fresh app server'
 if grep -q '^VIBE_MODELS=' "$VB/calls/call.${before}.env"; then
   fail 'caller VIBE_MODELS leaked alongside VIBE_DISABLE_EXTERNAL_MONITORING'
 fi

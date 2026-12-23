@@ -184,7 +184,7 @@ vibe_model_matches() {
 }
 
 rc=0
-(cd "$WALK_ROOT" && tribunal_leg_env VIBE_HOME MISTRAL_API_KEY -- env VIBE_DISABLE_EXTERNAL_MONITORING=1 \
+(cd "$WALK_ROOT" && tribunal_leg_env VIBE_HOME MISTRAL_API_KEY -- env VIBE_DISABLE_EXTERNAL_MONITORING=1 VIBE_EXPERIMENTAL_SHARED_APP_SERVER=0 \
   timeout -k 10 "$RUN_TIMEOUT" vibe "${vibe_args[@]}") < /dev/null > "$OUT" 2> "$ERR" || rc=$?
 
 terminal="$(jq -rs '[.[] | select(.type == "message" and .role == "assistant" and .outcome.type == "committed")] | last

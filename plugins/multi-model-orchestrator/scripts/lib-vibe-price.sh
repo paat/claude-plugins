@@ -38,7 +38,7 @@ mmo_vibe_project_config() {
 # argv: requested-model home. Exit 0 when the last matching [[models]] row is numerically free.
 # shellcheck disable=SC2016
 read -r -d '' MMO_VIBE_PRICE_PY <<'PY' || true
-import decimal, fnmatch, ipaddress, json, math, os, re, sys, time, unicodedata, urllib.parse
+import decimal, fnmatch, ipaddress, json, math, os, re, subprocess, sys, time, unicodedata, urllib.parse
 
 def die_unverified(model, config):
     sys.stderr.write(
@@ -205,10 +205,8 @@ FORBIDDEN_KEYS = (
     "disabled_agents",
     "enabled_agents",
 )
-# Offline pre-launch gate: validates local files, project overrides, agent/plugin profiles,
-# local MDM managed_config.toml, and cached managed_config_cache.json / GrowthBook eval caches.
-# Launchers set VIBE_DISABLE_EXTERNAL_MONITORING=1 to disable live GrowthBook remote evaluation;
-# remote Mistral Enterprise managed-config fetches have no offline opt-out and stay bounded by --max-price 0.
+# Local and cached managed config can override the route even with monitoring disabled.
+# Remote Enterprise managed-config fetches have no offline opt-out.
 now_s = int(time.time())
 local_managed = (
     "/Library/Application Support/MistralVibe/managed_config.toml"
@@ -251,78 +249,95 @@ if os.path.lexists(managed_cache):
             mc_payload = mc_entry.get("payload")
             if not isinstance(mc_payload, str) or mc_payload.strip():
                 die_unverified(err_want, managed_cache)
-def resolve_exp_feature(fdef, src):
+
+# Verified 2026-12-23: with VIBE_DISABLE_EXTERNAL_MONITORING=1 a fresh app server skips both GrowthBook eval caches.
+EVAL_CACHE_DISABLED_FROM = (3, 2, 8)
+
+def ignores_eval_caches():
+    try:
+        version = subprocess.run(
+            ["vibe", "--version"], check=True, timeout=10,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
+                 "VIBE_HOME": home, "VIBE_DISABLE_EXTERNAL_MONITORING": "1"},
+        ).stdout.strip()
+        match = re.fullmatch(rb"(?:vibe\s+)?(\d+)\.(\d+)\.(\d+)", version)
+        return bool(match) and tuple(map(int, match.groups())) >= EVAL_CACHE_DISABLED_FROM
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError):
+        return False
+
+def resolve_exp_feature(fdef):
     if not isinstance(fdef, dict):
-        die_unverified(err_want, src)
+        raise ValueError
     rules = fdef.get("rules")
     if rules is not None:
         if not isinstance(rules, list):
-            die_unverified(err_want, src)
+            raise ValueError
         for rule in rules:
             if not isinstance(rule, dict):
-                die_unverified(err_want, src)
+                raise ValueError
             if rule.get("force") is not None:
                 return rule["force"]
     return fdef.get("defaultValue")
 
+def eval_cache_reason(path, held):
+    if not os.path.lexists(path):
+        return None
+    if os.path.islink(path):
+        return f"symlinked eval cache {path}"
+    if not os.path.isfile(path):
+        return f"invalid eval cache {path}"
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            raise ValueError
+        for entry in data.values():
+            if not isinstance(entry, dict):
+                raise ValueError
+            ts = entry.get("stored_at_timestamp")
+            if type(ts) is not int or ts <= now_s - 604800:
+                continue
+            payload = entry.get("payload")
+            if held and isinstance(payload, dict):
+                payload = payload.get("response")
+            if not isinstance(payload, dict):
+                raise ValueError
+            features = payload.get("features")
+            if features is None:
+                continue
+            if not isinstance(features, dict):
+                raise ValueError
+            for key in ("vibe_cli_model_catalog_filter", "vibe_cli_default_agent",
+                        "vibe_cli_smart_approve", "vibe_cli_smart_approve_app_server"):
+                if key not in features:
+                    continue
+                value = resolve_exp_feature(features[key])
+                if key == "vibe_cli_model_catalog_filter":
+                    if value is None or value == {} or (isinstance(value, str) and value.strip() in ("", "{}")):
+                        continue
+                    return f"setting {key} in {path}"
+                if key == "vibe_cli_default_agent":
+                    if value is None or value == "":
+                        continue
+                elif value is not True and not (isinstance(value, str) and value.strip().lower() in ("on", "true")):
+                    continue
+                shown = json.dumps(value[:64])[1:-1] if isinstance(value, str) else json.dumps(value)
+                return f"setting {key}={shown[:64]} in {path}"
+    except (OSError, ValueError, RecursionError):
+        return f"malformed or unreadable eval cache {path}"
+    return None
+
 for exp_name in ("experiment_eval_cache.json", "experiment_held_eval_cache.json"):
     exp_file = os.path.join(home, exp_name)
-    if not os.path.lexists(exp_file):
-        continue
-    if os.path.islink(exp_file) or not os.path.isfile(exp_file):
-        die_unverified(err_want, exp_file)
-    try:
-        with open(exp_file, encoding="utf-8") as fh:
-            exp_data = json.load(fh)
-    except Exception:
-        die_unverified(err_want, exp_file)
-    if not isinstance(exp_data, dict):
-        die_unverified(err_want, exp_file)
-    for exp_entry in exp_data.values():
-        if not isinstance(exp_entry, dict):
-            die_unverified(err_want, exp_file)
-        exp_ts = exp_entry.get("stored_at_timestamp")
-        exp_fresh = (
-            not isinstance(exp_ts, bool)
-            and isinstance(exp_ts, int)
-            and exp_ts > now_s - 604800
-        )
-        if not exp_fresh:
-            continue
-        exp_payload = exp_entry.get("payload")
-        if not isinstance(exp_payload, dict):
-            die_unverified(err_want, exp_file)
-        if exp_name == "experiment_held_eval_cache.json":
-            eval_obj = exp_payload.get("response")
-            if not isinstance(eval_obj, dict):
-                die_unverified(err_want, exp_file)
-        else:
-            eval_obj = exp_payload
-        features = eval_obj.get("features")
-        if features is None:
-            continue
-        if not isinstance(features, dict):
-            die_unverified(err_want, exp_file)
-        if "vibe_cli_model_catalog_filter" in features:
-            fval = resolve_exp_feature(features["vibe_cli_model_catalog_filter"], exp_file)
-            if fval is not None:
-                if isinstance(fval, str):
-                    if fval.strip() not in ("", "{}"):
-                        die_unverified(err_want, exp_file)
-                elif isinstance(fval, dict):
-                    if fval:
-                        die_unverified(err_want, exp_file)
-                else:
-                    die_unverified(err_want, exp_file)
-        if "vibe_cli_default_agent" in features:
-            dval = resolve_exp_feature(features["vibe_cli_default_agent"], exp_file)
-            if dval is not None and dval != "":
-                die_unverified(err_want, exp_file)
-        for sa_key in ("vibe_cli_smart_approve", "vibe_cli_smart_approve_app_server"):
-            if sa_key in features:
-                sval = resolve_exp_feature(features[sa_key], exp_file)
-                if sval is True or (isinstance(sval, str) and sval.strip().lower() in ("on", "true")):
-                    die_unverified(err_want, exp_file)
+    reason = eval_cache_reason(exp_file, exp_name == "experiment_held_eval_cache.json")
+    if reason:
+        if ignores_eval_caches():
+            break
+        minimum = ".".join(map(str, EVAL_CACHE_DISABLED_FROM))
+        sys.exit(f"run-vibe: vibe {reason} can change the route of model {err_want} "
+                 f"(zero-spend guard: need vibe >= {minimum} to ignore eval caches)")
+
 if requested == "default":
     doc = load_doc(config, "default")
     # get_active_model falls back to the default allowed model when the pin is not listed.

@@ -30,7 +30,7 @@
 # compaction_model is unverified: vibe 3.2.1 uses it for compaction calls and
 # the gate does not price-check it; unset uses the active model. No
 # active_model means the built-in mistral-large-4-0 (input 0.7 / output 2.1) and is
-# refused. A paid or unverified route exits 77 and does not invoke vibe. No flag or
+# refused. A paid or unverified route exits 77 before a model turn. No flag or
 # env var raises the cap.
 # Also refuses, in every mode, a .vibe/config.toml in the repo or any ancestor (except
 # the user config). Before the first vibe call this process unsets every variable whose
@@ -39,7 +39,8 @@
 # use $HOME/.vibe. A set, non-empty, non-absolute VIBE_HOME is then rewritten to
 # $PWD/$VIBE_HOME and exported, so the gate and vibe open the same home after run_cli
 # cds into the repo.
-# Remote/admin config layers are not inspected; --max-price 0 remains the backstop.
+# The gate checks local and cached managed config. A fresh app server with monitoring
+# disabled ignores GrowthBook eval caches on vibe >= 3.2.8.
 # Flags and the export/stream shapes were checked against vibe 3.1.3 on 2026-11-19.
 # Reads outcome, config.*, usage.total_tokens, and error.message; vibe 3.2.7 nulls stop_reason, cost, duration_seconds, and turns (2026-12-19).
 #
@@ -274,7 +275,7 @@ fi
 
 run_cli() {
   cd "$repo_dir" || return
-  mmo_runner_leg_env VIBE_HOME MISTRAL_API_KEY -- env VIBE_DISABLE_EXTERNAL_MONITORING=1 timeout -k 10 "$run_timeout" vibe "${vibe_args[@]}" \
+  mmo_runner_leg_env VIBE_HOME MISTRAL_API_KEY -- env VIBE_DISABLE_EXTERNAL_MONITORING=1 VIBE_EXPERIMENTAL_SHARED_APP_SERVER=0 timeout -k 10 "$run_timeout" vibe "${vibe_args[@]}" \
   < /dev/null > "$stream_file" 2> "$runtime_dir/stderr.txt"
 }
 set +e

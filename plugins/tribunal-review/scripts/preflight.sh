@@ -229,6 +229,8 @@ if [ "$usable" -lt "$min_ok_legs" ]; then
   fi
   if [ $((usable + available_backup_count)) -lt "$min_ok_legs" ]; then
     echo "PREFLIGHT FAIL: usable legs ($usable) below TRIBUNAL_MIN_OK_LEGS ($min_ok_legs)." >&2
+    jq -r '.[] | select(.status=="failed" or .status=="skipped")
+      | "\(.name) \(.status): \(.note | gsub("[\r\n\u0085\u2028\u2029]+"; " "))"' <<< "$providers_json" >&2
     exit 1
   fi
   add_warning backup-quorum "quorum relies on available backup legs: $available_backup_names"

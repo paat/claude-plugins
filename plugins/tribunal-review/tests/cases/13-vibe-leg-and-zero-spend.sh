@@ -38,10 +38,20 @@ install_vibe_stub() {
   mkdir -p "$fake"
   cat > "$fake/vibe" <<'EOF'
 #!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+  printf '1\n' >> "$VIBE_HOME/version-calls"
+  if [ -f "$VIBE_HOME/stub-version" ]; then
+    cat "$VIBE_HOME/stub-version"
+  else
+    echo 'vibe 3.2.7'
+  fi
+  exit 0
+fi
 printf '1\n' >> "${FIXTURE_VIBE_CALLS:?}"
 printf '%s\n' "${VIBE_MODELS-unset}" > "${FIXTURE_VIBE_MODELS_SEEN:?}"
 if [ -n "${FIXTURE_VIBE_EXTMON_SEEN:-}" ]; then
   printf '%s\n' "${VIBE_DISABLE_EXTERNAL_MONITORING-unset}" > "$FIXTURE_VIBE_EXTMON_SEEN"
+  printf '%s\n' "${VIBE_EXPERIMENTAL_SHARED_APP_SERVER-unset}" > "$FIXTURE_VIBE_EXTMON_SEEN.shared"
 fi
 printf '%s\n' "$@" > "${FIXTURE_VIBE_ARGS:?}"
 outdir=""
@@ -217,6 +227,7 @@ EOF
     ! grep -qxF -- --trust "$1" && ! grep -qxF -- --auto-approve "$1"' _ "$work/args"
   tr_check "stub env does not receive VIBE_MODELS" bash -c '[ "$(cat "$1")" = unset ]' _ "$work/models-seen"
   tr_check "stub env receives VIBE_DISABLE_EXTERNAL_MONITORING=1" bash -c '[ "$(cat "$1")" = 1 ]' _ "$work/extmon-seen"
+  tr_check "stub env receives VIBE_EXPERIMENTAL_SHARED_APP_SERVER=0" grep -Fxq 0 "$work/extmon-seen.shared"
   tr_check "runner does not forward a VIBE_* glob" bash -c \
     'grep -q "tribunal_leg_env VIBE_HOME MISTRAL_API_KEY" "$1" && ! grep -q "tribunal_leg_env .VIBE_\\*" "$1"' _ "$PLUGIN_ROOT/scripts/run-vibe-review.sh"
 
@@ -1446,6 +1457,10 @@ EOF
   tr_check "preflight rejects Mistral 5 at medium effort and refuses 2-leg quorum" bash -c '
     [ "$1" -ne 0 ] &&
     grep -q "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)" "$2"' _ "$pf_med_rc" "$work/preflight-medium.err"
+  tr_check "preflight prints the failed leg and reason after the count, omitting disabled legs" bash -c '
+    [ "$(wc -l < "$1")" -eq 2 ] &&
+    head -1 "$1" | grep -Fxq "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)." &&
+    tail -1 "$1" | grep -q "^vibe failed: invalid TRIBUNAL_VIBE_EFFORT: medium is rejected by Mistral 5"' _ "$work/preflight-medium.err"
 
   mkdir -p "$work/backupinh"
   cat > "$work/backupinh/config.toml" <<'EOF'
@@ -1765,6 +1780,7 @@ EOF
   cat > "$work/mchome/managed_config_cache.json" <<EOF
 {"acct":{"stored_at_timestamp":$xacct_now,"payload":"compaction_model = \"mistral-large-4-0\"\n"}}
 EOF
+  echo 'vibe 3.2.8' > "$work/mchome/stub-version"
   before="$(calls_n)"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/mchome" TRIBUNAL_VIBE_MODEL=mistral-5-flash \
     TRIBUNAL_BASE_REF=HEAD~1 > "$work/mchome-active.json" 2>/dev/null || true
@@ -2001,6 +2017,7 @@ EOF
     FIXTURE_VIBE_MODEL_NAME=mistral-5-0-flash > "$work/gb-exp.json" 2>/dev/null || true
   tr_check "expired experiment_eval_cache entry is ignored" jq -e \
     '.provider=="vibe" and .summary.verdict=="APPROVE"' "$work/gb-exp.json"
+  tr_check "harmless eval caches need no version probe" test ! -e "$work/gbhome/version-calls"
 
   cat > "$work/gbhome/experiment_eval_cache.json" <<EOF
 {"acct":{"stored_at_timestamp":$xacct_now,"payload":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"mistral-5-0-flash":{"thinking":"medium"}}}}}}}}
@@ -2039,6 +2056,33 @@ EOF
       jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
       [ "$2" = "$3" ]' _ "$work/gb-held-${hname}.json" "$before" "$(calls_n)"
   done
+
+  local cache payload version gb_features
+  gb_features='{"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"mistral-5-0-flash":{"thinking":"medium"}}}},"vibe_cli_default_agent":{"defaultValue":"accept-edits"},"vibe_cli_smart_approve":{"defaultValue":true}}'
+  rm "$work/gbhome/experiment_held_eval_cache.json"
+  for cache in experiment_eval_cache.json experiment_held_eval_cache.json; do
+    payload="{\"features\":$gb_features}"
+    if [ "$cache" = experiment_held_eval_cache.json ]; then payload="{\"response\":$payload}"; fi
+    printf '{"acct":{"stored_at_timestamp":%s,"payload":%s}}\n' "$xacct_now" "$payload" > "$work/gbhome/$cache"
+    for version in 3.2.7 unknown; do
+      echo "vibe $version" > "$work/gbhome/stub-version"
+      refuse "$cache on vibe $version" "$work/gb-refused.json" VIBE_HOME="$work/gbhome" TRIBUNAL_BASE_REF=HEAD~1
+      tr_check "$cache refusal names the setting, file and minimum version" jq -e --arg file "$work/gbhome/$cache" \
+        '(.note | contains("setting vibe_cli_model_catalog_filter in " + $file)) and
+         (.note | contains("vibe >= 3.2.8")) and (.note | contains("no verified zero-price route") | not)' "$work/gb-refused.json"
+    done
+    echo 'vibe 3.2.8' > "$work/gbhome/stub-version"
+    before="$(calls_n)"
+    run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/gbhome" TRIBUNAL_BASE_REF=HEAD~1 > "$work/gb-ok.json"
+    tr_check "vibe 3.2.8 launches with $cache" bash -c '
+      jq -e ".summary.verdict==\"APPROVE\"" "$1" >/dev/null && [ "$2" -eq "$3" ]' _ "$work/gb-ok.json" "$((before + 1))" "$(calls_n)"
+    mv "$work/gbhome/$cache" "$work/$cache"
+  done
+  mv "$work"/experiment*eval_cache.json "$work/gbhome/"
+  : > "$work/gbhome/version-calls"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/gbhome" TRIBUNAL_BASE_REF=HEAD~1 > "$work/gb-both.json"
+  tr_check "both eval caches share one version probe" bash -c '
+    jq -e ".summary.verdict==\"APPROVE\"" "$1" >/dev/null && [ "$(wc -l < "$2")" -eq 1 ]' _ "$work/gb-both.json" "$work/gbhome/version-calls"
 
   # 4) enable_model_catalog = false still validates model_catalog_cache.json JSON object root.
   mkdir -p "$work/disarr"
