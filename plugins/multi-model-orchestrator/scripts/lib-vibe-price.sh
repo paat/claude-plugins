@@ -256,7 +256,7 @@ EVAL_CACHE_DISABLED_FROM = (3, 2, 8)
 def ignores_eval_caches():
     try:
         version = subprocess.run(
-            ["vibe", "--version"], check=True, timeout=10,
+            ["vibe", "--version"], cwd=repo_dir or None, check=True, timeout=10,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
                  "VIBE_HOME": home, "VIBE_DISABLE_EXTERNAL_MONITORING": "1"},

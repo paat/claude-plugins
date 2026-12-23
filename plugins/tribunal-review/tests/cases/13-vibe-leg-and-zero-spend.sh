@@ -40,7 +40,9 @@ install_vibe_stub() {
 #!/usr/bin/env bash
 if [ "${1:-}" = --version ]; then
   printf '1\n' >> "$VIBE_HOME/version-calls"
-  if [ -f "$VIBE_HOME/stub-version" ]; then
+  if [ -f ./stub-version ]; then
+    cat ./stub-version
+  elif [ -f "$VIBE_HOME/stub-version" ]; then
     cat "$VIBE_HOME/stub-version"
   else
     echo 'vibe 3.2.7'
@@ -2092,6 +2094,7 @@ EOF
   local cache payload version gb_features
   gb_features='{"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"mistral-5-0-flash":{"thinking":"medium"}}}},"vibe_cli_default_agent":{"defaultValue":"accept-edits"},"vibe_cli_smart_approve":{"defaultValue":true}}'
   rm "$work/gbhome/experiment_held_eval_cache.json"
+  mkdir "$repo/caller"
   for cache in experiment_eval_cache.json experiment_held_eval_cache.json; do
     payload="{\"features\":$gb_features}"
     if [ "$cache" = experiment_held_eval_cache.json ]; then payload="{\"response\":$payload}"; fi
@@ -2104,6 +2107,11 @@ EOF
          (.note | contains("vibe >= 3.2.8")) and (.note | contains("no verified zero-price route") | not)' "$work/gb-refused.json"
     done
     echo 'vibe 3.2.8' > "$work/gbhome/stub-version"
+    echo 'vibe 3.2.7' > "$repo/stub-version"
+    repo="$repo/caller" refuse "$cache on vibe 3.2.7 in the launch directory" "$work/gb-refused.json" VIBE_HOME="$work/gbhome" TRIBUNAL_BASE_REF=HEAD~1
+    tr_check "$cache refusal uses the launch directory version" jq -e --arg file "$work/gbhome/$cache" \
+      '.note | contains("setting vibe_cli_model_catalog_filter in " + $file)' "$work/gb-refused.json"
+    rm "$repo/stub-version"
     before="$(calls_n)"
     run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/gbhome" TRIBUNAL_BASE_REF=HEAD~1 > "$work/gb-ok.json"
     tr_check "vibe 3.2.8 launches with $cache" bash -c '

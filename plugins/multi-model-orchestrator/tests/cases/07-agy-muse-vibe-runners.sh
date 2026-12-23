@@ -2920,6 +2920,16 @@ EOF
 done
 
 gb_features='{"vibe_cli_model_catalog_filter":{"defaultValue":{"settings":{"catalog-id":{"thinking":"medium"}}}},"vibe_cli_default_agent":{"defaultValue":"accept-edits"},"vibe_cli_smart_approve":{"defaultValue":true}}'
+mkdir "$VB/cwd-bin"
+cat > "$VB/cwd-bin/vibe" <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ] && [ . -ef "$VIBE_HOME/../repo" ]; then
+  echo 'vibe 3.2.7'
+  exit 0
+fi
+exec "$VIBE_HOME/../bin/vibe" "$@"
+STUB
+chmod +x "$VB/cwd-bin/vibe"
 rm -f "$gb_home/experiment_held_eval_cache.json"
 for cache in experiment_eval_cache.json experiment_held_eval_cache.json; do
   payload="{\"features\":$gb_features}"
@@ -2936,6 +2946,9 @@ for cache in experiment_eval_cache.json experiment_held_eval_cache.json; do
     absent "$VB/err" 'no verified zero-price route' 'eval cache refusal identifies the override'
   done
   echo 'vibe 3.2.8' > "$gb_home/stub-version"
+  vibe_rc 77 env PATH="$VB/cwd-bin:$PATH" VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+  contains "$VB/err" "setting vibe_cli_model_catalog_filter in $gb_home/$cache" "vibe 3.2.7 in the launch directory refuses $cache"
   vibe_rc 0 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
   [ "$(vibe_calls)" = "$((before + 1))" ] || fail "vibe 3.2.8 ignores $cache"
   rm "$gb_home/$cache"

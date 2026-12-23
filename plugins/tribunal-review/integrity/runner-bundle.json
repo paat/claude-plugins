@@ -58,7 +58,7 @@
     },
     {
       "path": "scripts/lib-vibe-price.sh",
-      "sha256": "548167200d105cfb3f48633feb95cd15cf4312223bcf66122c33fd1da6196451"
+      "sha256": "7324784a345377216edc3d5fcdd1e8bf67aaaf4abce6b43ced6e76ca22ed19ee"
     },
     {
       "path": "scripts/lib.sh",
