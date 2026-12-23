@@ -10,6 +10,12 @@ tribunal_vibe_model() {
   printf '%s\n' "${TRIBUNAL_VIBE_MODEL:-mistral-5-flash}"
 }
 
+mmo_vibe_exec() (  # DIR TIMEOUT ARG...
+  if [ -n "$1" ]; then cd "$1" || return 1; fi
+  tribunal_leg_env VIBE_HOME MISTRAL_API_KEY -- env VIBE_DISABLE_EXTERNAL_MONITORING=1 VIBE_EXPERIMENTAL_SHARED_APP_SERVER=0 \
+    timeout -k 10 "$2" vibe "${@:3}"
+)
+
 # Drop vibe_* from this process (any case) except VIBE_HOME. ${name^^} follows
 # the locale (tr_TR maps i to İ), so match the ASCII spelling.
 tribunal_vibe_scrub_env() {
@@ -392,13 +398,7 @@ tribunal_backup_installed() {
     deepseek) tribunal_deepseek_available >/dev/null ;;
     gemini) command -v agy >/dev/null 2>&1 && tribunal_gemini_available >/dev/null ;;
     qwen) command -v qwen >/dev/null 2>&1 ;;
-    vibe)
-      if [ "$#" -ge 2 ]; then
-        tribunal_vibe_available "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" >/dev/null
-      else
-        tribunal_vibe_available >/dev/null
-      fi
-      ;;
+    vibe) tribunal_vibe_available >/dev/null ;;
     *) return 1 ;;
   esac
 }
@@ -407,8 +407,10 @@ tribunal_backup_installed() {
 # effective risk tier (default T2). Exports TRIBUNAL_<P>=on|off for all 8 providers
 # and TRIBUNAL_<P>_MODEL / TRIBUNAL_<P>_EFFORT for selected and backup rows unless
 # already set by the operator. Sets TRIBUNAL_SELECTED_PANEL_SIZE,
-# TRIBUNAL_SELECTED_PANEL_JSON, TRIBUNAL_SELECTED_BACKUPS, and TRIBUNAL_EXPLICIT_OFF.
+# TRIBUNAL_SELECTED_PANEL_JSON, TRIBUNAL_SELECTED_BACKUPS, TRIBUNAL_EXPLICIT_OFF
+# and TRIBUNAL_VIBE_UNAVAILABLE_REASON.
 tribunal_select_panel() {
+  TRIBUNAL_VIBE_UNAVAILABLE_REASON=""
   local tier effective_tier panel_size panel_file explicit_backups=0 tab=$'\t'
   local p upper toggle_var toggle_val model_var effort_var eff_model eff_effort
   local line lineno=0 row_tier row_provider row_model row_effort
@@ -503,7 +505,9 @@ tribunal_select_panel() {
     case "$explicit_off" in *" $p "*) continue ;; esac
     if [ "$p" = vibe ]; then
       # The panel row's model and effective effort (matching execution semantics).
-      if tribunal_backup_installed "$p" "${TRIBUNAL_VIBE_MODEL:-${row_models[vibe]:-}}" "$(git rev-parse --show-toplevel 2>/dev/null || true)" "${row_efforts[vibe]:-}" "$effective_tier" "${row_models[vibe]:-}"; then
+      command -v vibe >/dev/null 2>&1 || continue
+      if TRIBUNAL_VIBE_UNAVAILABLE_REASON="$(tribunal_vibe_available "${TRIBUNAL_VIBE_MODEL:-${row_models[vibe]}}" \
+          "$(git rev-parse --show-toplevel 2>/dev/null || true)" "${row_efforts[vibe]}" "$effective_tier" "${row_models[vibe]}")"; then
         avail_set="${avail_set}${p} "
       fi
     elif tribunal_backup_installed "$p"; then

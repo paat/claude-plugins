@@ -35,10 +35,10 @@ mmo_vibe_project_config() {
   return 1
 }
 
-# argv: requested-model home. Exit 0 when the last matching [[models]] row is numerically free.
+# Exit 3 only when an eval cache is the sole remaining objection to a free route.
 # shellcheck disable=SC2016
 read -r -d '' MMO_VIBE_PRICE_PY <<'PY' || true
-import decimal, fnmatch, ipaddress, json, math, os, re, subprocess, sys, time, unicodedata, urllib.parse
+import decimal, fnmatch, ipaddress, json, math, os, re, sys, time, unicodedata, urllib.parse
 
 def die_unverified(model, config):
     sys.stderr.write(
@@ -250,22 +250,6 @@ if os.path.lexists(managed_cache):
             if not isinstance(mc_payload, str) or mc_payload.strip():
                 die_unverified(err_want, managed_cache)
 
-# Verified 2026-12-23: with VIBE_DISABLE_EXTERNAL_MONITORING=1 a fresh app server skips both GrowthBook eval caches.
-EVAL_CACHE_DISABLED_FROM = (3, 2, 8)
-
-def ignores_eval_caches():
-    try:
-        version = subprocess.run(
-            ["vibe", "--version"], cwd=repo_dir or None, check=True, timeout=10,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
-                 "VIBE_HOME": home, "VIBE_DISABLE_EXTERNAL_MONITORING": "1"},
-        ).stdout.strip()
-        match = re.fullmatch(rb"(?:vibe\s+)?(\d+)\.(\d+)\.(\d+)", version)
-        return bool(match) and tuple(map(int, match.groups())) >= EVAL_CACHE_DISABLED_FROM
-    except (OSError, subprocess.SubprocessError, KeyError, ValueError):
-        return False
-
 def resolve_exp_feature(fdef):
     if not isinstance(fdef, dict):
         raise ValueError
@@ -327,16 +311,6 @@ def eval_cache_reason(path, held):
     except (OSError, ValueError, RecursionError):
         return f"malformed or unreadable eval cache {path}"
     return None
-
-for exp_name in ("experiment_eval_cache.json", "experiment_held_eval_cache.json"):
-    exp_file = os.path.join(home, exp_name)
-    reason = eval_cache_reason(exp_file, exp_name == "experiment_held_eval_cache.json")
-    if reason:
-        if ignores_eval_caches():
-            break
-        minimum = ".".join(map(str, EVAL_CACHE_DISABLED_FROM))
-        sys.exit(f"run-vibe: vibe {reason} can change the route of model {err_want} "
-                 f"(zero-spend guard: need vibe >= {minimum} to ignore eval caches)")
 
 if requested == "default":
     doc = load_doc(config, "default")
@@ -1055,6 +1029,16 @@ if not explicit_effort or explicit_effort in ("default", "-"):
     if len(view_thinkings) > 1:
         die_unverified(want, config)
 want_thinking = next(iter(view_thinkings)) if len(view_thinkings) == 1 else next(iter(cat_thinkings))
+# Verified 2026-12-23: with monitoring disabled a fresh app server skips both caches from the minimum version below.
+if sys.argv[7:] != ["--skip-eval-caches"]:
+    for exp_name in ("experiment_eval_cache.json", "experiment_held_eval_cache.json"):
+        exp_file = os.path.join(home, exp_name)
+        reason = eval_cache_reason(exp_file, exp_name == "experiment_held_eval_cache.json")
+        if reason:
+            print(f"run-vibe: vibe {reason} can change the route of model {err_want} "
+                  f"(zero-spend guard: need vibe >= {sys.argv[6]} to ignore eval caches)", file=sys.stderr)
+            raise SystemExit(3)
+
 if emit_route:
     sys.stdout.write(
         want + "\n" + target + "\n" + chosen["name"] + "\n" + want_catalog + "\n" + want_thinking + "\n"
@@ -1075,7 +1059,24 @@ _mmo_vibe_check_free_route() {
       "$requested" "$config" >&2
     return 1
   fi
-  python3 -I -c "$MMO_VIBE_PRICE_PY" "$requested" "$home" "$emit_flag" "$repo_dir" "$explicit_effort" || return 1
+  local minimum=3.2.8 reason rc=0
+  local -a gate=(python3 -I -c "$MMO_VIBE_PRICE_PY" "$requested" "$home" "$emit_flag" "$repo_dir" "$explicit_effort" "$minimum")
+  # Preserve the route on stdout and hold the refusal until the probe decides it.
+  { reason="$("${gate[@]}" 2>&1 >&3)" || rc=$?; } 3>&1
+  [ "$rc" -ne 0 ] || return 0
+  if [ "$rc" -eq 3 ] && declare -F mmo_vibe_exec >/dev/null &&
+      (set -o pipefail
+       mmo_vibe_exec "$repo_dir" 10 --version </dev/null 2>/dev/null | python3 -I -c '
+import re, sys
+minimum = tuple(map(int, sys.argv[1].split(".")))
+match = re.fullmatch(rb"(?:vibe\s+)?(\d+)\.(\d+)\.(\d+)", sys.stdin.buffer.read().strip())
+sys.exit(0 if match and tuple(map(int, match.groups())) >= minimum else 1)
+' "$minimum"); then
+    "${gate[@]}" --skip-eval-caches || return 1
+  else
+    printf '%s\n' "$reason" >&2
+    return 1
+  fi
 }
 
 # Resolve the effective model and refuse unless the last matching [[models]] row is explicitly free.

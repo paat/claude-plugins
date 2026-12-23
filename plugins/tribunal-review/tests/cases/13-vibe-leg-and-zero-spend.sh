@@ -40,12 +40,17 @@ install_vibe_stub() {
 #!/usr/bin/env bash
 if [ "${1:-}" = --version ]; then
   printf '1\n' >> "$VIBE_HOME/version-calls"
-  if [ -f ./stub-version ]; then
+  if [ -n "${TOOLCHAIN_VERSION:-}" ]; then
+    echo "vibe $TOOLCHAIN_VERSION"
+  elif [ -f ./stub-version ]; then
     cat ./stub-version
   elif [ -f "$VIBE_HOME/stub-version" ]; then
     cat "$VIBE_HOME/stub-version"
   else
     echo 'vibe 3.2.7'
+  fi
+  if [ -f "$VIBE_HOME/next-version" ]; then
+    mv "$VIBE_HOME/next-version" "$VIBE_HOME/stub-version"
   fi
   exit 0
 fi
@@ -230,8 +235,11 @@ EOF
   tr_check "stub env does not receive VIBE_MODELS" bash -c '[ "$(cat "$1")" = unset ]' _ "$work/models-seen"
   tr_check "stub env receives VIBE_DISABLE_EXTERNAL_MONITORING=1" bash -c '[ "$(cat "$1")" = 1 ]' _ "$work/extmon-seen"
   tr_check "stub env receives VIBE_EXPERIMENTAL_SHARED_APP_SERVER=0" grep -Fxq 0 "$work/extmon-seen.shared"
-  tr_check "runner does not forward a VIBE_* glob" bash -c \
-    'grep -q "tribunal_leg_env VIBE_HOME MISTRAL_API_KEY" "$1" && ! grep -q "tribunal_leg_env .VIBE_\\*" "$1"' _ "$PLUGIN_ROOT/scripts/run-vibe-review.sh"
+  tr_check "runner does not forward a VIBE_* glob" bash -c '
+    grep -q "^mmo_vibe_exec " "$1" &&
+    grep -q "tribunal_leg_env VIBE_HOME MISTRAL_API_KEY --" "$2" &&
+    ! grep -E "tribunal_leg_env .*VIBE_\\*" "$1" "$2"' \
+    _ "$PLUGIN_ROOT/scripts/run-vibe-review.sh" "$PLUGIN_ROOT/scripts/lib-panel.sh"
 
   before="$(calls_n)"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_VIBE_EFFORT=medium \
@@ -2043,6 +2051,14 @@ EOF
     head -1 "$2" | grep -Fxq "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)." &&
     [[ "$(tail -1 "$2")" == "vibe unavailable: "*"setting vibe_cli_model_catalog_filter in $3"*"model mistral-large-4"*"vibe >= 3.2.8"* ]]' \
     _ "$gb_rc" "$work/gb-auto.err" "$work/gbhome/experiment_eval_cache.json"
+  echo 'vibe 3.2.8' > "$work/gbhome/next-version"
+  : > "$work/gbhome/version-calls"
+  gb_rc=0
+  "${gb_preflight[@]}" bash "$PLUGIN_ROOT/scripts/preflight.sh" > /dev/null 2>"$work/gb-changed.err" || gb_rc=$?
+  tr_check "preflight keeps the selection refusal even if a later probe would pass" bash -c '
+    [ "$1" -eq 1 ] && cmp "$2" "$3" && [ "$(wc -l < "$4")" -eq 1 ]' \
+    _ "$gb_rc" "$work/gb-auto.err" "$work/gb-changed.err" "$work/gbhome/version-calls"
+  rm "$work/gbhome/stub-version"
   gb_rc=0
   "${gb_preflight[@]}" TRIBUNAL_CODEX=off bash "$PLUGIN_ROOT/scripts/preflight.sh" > /dev/null 2>"$work/gb-zero.err" || gb_rc=$?
   tr_check "preflight reports the vibe eval-cache refusal when no legs are usable" bash -c '
@@ -2112,6 +2128,10 @@ EOF
     tr_check "$cache refusal uses the launch directory version" jq -e --arg file "$work/gbhome/$cache" \
       '.note | contains("setting vibe_cli_model_catalog_filter in " + $file)' "$work/gb-refused.json"
     rm "$repo/stub-version"
+    refuse "$cache on vibe 3.2.7 selected by TRIBUNAL_LEG_ENV" "$work/gb-refused.json" \
+      VIBE_HOME="$work/gbhome" TRIBUNAL_BASE_REF=HEAD~1 TRIBUNAL_LEG_ENV='FIXTURE_* TOOLCHAIN_VERSION' TOOLCHAIN_VERSION=3.2.7
+    tr_check "$cache refusal uses the forwarded selector" jq -e --arg file "$work/gbhome/$cache" \
+      '.note | contains("setting vibe_cli_model_catalog_filter in " + $file)' "$work/gb-refused.json"
     before="$(calls_n)"
     run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/gbhome" TRIBUNAL_BASE_REF=HEAD~1 > "$work/gb-ok.json"
     tr_check "vibe 3.2.8 launches with $cache" bash -c '

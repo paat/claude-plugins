@@ -2930,6 +2930,16 @@ fi
 exec "$VIBE_HOME/../bin/vibe" "$@"
 STUB
 chmod +x "$VB/cwd-bin/vibe"
+mkdir "$VB/selector-bin"
+cat > "$VB/selector-bin/vibe" <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+  echo "vibe ${TOOLCHAIN_VERSION:-3.2.8}"
+  exit 0
+fi
+exec "$VIBE_HOME/../bin/vibe" "$@"
+STUB
+chmod +x "$VB/selector-bin/vibe"
 rm -f "$gb_home/experiment_held_eval_cache.json"
 for cache in experiment_eval_cache.json experiment_held_eval_cache.json; do
   payload="{\"features\":$gb_features}"
@@ -2949,7 +2959,12 @@ for cache in experiment_eval_cache.json experiment_held_eval_cache.json; do
   vibe_rc 77 env PATH="$VB/cwd-bin:$PATH" VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
   vibe_same_calls "$before"
   contains "$VB/err" "setting vibe_cli_model_catalog_filter in $gb_home/$cache" "vibe 3.2.7 in the launch directory refuses $cache"
+  vibe_rc 77 env PATH="$VB/selector-bin:$PATH" VIBE_HOME="$gb_home" MMO_LEG_ENV=TOOLCHAIN_VERSION TOOLCHAIN_VERSION=3.2.7 \
+    bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+  vibe_same_calls "$before"
+  contains "$VB/err" "setting vibe_cli_model_catalog_filter in $gb_home/$cache" "forwarded selector chooses vibe 3.2.7"
   vibe_rc 0 env VIBE_HOME="$gb_home" bash "$VIBE_RUN" --mode implement --model catalog-id --repo "$VR" --timeout 30
+  absent "$VB/err" 'to ignore eval caches' 'accepted route suppresses the eval cache refusal'
   [ "$(vibe_calls)" = "$((before + 1))" ] || fail "vibe 3.2.8 ignores $cache"
   rm "$gb_home/$cache"
 done
