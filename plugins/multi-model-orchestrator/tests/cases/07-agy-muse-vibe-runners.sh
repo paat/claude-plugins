@@ -532,6 +532,19 @@ vibe_same_calls() {
   [ "$after" = "$before" ] || fail "vibe launched (calls $before -> $after): $(cat "$VB/err")"
 }
 
+mkdir -p "$VB/hung"
+cat > "$VB/hung/vibe" <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+  touch "$VIBE_HOME/probed"
+  exec sleep 30
+fi
+touch "$VIBE_HOME/launched"
+STUB
+chmod +x "$VB/hung/vibe"
+vibe_rc 127 PATH="$VB/hung:$PATH" timeout -k 1 15 bash "$VIBE_RUN" --mode implement --repo "$VR"
+[ -f "$VB/home/probed" ] && [ ! -e "$VB/home/launched" ] || fail 'hung vibe --version must time out before launch'
+
 paid="$VB/paid-home"; mkdir -p "$paid"
 cat > "$paid/config.toml" <<'EOF'
 active_model = "paid-model"

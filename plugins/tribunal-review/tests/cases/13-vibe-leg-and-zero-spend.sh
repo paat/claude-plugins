@@ -2029,6 +2029,24 @@ EOF
     jq -e ".provider==\"vibe\" and .status==\"disabled\"" "$1" >/dev/null &&
     [ "$2" = "$3" ]' _ "$work/gb-active.json" "$before" "$(calls_n)"
 
+  printf 'T2\tvibe\tmistral-large-4\tmedium\n' > "$work/gb-panel.tsv"
+  local -a gb_preflight=(env -u TRIBUNAL_VIBE -u TRIBUNAL_VIBE_MODEL -u TRIBUNAL_VIBE_EFFORT
+    PATH="$fake:/usr/bin:/bin" HOME="$work/nohome" VIBE_HOME="$work/gbhome" MISTRAL_API_KEY=fixture
+    TRIBUNAL_REVIEW_PANEL="$work/gb-panel.tsv" TRIBUNAL_RISK=T2 TRIBUNAL_BASE_REF=HEAD~1
+    TRIBUNAL_CODEX=on TRIBUNAL_PANEL_SIZE=2 TRIBUNAL_MIN_OK_LEGS=2 TRIBUNAL_BACKUP_LEGS=off)
+  local gb_rc=0
+  "${gb_preflight[@]}" bash "$PLUGIN_ROOT/scripts/preflight.sh" > /dev/null 2>"$work/gb-auto.err" || gb_rc=$?
+  tr_check "preflight explains why auto selection dropped vibe on 3.2.7" bash -c '
+    [ "$1" -eq 1 ] && [ "$(wc -l < "$2")" -eq 2 ] &&
+    head -1 "$2" | grep -Fxq "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)." &&
+    [[ "$(tail -1 "$2")" == "vibe unavailable: "*"setting vibe_cli_model_catalog_filter in $3"*"model mistral-large-4"*"vibe >= 3.2.8"* ]]' \
+    _ "$gb_rc" "$work/gb-auto.err" "$work/gbhome/experiment_eval_cache.json"
+  gb_rc=0
+  "${gb_preflight[@]}" TRIBUNAL_VIBE=off bash "$PLUGIN_ROOT/scripts/preflight.sh" > /dev/null 2>"$work/gb-off.err" || gb_rc=$?
+  tr_check "preflight omits explicitly disabled vibe" bash -c '
+    [ "$1" -eq 1 ] && [ "$(cat "$2")" = "PREFLIGHT FAIL: usable legs (1) below TRIBUNAL_MIN_OK_LEGS (2)." ]' \
+    _ "$gb_rc" "$work/gb-off.err"
+
   rm -f "$work/gbhome/experiment_eval_cache.json"
   cat > "$work/gbhome/experiment_held_eval_cache.json" <<EOF
 {"acct":{"stored_at_timestamp":$xacct_now,"payload":{"response":{"features":{"vibe_cli_model_catalog_filter":{"defaultValue":{}}}}}}}

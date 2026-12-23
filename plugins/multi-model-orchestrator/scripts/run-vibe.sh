@@ -169,7 +169,7 @@ case "${VIBE_HOME-}" in
   /*) ;;
   *) VIBE_HOME="$PWD/$VIBE_HOME"; export VIBE_HOME ;;
 esac
-ver="$(mmo_leg_env VIBE_HOME -- vibe --version 2>/dev/null)" || ver=""
+ver="$(mmo_leg_env VIBE_HOME -- timeout -k 1 10 vibe --version 2>/dev/null)" || ver=""
 if ! [[ "$ver" =~ ^[^0-9]*([0-9]+)\. ]] || [ "${BASH_REMATCH[1]}" -lt 3 ]; then
   printf 'run-vibe: needs Mistral Vibe 3 or newer; found %s\n' "${ver:-none}" >&2
   exit 127
