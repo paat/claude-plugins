@@ -93,6 +93,10 @@ bundle_drift() {
 check 'same-root bundle drift names changed bundle root and refuses finalize' bundle_drift
 cp "$work/bundle.saved" "$plugin/integrity/runner-bundle.json"
 
+mkdir "$work/no-git"
+printf '#!/usr/bin/env bash\ntouch "$TMPDIR/git.called"\nexit 99\n' > "$work/no-git/git"
+chmod +x "$work/no-git/git"
+
 verify_mixed_loss() {
   local root="$work/verify-linked" dir="$work/verify-collection" tmp="$work/tmp\\verify" sha identity
   mkdir "$tmp" && cp -R "$repo" "$work/verify-repo" || return 1
@@ -106,6 +110,12 @@ verify_mixed_loss() {
   git -C "$root" config branch.fixture.remote origin || return 1
   TMPDIR="$tmp" "${verify[@]}" > "$tmp/out" 2> "$tmp/err" \
     && [ "$(git -C "$root" config branch.fixture.remote)" = origin ] || { cat "$tmp/err" >&2; return 1; }
+  mv "$dir/git-surface/config" "$tmp/config" || return 1
+  ! PATH="$work/no-git:$PATH" TMPDIR="$tmp" "${verify[@]}" > "$tmp/out" 2> "$tmp/err" \
+    && [ ! -e "$tmp/git.called" ] && grep -Fq "snapshot missing, unreadable or corrupt: $dir/git-surface/config" "$tmp/err" \
+    && grep -Fq "shared git config also changed or unreadable: $work/verify-repo/.git/config (not restored, inspect before using Git)" "$tmp/err" \
+    && [ "$(git -C "$root" config branch.fixture.remote)" = origin ] || { cat "$tmp/err" >&2; return 1; }
+  mv "$tmp/config" "$dir/git-surface/config" || return 1
   rm -- "$dir/git-surface/commondir" && printf 'bad\n' > "$root/.git" || return 1
   ! TMPDIR="$tmp" "${verify[@]}" > "$tmp/out" 2> "$tmp/err" \
     && grep -Eq 'snapshot missing.*/commondir$' "$tmp/err" && grep -Fq "git surface changed: $root/.git" "$tmp/err" \
@@ -180,6 +190,28 @@ check 'same-size corrupt snapshot cannot replace commondir' snapshot_case corrup
 check 'valid snapshots restore live changes in place' snapshot_case live
 check 'missing config snapshot still restores live gitfile and commondir changes' snapshot_case mixed
 check 'unlink after validation cannot truncate the gitfile' snapshot_case late
+
+cleanup_after_loss() {
+  local tmp="$work/tmp-cleanup" root="$work/linked-cleanup" admin rc=0
+  mkdir "$tmp" && git -C "$repo" worktree add -q --detach "$root" || return 1
+  admin="$(git -C "$root" rev-parse --absolute-git-dir)" || return 1
+  cp "$root/.git" "$tmp/gitfile.before" && cp "$admin/commondir" "$tmp/commondir.before" || return 1
+  sed '/^require_tools$/,$d' "$plugin/scripts/collect-review-evidence.sh" > "$plugin/scripts/collector-functions.sh" || return 1
+  TMPDIR="$tmp" bash -c '
+    . "$1/scripts/collector-functions.sh"
+    SURFACE_ROOT="$2"
+    pin_git_surface
+    PATH="$3:$PATH"
+    rm "$CONFIG_SNAPSHOT"
+    ! check_git_surface && [ "$SURFACE_FAILED" -eq 1 ] || exit 2
+    printf "late change\n" > "$SURFACE_ROOT/.git"
+    printf "late change\n" > "$SURFACE_GITDIR/commondir"
+  ' _ "$plugin" "$root" "$work/no-git" 2> "$tmp/err" || rc=$?
+  [ "$rc" -eq 1 ] && [ ! -e "$tmp/git.called" ] && [ "$(grep -c 'snapshot missing' "$tmp/err")" -eq 1 ] \
+    && [ "$(grep -c 'only if the worktree needs repair' "$tmp/err")" -eq 1 ] \
+    && cmp "$tmp/gitfile.before" "$root/.git" && cmp "$tmp/commondir.before" "$admin/commondir"
+}
+check 'cleanup repairs late resolution changes after snapshot loss without Git or repeated diagnostics' cleanup_after_loss
 
 repair_instructions() (
   . "$plugin/scripts/collector-git-surface.sh"

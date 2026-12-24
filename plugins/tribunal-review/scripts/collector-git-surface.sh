@@ -155,7 +155,9 @@ snapshot_surface_file() {
 
 snapshot_failure() {
   local common="$SURFACE_COMMON"
-  printf 'tribunal evidence: git surface snapshot missing, unreadable or corrupt: %s/%s\n' "$SURFACE_SNAPSHOTS" "$1" >&2
+  [[ " ${SURFACE_LOSSES:-} " != *" $1 "* ]] || return 1
+  SURFACE_LOSSES+=" $1"
+  printf 'tribunal evidence: git surface snapshot missing, unreadable or corrupt: %s/%s\n' "${2:-$SURFACE_SNAPSHOTS}" "$1" >&2
   if [ "$SURFACE_FAILED" -eq 0 ] && [ "$SURFACE_KIND" = file ]; then
     printf 'Run these commands only if the worktree needs repair.\n' >&2
     printf "rm -f -- %q && (set -C; printf '%%s\\\\n' 'gitdir: %s' > %q)\n" \
@@ -171,7 +173,7 @@ snapshot_failure() {
 }
 
 check_surface_snapshot() {
-  same_surface_file "$SURFACE_SNAPSHOTS/$1" "$2" || snapshot_failure "$1"
+  same_surface_file "$SURFACE_SNAPSHOTS/$1" "$2" || snapshot_failure "$1" "${3:-}"
 }
 
 same_surface_dir() {
@@ -220,15 +222,10 @@ restore_surface_file() {
 }
 
 check_git_surface() {
-  local changes config_copy problem="" root_git git_ok=0 common_ok=0 root_bad=0 commondir_bad=0
-  local root_snapshot_ok=1 commondir_snapshot_ok=1 config_snapshot_ok=1
-  [ "$SURFACE_FAILED" -eq 0 ] || return 1
+  local problem="" root_git git_ok=0 common_ok=0 root_bad=0 commondir_bad=0 rc=0
+  local root_snapshot_ok=1 commondir_snapshot_ok=1 source="${2:-}"
+  [ "$SURFACE_FAILED" -eq 0 ] || [ "${1:-}" = cleanup ] || return 1
   [ "$SURFACE_PINNED" -eq 1 ] || return 0
-  if [ "$SURFACE_KIND" = file ]; then check_surface_snapshot root.git "$SURFACE_ROOT_SHA" || root_snapshot_ok=0; fi
-  if [ "$SURFACE_COMMONDIR_SHA" != - ]; then
-    check_surface_snapshot commondir "$SURFACE_COMMONDIR_SHA" || commondir_snapshot_ok=0
-  fi
-  check_surface_snapshot config "$SURFACE_CONFIG_SHA" || config_snapshot_ok=0
   root_git="$SURFACE_ROOT/.git"
   if same_surface_dir "$SURFACE_GITDIR" "$SURFACE_GITDIR_ID"; then git_ok=1; fi
   if same_surface_dir "$SURFACE_COMMON" "$SURFACE_COMMON_ID"; then common_ok=1; fi
@@ -250,6 +247,20 @@ check_git_surface() {
       problem="${problem:+$problem; }$SURFACE_GITDIR/commondir (resolution changed)"
     fi
   fi
+  # After stopping reviewers, retry only resolution repairs. The restore checks
+  # the bytes again, and a latched failure must never reach Git.
+  if [ "$SURFACE_FAILED" -eq 0 ]; then
+    check_surface_snapshot config "$SURFACE_CONFIG_SHA" "$source" || rc=1
+    if [ -z "$problem" ] && [ "$rc" -eq 0 ]; then
+      check_live_config || rc=1
+    elif [ "$common_ok" -eq 1 ] && ! same_surface_file "$CONFIG_FILE" "$SURFACE_CONFIG_SHA"; then
+      printf 'tribunal evidence: shared git config also changed or unreadable: %s (not restored, inspect before using Git)\n' "$CONFIG_FILE" >&2
+    fi
+    if [ "$SURFACE_KIND" = file ]; then check_surface_snapshot root.git "$SURFACE_ROOT_SHA" "$source" || root_snapshot_ok=0; fi
+    if [ "$SURFACE_COMMONDIR_SHA" != - ]; then
+      check_surface_snapshot commondir "$SURFACE_COMMONDIR_SHA" "$source" || commondir_snapshot_ok=0
+    fi
+  fi
   if [ -n "$problem" ]; then
     printf 'tribunal evidence: git surface changed: %s\n' "$problem" >&2
     if [ "$root_bad" -eq 1 ] && [ "$SURFACE_KIND" = file ] && [ "$root_snapshot_ok" -eq 1 ]; then
@@ -263,24 +274,26 @@ check_git_surface() {
         rm -f -- "$SURFACE_GITDIR/commondir" || printf 'cannot remove planted commondir: %s\n' "$SURFACE_GITDIR/commondir" >&2
       fi
     fi
-    # Even classifying branch-only config changes invokes Git.
-    if [ "$common_ok" -eq 1 ] && ! same_surface_file "$CONFIG_FILE" "$SURFACE_CONFIG_SHA"; then
-      printf 'tribunal evidence: shared git config also changed or unreadable: %s (not restored, inspect before using Git)\n' "$CONFIG_FILE" >&2
-    fi
     SURFACE_FAILED=1
-    return 1
   fi
-  [ "$config_snapshot_ok" -eq 1 ] || return 1
-  config_copy="$(mktemp)" || return 1
+  [ "$SURFACE_FAILED" -eq 0 ] && [ "$rc" -eq 0 ]
+}
+
+check_live_config() {
+  local changes config_copy
+  config_copy="$(mktemp "$SURFACE_SNAPSHOTS/config.XXXXXX")" || {
+    [ -d "$SURFACE_SNAPSHOTS" ] || snapshot_failure config
+    return 1
+  }
   if read_surface_file "$CONFIG_FILE" > "$config_copy"; then
     if [ "$(sha_file "$config_copy")" = "$SURFACE_CONFIG_SHA" ]; then
       rm -f -- "$config_copy"
-      return "$SURFACE_FAILED"
+      return 0
     fi
     if changes="$(changed_config_keys "$config_copy")"; then
       rm -f -- "$config_copy"
       # Upstream tracking writes from concurrent operator sessions are legitimate.
-      printf '%s' "$changes" | jq -e 'all(.[]; startswith("branch."))' >/dev/null && return "$SURFACE_FAILED"
+      printf '%s' "$changes" | jq -e 'all(.[]; startswith("branch."))' >/dev/null && return 0
       changes="$(printf '%s' "$changes" | jq -r '.[:20][]')"
     else
       changes='config key names unavailable (cannot parse config)'
@@ -296,20 +309,20 @@ check_git_surface() {
 }
 
 load_git_surface() {
-  local manifest="$1" name metadata file
+  local manifest="$1" name metadata file source
   SURFACE_STATE="$(jq -c .git_surface "$manifest")"
   SURFACE_ROOT="$(jq -r .repository.root "$manifest")"
   SURFACE_GITDIR="$(printf '%s' "$SURFACE_STATE" | jq -r .git_dir)"
   SURFACE_COMMON="$(printf '%s' "$SURFACE_STATE" | jq -r .common_dir)"
   # Leave unusable copies absent so check_git_surface can still repair the other files.
   SURFACE_SNAPSHOTS="$(mktemp -d)"
-  [ -d "$(dirname "$manifest")/git-surface" ] && [ ! -L "$(dirname "$manifest")/git-surface" ] \
-    || die "git surface snapshots missing or symbolic"
+  source="$(dirname "$manifest")/git-surface"
+  [ -d "$source" ] && [ ! -L "$source" ] || die "git surface snapshots missing or symbolic: $source"
   for name in root.git commondir config; do
     metadata="$(printf '%s' "$SURFACE_STATE" | jq -c --arg key "$name" \
       'if $key == "root.git" then .root_git.file else .[$key] end')"
     [ "$metadata" != null ] || continue
-    file="$(dirname "$manifest")/git-surface/$name"
+    file="$source/$name"
     [ -f "$file" ] && [ ! -L "$file" ] || continue
     if ! cp -- "$file" "$SURFACE_SNAPSHOTS/$name" \
       || [ "$(sha_file "$SURFACE_SNAPSHOTS/$name")" != "$(printf '%s' "$metadata" | jq -r .sha256)" ] \
@@ -320,10 +333,11 @@ load_git_surface() {
   CONFIG_FILE="$SURFACE_COMMON/config"; CONFIG_SNAPSHOT="$SURFACE_SNAPSHOTS/config"
   set_surface_identities
   SURFACE_PINNED=1
-  check_git_surface || die "git surface validation failed; collection rejected"
+  check_git_surface load "$source" || die "git surface validation failed; collection rejected"
 }
 
 set_surface_identities() {
+  SURFACE_LOSSES=""
   IFS=$'\t' read -r SURFACE_KIND SURFACE_ID SURFACE_GITDIR_ID SURFACE_COMMON_ID \
     SURFACE_ROOT_SHA SURFACE_COMMONDIR_SHA SURFACE_CONFIG_SHA < <(
     printf '%s' "$SURFACE_STATE" | jq -r '[.root_git.kind,.root_git.identity,.git_dir_identity,.common_dir_identity,
