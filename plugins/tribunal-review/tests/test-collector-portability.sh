@@ -92,6 +92,62 @@ bundle_drift() {
 }
 check 'same-root bundle drift names changed bundle root and refuses finalize' bundle_drift
 cp "$work/bundle.saved" "$plugin/integrity/runner-bundle.json"
+
+# A fixture leg can remove the collector's private snapshots while other legs run.
+cat > "$plugin/scripts/run-codex-review.sh" <<'EOF'
+set -eu
+snapshots=("${TMPDIR:?}"/tmp.*/root.git)
+[[ ${#snapshots[@]} == 1 && -f "${snapshots[0]}" ]]
+dir="${snapshots[0]%/*}"
+case "$FIXTURE_LOSS" in
+  folder) rm -rf -- "$dir" ;;
+  commondir) rm -- "$dir/commondir" ;;
+  corrupt) tr . x < "$FIXTURE_ADMIN/commondir" > "$dir/commondir" ;;
+  late) printf '%s\n' "$dir/root.git" > "$TMPDIR/snapshot"; printf 'bad\n' > "$FIXTURE_ROOT/.git" ;;
+  live) printf 'bad\n' > "$FIXTURE_ROOT/.git"; printf 'bad\n' > "$FIXTURE_ADMIN/commondir" ;;
+esac
+touch "$TMPDIR/exercised"
+EOF
+bash "$plugin/scripts/generate-runner-bundle.sh" >/dev/null
+# Delete the source after the decision to restore, just before the in-place write.
+cat > "$work/bin/chmod" <<'EOF'
+#!/usr/bin/env bash
+if [[ ${FIXTURE_LOSS:-} == late && $1 == u+w && $3 == "$FIXTURE_ROOT/.git" ]]; then
+  rm -- "$(cat "$TMPDIR/snapshot")" && touch "$TMPDIR/unlinked"
+fi
+EOF
+printf 'exec %q "$@"\n' "$(command -v chmod)" >> "$work/bin/chmod"
+chmod +x "$work/bin/chmod"
+snapshot_case() {
+  local scenario="$1" tmp="$work/tmp-$1" root="$work/linked-$1" admin identity rc=0
+  mkdir "$tmp" || return 1
+  cp -R "$repo" "$tmp/repo" || return 1
+  git -C "$tmp/repo" worktree add --detach -q "$root" || return 1
+  admin="$(git -C "$root" rev-parse --absolute-git-dir)" || return 1
+  identity="$(stat -c '%d:%i:%a' "$root/.git")" || return 1
+  cp "$root/.git" "$tmp/gitfile.before" && cp "$admin/commondir" "$tmp/commondir.before" || return 1
+  TMPDIR="$tmp" FIXTURE_LOSS="$scenario" FIXTURE_ROOT="$root" FIXTURE_ADMIN="$admin" \
+    bash "$plugin/scripts/collect-review-evidence.sh" collect --repo-root "$root" --pr 7 \
+      --output "$tmp/collection" > "$tmp/out" 2> "$tmp/err" || rc=$?
+  [ "$rc" -eq 1 ] && [ -f "$tmp/exercised" ] && [ ! -e "$tmp/collection" ] \
+    && cmp "$tmp/gitfile.before" "$root/.git" && cmp "$tmp/commondir.before" "$admin/commondir" \
+    && [ "$(stat -c '%d:%i:%a' "$root/.git")" = "$identity" ] \
+    && [ "$(git -C "$root" rev-parse HEAD)" = "$FIXTURE_HEAD" ] || { cat "$tmp/err" >&2; return 1; }
+  if [ "$scenario" = live ] || [ "$scenario" = late ]; then
+    [ "$scenario" != late ] || [ -e "$tmp/unlinked" ] || return 1
+    grep -Fq "git surface changed: $root/.git" "$tmp/err"
+  else
+    grep -Fq 'snapshot missing' "$tmp/err" && ! grep -Fq 'git surface changed' "$tmp/err" \
+      && grep -F "gitdir: $admin" "$tmp/err" | grep -Fq "> $(printf %q "$root/.git")" \
+      && grep -Fq "../.. > $(printf %q "$admin/commondir")" "$tmp/err"
+  fi
+}
+check 'lost snapshot folder leaves linked worktree intact and prints repairs' snapshot_case folder
+check 'lost commondir snapshot preserves the pinned file' snapshot_case commondir
+check 'same-size corrupt snapshot cannot replace commondir' snapshot_case corrupt
+check 'valid snapshots restore live changes in place' snapshot_case live
+check 'unlink after validation cannot truncate the gitfile' snapshot_case late
+
 printf '\n# fixture drift\n' >> "$plugin/scripts/lib.sh"
 stale_collect() {
   ! bash "$plugin/scripts/collect-review-evidence.sh" collect --repo-root "$repo" --pr 7 \

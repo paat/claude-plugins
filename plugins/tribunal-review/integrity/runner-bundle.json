@@ -14,11 +14,11 @@
     },
     {
       "path": "scripts/collector-containment.sh",
-      "sha256": "d4bfaa4a546baf6f74523afb112144d2831183baed6c9731b8be83639e63aa77"
+      "sha256": "3f326ab4a8249baa0d7b66fa9f647d22388a1440563c59ebc86a15f0f007d30e"
     },
     {
       "path": "scripts/collector-git-surface.sh",
-      "sha256": "e5dd6f0868adb7f7f9a4dfd0d59b05878346f1c4cc26bd18bdec63849adc46c3"
+      "sha256": "49df1c11774d08244b22b80004d1424ebe48506d3e73e3a2cca69772335a26da"
     },
     {
       "path": "scripts/collector-proof.sh",
