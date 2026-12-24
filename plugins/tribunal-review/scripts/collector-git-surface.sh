@@ -263,9 +263,11 @@ check_git_surface() {
         rm -f -- "$SURFACE_GITDIR/commondir" || printf 'cannot remove planted commondir: %s\n' "$SURFACE_GITDIR/commondir" >&2
       fi
     fi
+    # Even classifying branch-only config changes invokes Git.
     SURFACE_FAILED=1
+    return 1
   fi
-  [ "$common_ok" -eq 1 ] && [ "$config_snapshot_ok" -eq 1 ] || return 1
+  [ "$config_snapshot_ok" -eq 1 ] || return 1
   config_copy="$(mktemp)" || return 1
   if read_surface_file "$CONFIG_FILE" > "$config_copy"; then
     if [ "$(sha_file "$config_copy")" = "$SURFACE_CONFIG_SHA" ]; then

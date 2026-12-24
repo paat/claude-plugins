@@ -106,12 +106,15 @@ verify_mixed_loss() {
   git -C "$root" config branch.fixture.remote origin || return 1
   TMPDIR="$tmp" "${verify[@]}" > "$tmp/out" 2> "$tmp/err" \
     && [ "$(git -C "$root" config branch.fixture.remote)" = origin ] || { cat "$tmp/err" >&2; return 1; }
-  rm -- "$dir/git-surface/commondir" && git -C "$root" config fixture.changed true \
-    && printf 'bad\n' > "$root/.git" || return 1
+  rm -- "$dir/git-surface/commondir" && printf 'bad\n' > "$root/.git" || return 1
   ! TMPDIR="$tmp" "${verify[@]}" > "$tmp/out" 2> "$tmp/err" \
-    && grep -Fq 'snapshot missing' "$tmp/err" && grep -Fxq 'fixture.changed' "$tmp/err" \
-    && cmp "$dir/git-surface/root.git" "$root/.git" && cmp "$dir/git-surface/config" "$work/verify-repo/.git/config" \
-    && [ "$(stat -c '%d:%i:%a' "$root/.git")" = "$identity" ]
+    && grep -Eq 'snapshot missing.*/commondir$' "$tmp/err" && grep -Fq "git surface changed: $root/.git" "$tmp/err" \
+    && cmp "$dir/git-surface/root.git" "$root/.git" && [ "$(stat -c '%d:%i:%a' "$root/.git")" = "$identity" ] \
+    && [ "$(git -C "$root" config branch.fixture.remote)" = origin ] || return 1
+  git -C "$root" config fixture.changed true || return 1
+  ! TMPDIR="$tmp" "${verify[@]}" > "$tmp/out" 2> "$tmp/err" \
+    && grep -Eq 'snapshot missing.*/commondir$' "$tmp/err" && grep -Fxq 'fixture.changed' "$tmp/err" \
+    && cmp "$dir/git-surface/config" "$work/verify-repo/.git/config"
 }
 check 'verification accepts branch drift in a backslash TMPDIR and repairs gitfile and config despite commondir snapshot loss' verify_mixed_loss
 
