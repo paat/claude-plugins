@@ -42,7 +42,7 @@
     },
     {
       "path": "scripts/lib-panel.sh",
-      "sha256": "030bae2cdf1e85588174a64e747e425570e84eedf4ffb1deb25f757abb35fc94"
+      "sha256": "901e87c276b939503d0c78879f313e800cb0eac6fb9dd5f81fb121c54225333e"
     },
     {
       "path": "scripts/lib-policy-gates.sh",
@@ -58,7 +58,7 @@
     },
     {
       "path": "scripts/lib-vibe-price.sh",
-      "sha256": "ac30e6de562302f27f004493243b851b7d38ede3dad3ab0ed3f4a04a9cef8534"
+      "sha256": "3e6d2f259ad871649db52de4a86d01a1431a6fd3645a8e084d85618643d230e7"
     },
     {
       "path": "scripts/lib.sh",
@@ -98,7 +98,7 @@
     },
     {
       "path": "scripts/run-vibe-review.sh",
-      "sha256": "0bae0b583d281f742d6d89847d53db1e0f29326c38d510664c111fd44ba38382"
+      "sha256": "0df6b49f4ce3cc5dece86275c36a0e572405094593bcc418d6aee84bbd6f84cd"
     }
   ],
   "plugin": "tribunal-review",

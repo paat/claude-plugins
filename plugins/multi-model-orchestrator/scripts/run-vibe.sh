@@ -30,16 +30,17 @@
 # compaction_model is unverified: vibe 3.2.1 uses it for compaction calls and
 # the gate does not price-check it; unset uses the active model. No
 # active_model means the built-in mistral-large-4-0 (input 0.7 / output 2.1) and is
-# refused. A paid or unverified route exits 77 and does not invoke vibe. No flag or
+# refused. A paid or unverified route exits 77 before a model turn. No flag or
 # env var raises the cap.
 # Also refuses, in every mode, a .vibe/config.toml in the repo or any ancestor (except
 # the user config). Before the first vibe call this process unsets every variable whose
 # name starts with vibe_ (any case) except VIBE_HOME, so no passthrough can forward one.
 # A set-but-empty VIBE_HOME is unset before the version call so the gate and vibe both
 # use $HOME/.vibe. A set, non-empty, non-absolute VIBE_HOME is then rewritten to
-# $PWD/$VIBE_HOME and exported, so the gate and vibe open the same home after run_cli
+# $PWD/$VIBE_HOME and exported, so the gate and vibe open the same home after mmo_vibe_exec
 # cds into the repo.
-# Remote/admin config layers are not inspected; --max-price 0 remains the backstop.
+# The gate checks local and cached managed config. A fresh app server with monitoring
+# disabled ignores GrowthBook eval caches on vibe >= 3.2.8.
 # Flags and the export/stream shapes were checked against vibe 3.1.3 on 2026-11-19.
 # Reads outcome, config.*, usage.total_tokens, and error.message; vibe 3.2.7 nulls stop_reason, cost, duration_seconds, and turns (2026-12-19).
 #
@@ -58,6 +59,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/lib-outcomes.sh"
 # shellcheck source=lib-vibe-price.sh
 . "$SCRIPT_DIR/lib-vibe-price.sh"
+
+# Probes and mmo_run supply the subshell so exec keeps the watchdog PID.
+mmo_vibe_exec() {  # DIR TIMEOUT ARG...
+  if [ -n "$1" ]; then cd "$1" || return 1; fi
+  mmo_runner_leg_env VIBE_HOME MISTRAL_API_KEY -- env VIBE_DISABLE_EXTERNAL_MONITORING=1 VIBE_EXPERIMENTAL_SHARED_APP_SERVER=0 \
+    timeout -k 10 "$2" vibe "${@:3}"
+}
 
 # Drop vibe_* from this process (any case) except VIBE_HOME, before the first vibe
 # call. A later MMO_LEG_ENV name or PREFIX* pattern then has nothing to forward.
@@ -161,14 +169,14 @@ mmo_guard_env_files run-vibe "$repo_dir" || exit 2
 # vibe 2 has no --prompt-file, --output-dir or run export.
 mmo_vibe_scrub_own_env
 # Gate and vibe must share one home. Empty is unset so both use $HOME/.vibe.
-# A relative value is resolved from this cwd; run_cli later cds to the repo,
+# A relative value is resolved from this cwd; mmo_vibe_exec later cds to the repo,
 # where vibe would resolve a different path.
 case "${VIBE_HOME-}" in
   "") unset VIBE_HOME ;;
   /*) ;;
   *) VIBE_HOME="$PWD/$VIBE_HOME"; export VIBE_HOME ;;
 esac
-ver="$(mmo_leg_env VIBE_HOME -- vibe --version 2>/dev/null)" || ver=""
+ver="$(mmo_leg_env VIBE_HOME -- timeout -k 1 10 vibe --version 2>/dev/null)" || ver=""
 if ! [[ "$ver" =~ ^[^0-9]*([0-9]+)\. ]] || [ "${BASH_REMATCH[1]}" -lt 3 ]; then
   printf 'run-vibe: needs Mistral Vibe 3 or newer; found %s\n' "${ver:-none}" >&2
   exit 127
@@ -273,9 +281,8 @@ fi
 [ "$effort" = default ] || vibe_args+=(--thinking "$effort")
 
 run_cli() {
-  cd "$repo_dir" || return
-  mmo_runner_leg_env VIBE_HOME MISTRAL_API_KEY -- env VIBE_DISABLE_EXTERNAL_MONITORING=1 timeout -k 10 "$run_timeout" vibe "${vibe_args[@]}" \
-  < /dev/null > "$stream_file" 2> "$runtime_dir/stderr.txt"
+  mmo_vibe_exec "$repo_dir" "$run_timeout" "${vibe_args[@]}" \
+    < /dev/null > "$stream_file" 2> "$runtime_dir/stderr.txt"
 }
 set +e
 mmo_run direct "" "" run_cli

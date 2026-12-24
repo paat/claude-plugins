@@ -668,6 +668,10 @@ calls_dir="${STUB_VIBE_CALLS:-@@VIBE_CALLS@@}"
 [ -z "${STUB_SECRET_SEEN:-}" ] || printf '%s %s\n' "${0##*/}" "${LEG_SECRET-unset}" >> "$STUB_SECRET_SEEN"
 if [ "${1:-}" = --version ]; then
   env | sort > "$calls_dir/version.env"
+  if [ -f "${VIBE_HOME:-$HOME/.vibe}/stub-version" ]; then
+    cat "${VIBE_HOME:-$HOME/.vibe}/stub-version"
+    exit 0
+  fi
   printf '%s\n' "${STUB_VIBE_VERSION:-vibe 3.1.3}"
   exit 0
 fi

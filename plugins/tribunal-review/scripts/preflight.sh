@@ -222,13 +222,18 @@ if [ "$usable" -lt "$min_ok_legs" ]; then
       available_backup_names="${available_backup_names}${available_backup_names:+, }$backup"
     fi
   done <<< "$backup_legs"
-  if [ "$usable" -eq 0 ] && [ "$available_backup_count" -lt "$min_ok_legs" ]; then
-    echo "PREFLIGHT FAIL: zero active reviewer legs are usable." >&2
-    printf '%s\n' "$providers_json" >&2
-    exit 1
-  fi
   if [ $((usable + available_backup_count)) -lt "$min_ok_legs" ]; then
+    if [ "$TRIBUNAL_VIBE" != on ] && [ -n "$TRIBUNAL_VIBE_UNAVAILABLE_REASON" ]; then
+      set_provider_result vibe unavailable "$TRIBUNAL_VIBE_UNAVAILABLE_REASON"
+    fi
+    if [ "$usable" -eq 0 ]; then
+      echo "PREFLIGHT FAIL: zero active reviewer legs are usable." >&2
+      printf '%s\n' "$providers_json" >&2
+      exit 1
+    fi
     echo "PREFLIGHT FAIL: usable legs ($usable) below TRIBUNAL_MIN_OK_LEGS ($min_ok_legs)." >&2
+    jq -r '.[] | select(.status=="failed" or .status=="skipped" or .status=="unavailable")
+      | "\(.name) \(.status): \(.note | gsub("[\r\n\u0085\u2028\u2029]+"; " "))"' <<< "$providers_json" >&2
     exit 1
   fi
   add_warning backup-quorum "quorum relies on available backup legs: $available_backup_names"
