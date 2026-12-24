@@ -129,6 +129,34 @@ verify_mixed_loss() {
 }
 check 'verification accepts branch drift in a backslash TMPDIR and repairs gitfile and config despite commondir snapshot loss' verify_mixed_loss
 
+# Reuse the retained collection with its commondir snapshot still missing.
+reject_retained_loss() {
+  local tmp="$work/tmp-replacement"
+  ! PATH="$work/no-git:$PATH" TMPDIR="$tmp" bash "$plugin/scripts/collect-review-evidence.sh" verify-collection \
+    --collection "$work/verify-collection" --expected-manifest-sha256 "$(jq -r .manifest_sha256 "$work/linked.json")" \
+    > "$tmp/out" 2> "$tmp/err" && [ ! -e "$tmp/git.called" ] \
+    && grep -Fxq "tribunal evidence: git surface snapshot missing, unreadable or corrupt: $work/verify-collection/git-surface$1" "$tmp/err" \
+    && [ "$(grep -c 'only if the worktree needs repair' "$tmp/err")" -eq 1 ]
+}
+verify_replacements() {
+  local root="$work/verify-linked" tmp="$work/tmp-replacement" surface="$work/verify-collection/git-surface"
+  mkdir "$tmp" && mv "$root" "$tmp/original" || return 1
+  cp -R "$repo" "$root" && git -C "$root" checkout -q --detach "$FIXTURE_BASE" || return 1
+  reject_retained_loss /commondir && [ -d "$root/.git" ] \
+    && [ "$(git -C "$root" rev-parse HEAD)" = "$FIXTURE_BASE" ] || return 1
+  mv "$root" "$tmp/standalone" && git -C "$repo" worktree add -q --detach "$root" "$FIXTURE_BASE" || return 1
+  cp "$root/.git" "$tmp/linked.git" || return 1
+  reject_retained_loss /commondir && cmp "$tmp/linked.git" "$root/.git" || return 1
+  # A replacement pointer can also be written over the original inode.
+  cat "$tmp/linked.git" > "$tmp/original/.git" && mv "$tmp/original/.git" "$root/.git" || return 1
+  reject_retained_loss /commondir && cmp "$tmp/linked.git" "$root/.git" \
+    && [ "$(git -C "$root" rev-parse HEAD)" = "$FIXTURE_BASE" ] || return 1
+  mv "$surface" "$tmp/saved" && printf 'damaged\n' > "$root/.git" || return 1
+  reject_retained_loss '' && [ "$(cat "$root/.git")" = damaged ] || return 1
+  ln -s "$tmp/saved" "$surface" && reject_retained_loss '' && [ "$(cat "$root/.git")" = damaged ]
+}
+check 'incomplete retained snapshots preserve replacement checkouts and missing or symbolic folders give repairs without Git' verify_replacements
+
 # A fixture leg can remove the collector's private snapshots while other legs run.
 cat > "$plugin/scripts/run-codex-review.sh" <<'EOF'
 set -eu
@@ -212,6 +240,27 @@ cleanup_after_loss() {
     && cmp "$tmp/gitfile.before" "$root/.git" && cmp "$tmp/commondir.before" "$admin/commondir"
 }
 check 'cleanup repairs late resolution changes after snapshot loss without Git or repeated diagnostics' cleanup_after_loss
+
+cleanup_after_live_failure() {
+  local tmp="$work/tmp-cleanup" root="$work/linked-cleanup" admin rc=0
+  admin="$(git -C "$root" rev-parse --absolute-git-dir)" || return 1
+  TMPDIR="$tmp" bash -c '
+    . "$1/scripts/collector-functions.sh"
+    SURFACE_ROOT="$2"
+    pin_git_surface
+    PATH="$3:$PATH"
+    printf "bad\n" > "$SURFACE_ROOT/.git"
+    ! check_git_surface && [ "$SURFACE_FAILED" -eq 1 ] && [ -z "$SURFACE_LOSSES" ] || exit 2
+    mv "$SURFACE_SNAPSHOTS/commondir" "$TMPDIR/saved"
+    printf "late change\n" > "$SURFACE_GITDIR/commondir"
+    ! check_git_surface cleanup || exit 2
+    mv "$TMPDIR/saved" "$SURFACE_SNAPSHOTS/commondir"
+  ' _ "$plugin" "$root" "$work/no-git" 2> "$tmp/err" || rc=$?
+  [ "$rc" -eq 1 ] && [ ! -e "$tmp/git.called" ] && [ "$(grep -c 'snapshot missing.*/commondir$' "$tmp/err")" -eq 1 ] \
+    && [ "$(grep -c 'only if the worktree needs repair' "$tmp/err")" -eq 1 ] \
+    && cmp "$tmp/gitfile.before" "$root/.git" && [ "$(cat "$admin/commondir")" = 'late change' ]
+}
+check 'cleanup prints repairs after a live failure and skips a previously lost snapshot' cleanup_after_live_failure
 
 repair_instructions() (
   . "$plugin/scripts/collector-git-surface.sh"

@@ -18,7 +18,7 @@
     },
     {
       "path": "scripts/collector-git-surface.sh",
-      "sha256": "31ef7857eff9b614b3bcc4f9b2353e2fd464d7d158e864ecee9be5d3b09c0df8"
+      "sha256": "3d95a6dd3b2e3f9397b5270cabab5a99fd53cec6c8d1d7ff943a15f7721bd074"
     },
     {
       "path": "scripts/collector-proof.sh",
