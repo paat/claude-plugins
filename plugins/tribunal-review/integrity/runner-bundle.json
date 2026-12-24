@@ -10,7 +10,7 @@
     },
     {
       "path": "scripts/collect-review-evidence.sh",
-      "sha256": "c9f40a063abcdd4e66b88d3182b45574b53feaac30824256e9f04339c81e622d"
+      "sha256": "cc6a181b6923737edc5bceb00a9331f5d89735624265d26047a036319462741c"
     },
     {
       "path": "scripts/collector-containment.sh",
@@ -18,7 +18,7 @@
     },
     {
       "path": "scripts/collector-git-surface.sh",
-      "sha256": "49df1c11774d08244b22b80004d1424ebe48506d3e73e3a2cca69772335a26da"
+      "sha256": "e9abc1757e759b46abe3efd981c7b13d1951214f51579822b52329a190aa8937"
     },
     {
       "path": "scripts/collector-proof.sh",

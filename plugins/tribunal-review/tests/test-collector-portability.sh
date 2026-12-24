@@ -93,6 +93,28 @@ bundle_drift() {
 check 'same-root bundle drift names changed bundle root and refuses finalize' bundle_drift
 cp "$work/bundle.saved" "$plugin/integrity/runner-bundle.json"
 
+verify_mixed_loss() {
+  local root="$work/verify-linked" dir="$work/verify-collection" tmp="$work/tmp\\verify" sha identity
+  mkdir "$tmp" && cp -R "$repo" "$work/verify-repo" || return 1
+  git -C "$work/verify-repo" worktree add --detach -q "$root" || return 1
+  identity="$(stat -c '%d:%i:%a' "$root/.git")" || return 1
+  bash "$plugin/scripts/collect-review-evidence.sh" collect --repo-root "$root" --pr 7 \
+    --output "$dir" > "$work/linked.json" 2> "$tmp/err" || return 1
+  sha="$(jq -r .manifest_sha256 "$work/linked.json")" || return 1
+  local -a verify=(bash "$plugin/scripts/collect-review-evidence.sh" verify-collection
+    --collection "$dir" --expected-manifest-sha256 "$sha")
+  git -C "$root" config branch.fixture.remote origin || return 1
+  TMPDIR="$tmp" "${verify[@]}" > "$tmp/out" 2> "$tmp/err" \
+    && [ "$(git -C "$root" config branch.fixture.remote)" = origin ] || { cat "$tmp/err" >&2; return 1; }
+  rm -- "$dir/git-surface/commondir" && git -C "$root" config fixture.changed true \
+    && printf 'bad\n' > "$root/.git" || return 1
+  ! TMPDIR="$tmp" "${verify[@]}" > "$tmp/out" 2> "$tmp/err" \
+    && grep -Fq 'snapshot missing' "$tmp/err" && grep -Fxq 'fixture.changed' "$tmp/err" \
+    && cmp "$dir/git-surface/root.git" "$root/.git" && cmp "$dir/git-surface/config" "$work/verify-repo/.git/config" \
+    && [ "$(stat -c '%d:%i:%a' "$root/.git")" = "$identity" ]
+}
+check 'verification accepts branch drift in a backslash TMPDIR and repairs gitfile and config despite commondir snapshot loss' verify_mixed_loss
+
 # A fixture leg can remove the collector's private snapshots while other legs run.
 cat > "$plugin/scripts/run-codex-review.sh" <<'EOF'
 set -eu
@@ -104,7 +126,10 @@ case "$FIXTURE_LOSS" in
   commondir) rm -- "$dir/commondir" ;;
   corrupt) tr . x < "$FIXTURE_ADMIN/commondir" > "$dir/commondir" ;;
   late) printf '%s\n' "$dir/root.git" > "$TMPDIR/snapshot"; printf 'bad\n' > "$FIXTURE_ROOT/.git" ;;
-  live) printf 'bad\n' > "$FIXTURE_ROOT/.git"; printf 'bad\n' > "$FIXTURE_ADMIN/commondir" ;;
+  live|mixed)
+    if [ "$FIXTURE_LOSS" = mixed ]; then rm -- "$dir/config"; fi
+    printf 'bad\n' > "$FIXTURE_ROOT/.git"
+    printf 'bad\n' > "$FIXTURE_ADMIN/commondir" ;;
 esac
 touch "$TMPDIR/exercised"
 EOF
@@ -133,11 +158,14 @@ snapshot_case() {
     && cmp "$tmp/gitfile.before" "$root/.git" && cmp "$tmp/commondir.before" "$admin/commondir" \
     && [ "$(stat -c '%d:%i:%a' "$root/.git")" = "$identity" ] \
     && [ "$(git -C "$root" rev-parse HEAD)" = "$FIXTURE_HEAD" ] || { cat "$tmp/err" >&2; return 1; }
-  if [ "$scenario" = live ] || [ "$scenario" = late ]; then
+  if [ "$scenario" = live ] || [ "$scenario" = late ] || [ "$scenario" = mixed ]; then
     [ "$scenario" != late ] || [ -e "$tmp/unlinked" ] || return 1
+    [ "$scenario" != mixed ] || grep -Eq 'snapshot missing.*/config$' "$tmp/err" || return 1
     grep -Fq "git surface changed: $root/.git" "$tmp/err"
   else
+    [ "$scenario" != folder ] || [ "$(grep -c 'snapshot missing' "$tmp/err")" -eq 3 ] || return 1
     grep -Fq 'snapshot missing' "$tmp/err" && ! grep -Fq 'git surface changed' "$tmp/err" \
+      && [ "$(grep -c 'only if the worktree needs repair' "$tmp/err")" -eq 1 ] \
       && grep -F "gitdir: $admin" "$tmp/err" | grep -Fq "> $(printf %q "$root/.git")" \
       && grep -Fq "../.. > $(printf %q "$admin/commondir")" "$tmp/err"
   fi
@@ -146,7 +174,22 @@ check 'lost snapshot folder leaves linked worktree intact and prints repairs' sn
 check 'lost commondir snapshot preserves the pinned file' snapshot_case commondir
 check 'same-size corrupt snapshot cannot replace commondir' snapshot_case corrupt
 check 'valid snapshots restore live changes in place' snapshot_case live
+check 'missing config snapshot still restores live gitfile and commondir changes' snapshot_case mixed
 check 'unlink after validation cannot truncate the gitfile' snapshot_case late
+
+repair_instructions() (
+  . "$plugin/scripts/collector-git-surface.sh"
+  SURFACE_ROOT="$work/repair" SURFACE_COMMON="$work/common dir" SURFACE_SNAPSHOTS="$work/missing"
+  SURFACE_GITDIR="$SURFACE_COMMON/worktrees/nested/child"
+  SURFACE_KIND=file SURFACE_FAILED=0 SURFACE_COMMONDIR_SHA=present
+  mkdir -p "$SURFACE_ROOT" "$SURFACE_GITDIR" && printf 'untouched\n' > "$work/target" \
+    && ln -s "$work/target" "$SURFACE_ROOT/.git" && ln "$work/target" "$SURFACE_GITDIR/commondir" || return 1
+  ! snapshot_failure config 2> "$work/repairs" && tail -n 2 "$work/repairs" | bash -e \
+    && [ "$(cat "$work/target")" = untouched ] && [ ! -L "$SURFACE_ROOT/.git" ] \
+    && [ "$(cat "$SURFACE_ROOT/.git")" = "gitdir: $SURFACE_GITDIR" ] \
+    && [ "$(cat "$SURFACE_GITDIR/commondir")" = "$SURFACE_COMMON" ]
+)
+check 'repair commands replace links without touching their target and use the absolute common path for nested worktrees' repair_instructions
 
 printf '\n# fixture drift\n' >> "$plugin/scripts/lib.sh"
 stale_collect() {
