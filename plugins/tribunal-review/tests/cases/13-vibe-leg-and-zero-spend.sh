@@ -65,6 +65,10 @@ outdir=""
 prev=""
 for arg in "$@"; do
   if [ "$prev" = --output-dir ]; then outdir="$arg"; fi
+  if [ "$prev" = --prompt-file ] && [ -n "${FIXTURE_VIBE_PROMPT_SEEN:-}" ]; then
+    cp "$arg" "$FIXTURE_VIBE_PROMPT_SEEN" || exit 1
+    [ "$(wc -c < "$arg")" -le 1048576 ] || exit 1
+  fi
   prev="$arg"
 done
 mkdir -p "$outdir"
@@ -240,6 +244,17 @@ EOF
     grep -q "tribunal_leg_env VIBE_HOME MISTRAL_API_KEY --" "$2" &&
     ! grep -E "tribunal_leg_env .*VIBE_\\*" "$1" "$2"' \
     _ "$PLUGIN_ROOT/scripts/run-vibe-review.sh" "$PLUGIN_ROOT/scripts/lib-panel.sh"
+
+  awk 'BEGIN { for (i=0; i<50000; i++) print "a new line in the large review diff" }' > "$repo/file.txt"
+  git -C "$repo" commit -q -am "large review diff"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture TRIBUNAL_BASE_REF=HEAD~1 \
+    TRIBUNAL_DIFF_LIMIT_BYTES=2097152 FIXTURE_VIBE_PROMPT_SEEN="$work/large-prompt.md" > "$work/large-review.json" 2>/dev/null || true
+  tr_check "Vibe prompt file fits the 1 MiB limit and records truncation" bash -c '
+    [ "$(wc -c < "$1")" -le 1048576 ] &&
+    grep -Eq "Diff was truncated from [0-9]+ bytes to 921600 bytes" "$1" &&
+    jq -e ".provider==\"vibe\" and .summary.verdict==\"APPROVE\" and .diff_stat.truncated==true" "$2" >/dev/null
+  ' _ "$work/large-prompt.md" "$work/large-review.json"
+  git -C "$repo" reset -q --hard HEAD~1
 
   before="$(calls_n)"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture VIBE_HOME="$work/free/.vibe" TRIBUNAL_VIBE_EFFORT=medium \

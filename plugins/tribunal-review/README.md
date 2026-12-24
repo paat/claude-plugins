@@ -302,7 +302,10 @@ pass cannot satisfy a merge gate. Every review-shaped leg also lists
 the reviewed range is counted as a provider failure (a truly empty range is
 exempt). For every non-empty range, with or without findings, each examined
 path must exist in the pinned `base_oid`, `head_oid`, or their merge-base tree
-after stripping leading `./` segments. Deleted paths present only at the
+after stripping leading `./` segments for lookup. Exact matches keep their
+original spelling. If the exact path is absent, the runner strips a trailing
+remark beginning with whitespace followed by `(`, `[`, `-`, `–`, or `—`
+and keeps the shortened path if it exists. Deleted paths present only at the
 merge-base and head-only added paths are valid. `.` and paths through a
 symlinked directory are not tree entries and are rejected. An absent path or
 an unavailable pinned tree produces a named provider failure excluded from
@@ -314,6 +317,9 @@ For sealed PR evidence,
 seals as `failed`, not `ok`.
 
 Claude reviews always use the same transport: a bounded canonical prompt on stdin, the complete captured diff on disk, and a scratch clone of the captured head. Dirty and untracked files are excluded even with `TRIBUNAL_ALLOW_ENV_FILES=1`. A truncated capture fails the Claude leg; the existing byte cap is not bypassed. Changed runner bytes require a newly generated, validated bundle and a new collection; previous sealed collections cannot certify this transport.
+
+Vibe caps `TRIBUNAL_DIFF_LIMIT_BYTES` at 921600 bytes to fit the full prompt
+within 1 MiB. A shortened diff is marked as truncated.
 
 ## License
 

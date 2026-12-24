@@ -138,6 +138,11 @@ if ! vibe_eff_err="$(tribunal_vibe_check_effort "$VIBE_MODEL" "$want_alias" "$wa
 fi
 
 if [ "$MODE" != smoke ]; then
+  # Vibe 3.2.8 limits --prompt-file to 1 MiB. Reserve 124 KiB for the template and JSON-escaped context.
+  DIFF_LIMIT="${TRIBUNAL_DIFF_LIMIT_BYTES:-524288}"
+  if ! [ "$DIFF_LIMIT" -ge 0 ] 2>/dev/null || [ "$DIFF_LIMIT" -gt 921600 ]; then
+    TRIBUNAL_DIFF_LIMIT_BYTES=921600
+  fi
   tribunal_prepare_diff "$DIFF_FILE" || { tribunal_error vibe "cannot diff against $BASE_REF"; exit 0; }
   DIFF_STAT="$(tribunal_take_diff_stat "$DIFF_FILE")"
   [ -s "$DIFF_FILE" ] || { tribunal_empty vibe "$VIBE_MODEL" "$BASE_REF" "$DIFF_STAT"; exit 0; }
