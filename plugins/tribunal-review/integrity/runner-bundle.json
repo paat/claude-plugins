@@ -38,7 +38,7 @@
     },
     {
       "path": "scripts/lib-output.sh",
-      "sha256": "60d4e6960cca73f25088a32f7eaa1bc998cd0016bdbc0cf75a3846f96afdeb8e"
+      "sha256": "b12ec25b03dc06a424668c7e8dc63fca8eefbbc0c7f744ce6d07491a12f476e4"
     },
     {
       "path": "scripts/lib-panel.sh",
@@ -98,7 +98,7 @@
     },
     {
       "path": "scripts/run-vibe-review.sh",
-      "sha256": "f69d16997506c6ef4344f2592dcf00e86db0578400b6ac1ae4334fbf259931e1"
+      "sha256": "3c49679ef10276a64c452726a66815afa8af2c988a9c5c9614a41c49cba49ccc"
     }
   ],
   "plugin": "tribunal-review",

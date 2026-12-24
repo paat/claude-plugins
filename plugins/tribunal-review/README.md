@@ -20,6 +20,7 @@ process before merge.
 - [Claude Code CLI](https://docs.claude.com/claude-code) (`claude`) — for the **Claude repo-walking leg** (`claude -p`, Read/Glob/Grep only). CLI help verified with 2.1.316 on 2026-11-01: requires `--restricted`, `--safe-mode`, `--setting-sources`, `--permission-mode dontAsk`, and tool allowlists. Restricted mode confines reads to the pinned checkout and captured-input directory; safe mode disables repository instructions, hooks, and plugins. Settings sources are empty, MCP is strict and empty, Chrome is disabled, and smoke has no tools. Unsupported flags fail the leg; there is no weaker fallback. The native pass needs the bundled `/review <level> <path>` skill (verified with 2.1.326 on 2026-11-17); on a CLI without it or without `codex exec review`, set `TRIBUNAL_NATIVE_REVIEW=off`.
 - [GitHub CLI](https://cli.github.com) (`gh`) — optional for standalone branch review (which can fall back to Git), but required for sealed PR delivery evidence
 - `jq` (used to parse and validate reviewer JSON output)
+- `iconv` (required for the Vibe leg to remove invalid UTF-8 bytes from the prompt diff)
 - `python3` (fallback UUID generation when `uuidgen` and `/proc/sys/kernel/random/uuid` are unavailable)
 - `sha256sum` (used to seal PR delivery manifests and retained artifacts)
 - `flock` (used to make proof finalization concurrency- and crash-safe)
@@ -304,9 +305,10 @@ exempt). For every non-empty range, with or without findings, each examined
 path must exist in the pinned `base_oid`, `head_oid`, or their merge-base tree
 after stripping leading `./` segments for lookup. Exact matches keep their
 original spelling. If the exact path is absent, the runner strips a trailing
-remark beginning with whitespace followed by `(`, `[`, `-`, `–`, or `—`
-and keeps the shortened path if it exists. Deleted paths present only at the
-merge-base and head-only added paths are valid. `.` and paths through a
+remark separated by whitespace and keeps the shortened path if it exists.
+The remark must be enclosed in parentheses or square brackets, or start with
+`-`, `–`, or `—` followed by whitespace and text without `/`. Deleted paths
+present only at the merge-base and head-only added paths are valid. `.` and paths through a
 symlinked directory are not tree entries and are rejected. An absent path or
 an unavailable pinned tree produces a named provider failure excluded from
 quorum, with no worktree fallback (issue #671). This checks existence, not

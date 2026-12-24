@@ -74,8 +74,9 @@ is sealed `failed` (issue #518). For non-empty ranges, every examined path,
 after stripping leading `./` segments for lookup, must exist in the pinned
 `base_oid`, `head_oid`, or their merge-base tree, regardless of findings.
 Exact matches keep their spelling. For an absent path, the runner strips a
-trailing remark beginning with whitespace followed by `(`, `[`, `-`, `–`,
-or `—` and uses the shortened path if it exists. Deleted paths
+trailing remark separated by whitespace and uses the shortened path if it exists.
+The remark must be enclosed in parentheses or square brackets, or start with
+`-`, `–`, or `—` followed by whitespace and text without `/`. Deleted paths
 present only in base or merge-base and added paths present only in head are valid. An absent path or unavailable pinned
 tree becomes a named provider failure excluded from quorum; there is no worktree
 fallback (issue #671). A truly empty range is exempt from both checks. Existence

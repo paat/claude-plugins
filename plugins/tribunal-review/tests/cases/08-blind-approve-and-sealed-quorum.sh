@@ -491,6 +491,7 @@ GIT
   chmod +x "$work/bin/git"
   for scenario in absent_empty absent_findings empty_path dot_path valid_findings ambient deleted added prefixed unusual directory \
     folder_remark file_remark_findings dash_remarks exact_parentheses invented_remark bare_remark dot_remark empty_remainder blind_folder_remark \
+    parentheses_in_directory dash_in_directory parentheses_with_remark \
     missing_base missing_head omitted_base omitted_head lookup_failure empty_range large_list bounded_error \
     invalid_utf8_alias nul_path merge_base_empty merge_base_findings merge_base_failure; do
     label="pinned examined paths: $scenario"
@@ -528,6 +529,13 @@ GIT
           examined='["changed.txt - partial","added.txt – read","directory — scanned","deleted.txt [at base\nonly]"]'
           cleaned='["changed.txt","added.txt","directory","deleted.txt"]' ;;
         exact_parentheses) examined='["changed.txt","notes (draft).txt"]' ;;
+        parentheses_in_directory)
+          path='directory (old)/invented.ts'; examined='["changed.txt","directory (old)/invented.ts"]'; expectation=absent ;;
+        dash_in_directory)
+          path='directory - old/invented.ts'; examined='["changed.txt","directory - old/invented.ts"]'; expectation=absent ;;
+        parentheses_with_remark)
+          examined='["changed.txt","notes (draft).txt (partial)"]'
+          cleaned='["changed.txt","notes (draft).txt"]' ;;
         invented_remark)
           examined='["changed.txt","./invented.txt (read)"]'; expectation=absent; path='./invented.txt (read)' ;;
         bare_remark) examined='["changed.txt","(none)"]'; expectation=absent; path='(none)' ;;

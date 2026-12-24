@@ -138,7 +138,7 @@ if ! vibe_eff_err="$(tribunal_vibe_check_effort "$VIBE_MODEL" "$want_alias" "$wa
 fi
 
 if [ "$MODE" != smoke ]; then
-  # Vibe 3.2.8 limits --prompt-file to 1 MiB. Reserve 124 KiB for the template and JSON-escaped context.
+  # Vibe 3.2.8 limits --prompt-file to 1 MiB. Reserve 124 KiB for the template and context.
   DIFF_LIMIT="${TRIBUNAL_DIFF_LIMIT_BYTES:-524288}"
   if ! [ "$DIFF_LIMIT" -ge 0 ] 2>/dev/null || [ "$DIFF_LIMIT" -gt 921600 ]; then
     TRIBUNAL_DIFF_LIMIT_BYTES=921600
@@ -149,10 +149,11 @@ if [ "$MODE" != smoke ]; then
   tribunal_context_block "$REPO_ROOT" "$CONTEXT_FILE"
   tribunal_review_prompt vibe "$DIFF_FILE" "$CONTEXT_FILE" "repo-walking" > "$PROMPT_FILE"
   {
-    printf '\n\n===== BEGIN UNIFIED DIFF (authoritative; review only these changed lines) =====\n'
-    cat "$DIFF_FILE"
-    printf '\n===== END UNIFIED DIFF =====\n'
-  } >> "$PROMPT_FILE"
+    printf '\n\n===== BEGIN UNIFIED DIFF (authoritative; review only these changed lines) =====\n' &&
+    # Include the separator's newline so iconv can discard a partial character at the cap.
+    { cat "$DIFF_FILE" && printf '\n'; } | iconv -c -f UTF-8 -t UTF-8 &&
+    printf '===== END UNIFIED DIFF =====\n'
+  } >> "$PROMPT_FILE" || { tribunal_error vibe "cannot append UTF-8 diff to prompt"; exit 0; }
 fi
 
 # default omits --model only when active_model matched a config key directly;

@@ -348,7 +348,7 @@ tribunal_stamp_diff_stat() {
     if ! printf '%s' "$json" | jq '
         def lookup: sub("^(\\./)+"; "");
         [.files_examined[] |
-          (sub("[[:space:]]+[\\[(–—-].*"; ""; "m")) as $cleaned |
+          (sub("[[:space:]]+(\\((?:[^()]|\\([^()]*\\))*\\)|\\[[^\\[\\]]*\\]|[–—-][[:space:]][^/]*)\\z"; "")) as $cleaned |
           {original: ., exact: lookup, cleaned: $cleaned, fallback: ($cleaned | lookup)}]
       ' > "$tmpdir/paths" \
       || ! jq -j --arg base "$base_oid" --arg head "$head_oid" --arg mb "$merge_base_oid" '
