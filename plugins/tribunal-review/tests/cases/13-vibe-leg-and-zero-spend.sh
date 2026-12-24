@@ -246,16 +246,26 @@ EOF
     _ "$PLUGIN_ROOT/scripts/run-vibe-review.sh" "$PLUGIN_ROOT/scripts/lib-panel.sh"
 
   # One long added line puts the cap between the bytes of a two-byte character.
-  awk 'BEGIN { for (i=0; i<500000; i++) printf "é"; print "" }' > "$repo/file.txt"
+  printf '\370\210\200\200\200 ' > "$repo/file.txt"
+  awk 'BEGIN { for (i=0; i<500000; i++) printf "é"; print "" }' >> "$repo/file.txt"
   git -C "$repo" commit -q -am "large review diff"
   git -C "$repo" diff HEAD~1...HEAD --no-ext-diff --no-textconv > "$work/large.diff"
   head -c 921600 "$work/large.diff" > "$work/capped.diff"
-  tr_check "large diff fixture cuts a UTF-8 character at the byte cap" bash -c '
-    iconv -f UTF-8 -t UTF-8 "$1" >/dev/null &&
-    ! iconv -f UTF-8 -t UTF-8 "$2" >/dev/null 2>&1
-  ' _ "$work/large.diff" "$work/capped.diff"
-  printf '%s\n' '#!/bin/sh' 'PATH=/usr/bin:/bin iconv "$@"' 'exit 1' > "$fake/iconv"
-  chmod +x "$fake/iconv"
+  tr_check "large diff fixture cuts a UTF-8 character at the byte cap" python3 -I -c '
+import sys
+from pathlib import Path
+
+invalid = b"\xf8\x88\x80\x80\x80"
+full, capped = (Path(path).read_bytes() for path in sys.argv[1:])
+assert invalid in capped
+full.replace(invalid, b"", 1).decode("utf-8")
+try:
+    capped.replace(invalid, b"", 1).decode("utf-8")
+except UnicodeDecodeError as error:
+    assert error.reason == "unexpected end of data" and error.end == len(error.object)
+else:
+    raise AssertionError("the cap must cut a character")
+' "$work/large.diff" "$work/capped.diff"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture TRIBUNAL_BASE_REF=HEAD~1 \
     TRIBUNAL_DIFF_LIMIT_BYTES=2097152 FIXTURE_VIBE_PROMPT_SEEN="$work/large-prompt.md" > "$work/large-review.json" 2>/dev/null || true
   tr_check "Vibe prompt file fits the 1 MiB limit and records truncation" bash -c '
@@ -263,15 +273,12 @@ EOF
     grep -Eq "Diff was truncated from [0-9]+ bytes to 921600 bytes" "$1" &&
     jq -e ".provider==\"vibe\" and .summary.verdict==\"APPROVE\" and .diff_stat.truncated==true" "$2" >/dev/null
   ' _ "$work/large-prompt.md" "$work/large-review.json"
-  tr_check "Vibe prompt file is valid UTF-8 after truncation" bash -c '
-    iconv -f UTF-8 -t UTF-8 "$1" >/dev/null
-  ' _ "$work/large-prompt.md"
-  printf '%s\n' '#!/bin/sh' 'exit 127' > "$fake/iconv"
-  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture TRIBUNAL_BASE_REF=HEAD~1 \
-    TRIBUNAL_DIFF_LIMIT_BYTES=2097152 > "$work/iconv-missing.json" 2>/dev/null || true
-  tr_check "iconv exit 127 emits a named Vibe error" jq -e \
-    '.provider=="vibe" and .error=="cannot append UTF-8 diff to prompt"' "$work/iconv-missing.json"
-  rm -f "$fake/iconv"
+  tr_check "Vibe prompt file is valid UTF-8 after truncation" python3 -I -c '
+import sys
+from pathlib import Path
+
+Path(sys.argv[1]).read_bytes().decode("utf-8")
+' "$work/large-prompt.md"
   git -C "$repo" reset -q --hard HEAD~1
 
   before="$(calls_n)"

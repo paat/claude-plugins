@@ -150,10 +150,8 @@ if [ "$MODE" != smoke ]; then
   tribunal_review_prompt vibe "$DIFF_FILE" "$CONTEXT_FILE" "repo-walking" > "$PROMPT_FILE"
   {
     printf '\n\n===== BEGIN UNIFIED DIFF (authoritative; review only these changed lines) =====\n' &&
-    # Include the separator's newline so iconv can discard a partial character at the cap.
-    # Some iconv releases return 1 after discarding invalid bytes.
-    { cat "$DIFF_FILE" && printf '\n'; } | { iconv -c -f UTF-8 -t UTF-8 || [ "$?" -eq 1 ]; } &&
-    printf '===== END UNIFIED DIFF =====\n'
+    python3 -I -c 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read().decode("utf-8", "ignore").encode())' < "$DIFF_FILE" &&
+    printf '\n===== END UNIFIED DIFF =====\n'
   } >> "$PROMPT_FILE" || { tribunal_error vibe "cannot append UTF-8 diff to prompt"; exit 0; }
 fi
 

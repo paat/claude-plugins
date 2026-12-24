@@ -346,14 +346,14 @@ tribunal_stamp_diff_stat() {
     # UTF-8 filenames would otherwise alias U+FFFD). cat-file -Z preserves
     # embedded newlines in both requests and responses. Check all three roots first.
     if ! printf '%s' "$json" | jq '
-        def lookup: sub("^(\\./)+"; "");
         [.files_examined[] |
-          (sub("[[:space:]]+(\\((?:[^()]|\\([^()]*\\))*\\)|\\[[^\\[\\]]*\\]|[–—-][[:space:]][^/]*)\\z"; "")) as $cleaned |
-          {original: ., exact: lookup, cleaned: $cleaned, fallback: ($cleaned | lookup)}]
+          [., sub("[[:space:]]+(\\((?:[^()]|\\([^()]*\\))*\\)|\\[[^\\[\\]]*\\])\\z"; ""),
+            sub("[[:space:]]+[–—-][[:space:]][^/]*\\z"; "")] |
+          map({path: ., lookup: sub("^(\\./)+"; "")})]
       ' > "$tmpdir/paths" \
       || ! jq -j --arg base "$base_oid" --arg head "$head_oid" --arg mb "$merge_base_oid" '
         ($base + "^{tree}\u0000"), ($head + "^{tree}\u0000"), ($mb + "^{tree}\u0000"),
-        (.[] | (.exact, .fallback) | if contains("\u0000") then error("NUL in examined path")
+        (.[][] | .lookup | if contains("\u0000") then error("NUL in examined path")
           else ($base + ":" + . + "\u0000"), ($head + ":" + . + "\u0000"),
             ($mb + ":" + . + "\u0000") end)
       ' "$tmpdir/paths" > "$tmpdir/requests" 2>/dev/null \
@@ -369,16 +369,16 @@ tribunal_stamp_diff_stat() {
         . as $paths | ($objects | split("\u0000")) as $results |
         def exists($path; $offset):
           $path != "" and any($results[$offset:$offset+3][]; oid);
-        if ($results | length) != (4 + 6 * ($paths | length))
+        if ($results | length) != (4 + 9 * ($paths | length))
           or $results[-1] != "" or ($results[0] | oid | not) or ($results[1] | oid | not)
           or ($results[2] | oid | not)
         then error("pinned objects unavailable or incomplete batch response") else
-          [range($paths | length) | $paths[.] as $path |
-            if exists($path.exact; 3 + 6*.) then $path.original
-            elif exists($path.fallback; 6 + 6*.) then $path.cleaned
-            else null end] as $resolved |
+          [range($paths | length) as $i | $paths[$i] as $candidates |
+            (first(range($candidates | length) | $candidates[.] as $candidate |
+              select(exists($candidate.lookup; 3 + 9*$i + 3*.)) | $candidate.path) // null)
+          ] as $resolved |
           {paths: $resolved, absent: (
-            [range($paths | length) | select($resolved[.] == null) | $paths[.].original][:3] |
+            [range($paths | length) | select($resolved[.] == null) | $paths[.][0].path][:3] |
             map(if length > 200 then .[:200] + "..." else . end)
           )}
         end

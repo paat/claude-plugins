@@ -431,6 +431,8 @@ test_examined_paths_pinned() {
     printf 'tree child\n' > directory/child.txt
     printf 'exact path\n' > 'notes (draft).txt'
     printf 'prefix path\n' > notes
+    printf 'prefix path\n' > report
+    printf 'exact path\n' > 'report - draft.txt'
     git add .
     git commit -q -m base
     printf 'head\n' > changed.txt
@@ -491,7 +493,7 @@ GIT
   chmod +x "$work/bin/git"
   for scenario in absent_empty absent_findings empty_path dot_path valid_findings ambient deleted added prefixed unusual directory \
     folder_remark file_remark_findings dash_remarks exact_parentheses invented_remark bare_remark dot_remark empty_remainder blind_folder_remark \
-    parentheses_in_directory dash_in_directory parentheses_with_remark \
+    parentheses_in_directory dash_in_directory parentheses_with_remark dash_in_path_with_remark dash_remark_with_parentheses \
     missing_base missing_head omitted_base omitted_head lookup_failure empty_range large_list bounded_error \
     invalid_utf8_alias nul_path merge_base_empty merge_base_findings merge_base_failure; do
     label="pinned examined paths: $scenario"
@@ -536,6 +538,12 @@ GIT
         parentheses_with_remark)
           examined='["changed.txt","notes (draft).txt (partial)"]'
           cleaned='["changed.txt","notes (draft).txt"]' ;;
+        dash_in_path_with_remark)
+          examined='["changed.txt","report - draft.txt (partial)"]'
+          cleaned='["changed.txt","report - draft.txt"]' ;;
+        dash_remark_with_parentheses)
+          examined='["changed.txt","directory — all files (scanned)"]'
+          cleaned='["changed.txt","directory"]' ;;
         invented_remark)
           examined='["changed.txt","./invented.txt (read)"]'; expectation=absent; path='./invented.txt (read)' ;;
         bare_remark) examined='["changed.txt","(none)"]'; expectation=absent; path='(none)' ;;
