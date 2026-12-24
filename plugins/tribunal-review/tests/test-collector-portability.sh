@@ -109,6 +109,7 @@ verify_mixed_loss() {
   rm -- "$dir/git-surface/commondir" && printf 'bad\n' > "$root/.git" || return 1
   ! TMPDIR="$tmp" "${verify[@]}" > "$tmp/out" 2> "$tmp/err" \
     && grep -Eq 'snapshot missing.*/commondir$' "$tmp/err" && grep -Fq "git surface changed: $root/.git" "$tmp/err" \
+    && grep -Eq 'shared git config also changed or unreadable.*not restored.*inspect before using Git' "$tmp/err" \
     && cmp "$dir/git-surface/root.git" "$root/.git" && [ "$(stat -c '%d:%i:%a' "$root/.git")" = "$identity" ] \
     && [ "$(git -C "$root" config branch.fixture.remote)" = origin ] || return 1
   git -C "$root" config fixture.changed true || return 1

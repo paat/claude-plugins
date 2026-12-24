@@ -264,6 +264,9 @@ check_git_surface() {
       fi
     fi
     # Even classifying branch-only config changes invokes Git.
+    if [ "$common_ok" -eq 1 ] && ! same_surface_file "$CONFIG_FILE" "$SURFACE_CONFIG_SHA"; then
+      printf 'tribunal evidence: shared git config also changed or unreadable: %s (not restored, inspect before using Git)\n' "$CONFIG_FILE" >&2
+    fi
     SURFACE_FAILED=1
     return 1
   fi
