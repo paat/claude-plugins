@@ -151,7 +151,8 @@ if [ "$MODE" != smoke ]; then
   {
     printf '\n\n===== BEGIN UNIFIED DIFF (authoritative; review only these changed lines) =====\n' &&
     # Include the separator's newline so iconv can discard a partial character at the cap.
-    { cat "$DIFF_FILE" && printf '\n'; } | iconv -c -f UTF-8 -t UTF-8 &&
+    # Some iconv releases return 1 after discarding invalid bytes.
+    { cat "$DIFF_FILE" && printf '\n'; } | { iconv -c -f UTF-8 -t UTF-8 || [ "$?" -eq 1 ]; } &&
     printf '===== END UNIFIED DIFF =====\n'
   } >> "$PROMPT_FILE" || { tribunal_error vibe "cannot append UTF-8 diff to prompt"; exit 0; }
 fi

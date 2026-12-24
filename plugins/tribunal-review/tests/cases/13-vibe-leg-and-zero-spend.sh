@@ -254,6 +254,8 @@ EOF
     iconv -f UTF-8 -t UTF-8 "$1" >/dev/null &&
     ! iconv -f UTF-8 -t UTF-8 "$2" >/dev/null 2>&1
   ' _ "$work/large.diff" "$work/capped.diff"
+  printf '%s\n' '#!/bin/sh' 'PATH=/usr/bin:/bin iconv "$@"' 'exit 1' > "$fake/iconv"
+  chmod +x "$fake/iconv"
   run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture TRIBUNAL_BASE_REF=HEAD~1 \
     TRIBUNAL_DIFF_LIMIT_BYTES=2097152 FIXTURE_VIBE_PROMPT_SEEN="$work/large-prompt.md" > "$work/large-review.json" 2>/dev/null || true
   tr_check "Vibe prompt file fits the 1 MiB limit and records truncation" bash -c '
@@ -264,6 +266,12 @@ EOF
   tr_check "Vibe prompt file is valid UTF-8 after truncation" bash -c '
     iconv -f UTF-8 -t UTF-8 "$1" >/dev/null
   ' _ "$work/large-prompt.md"
+  printf '%s\n' '#!/bin/sh' 'exit 127' > "$fake/iconv"
+  run_vibe TRIBUNAL_VIBE=on MISTRAL_API_KEY=fixture TRIBUNAL_BASE_REF=HEAD~1 \
+    TRIBUNAL_DIFF_LIMIT_BYTES=2097152 > "$work/iconv-missing.json" 2>/dev/null || true
+  tr_check "iconv exit 127 emits a named Vibe error" jq -e \
+    '.provider=="vibe" and .error=="cannot append UTF-8 diff to prompt"' "$work/iconv-missing.json"
+  rm -f "$fake/iconv"
   git -C "$repo" reset -q --hard HEAD~1
 
   before="$(calls_n)"
