@@ -186,6 +186,32 @@ same_surface_file() {
   digest="$(read_surface_file "$1" | sha256sum)" && [ "${digest%% *}" = "$2" ]
 }
 
+original_gitfile_for_repair() {
+  local gitfile target
+  [ "$1" = "$SURFACE_ID" ] || return 1
+  gitfile="$(read_surface_file "$SURFACE_ROOT/.git")" || return 1
+  [[ "${gitfile,,}" = "gitdir: "* ]] || return 0
+  target="${gitfile#*: }"
+  target="${target%$'\r'}"
+  [ -n "$target" ] || return 0
+  [[ "$target" = /* ]] || target="$SURFACE_ROOT/$target"
+  [ ! -d "$target" ] || [ "$target" -ef "$SURFACE_GITDIR" ]
+}
+
+move_surface_obstruction() {
+  local path="$1" aside
+  [ -d "$path" ] && [ ! -L "$path" ] || return 0
+  case "$path" in "$SURFACE_COMMON/config"|"$SURFACE_GITDIR/commondir") ;; *) return 1 ;; esac
+  same_surface_dir "$SURFACE_GITDIR" "$SURFACE_GITDIR_ID" \
+    && same_surface_dir "$SURFACE_COMMON" "$SURFACE_COMMON_ID" || return 1
+  aside="$(mktemp -d -- "$path.tribunal-aside.XXXXXX")" || return 1
+  if ! mv -T -- "$path" "$aside"; then
+    rmdir -- "$aside"
+    return 1
+  fi
+  printf 'tribunal evidence: moved obstructing directory %s to %s\n' "$path" "$aside" >&2
+}
+
 restore_surface_file() {
   local path="$1" snapshot="$SURFACE_SNAPSHOTS/$2" mode digest replacement
   IFS=$'\t' read -r mode digest < <(printf '%s' "$SURFACE_STATE" | jq -r --arg key "$2" \
@@ -213,14 +239,15 @@ restore_surface_file() {
     snapshot_failure "$2"
     return 1
   fi
-  if chmod "$mode" "$replacement" && mv -fT -- "$replacement" "$path"; then return 0; fi
+  if chmod "$mode" "$replacement" && move_surface_obstruction "$path" \
+    && mv -fT -- "$replacement" "$path"; then return 0; fi
   rm -f -- "$replacement"
   return 1
 }
 
 check_git_surface() {
   local problem="" root_git git_ok=0 common_ok=0 root_bad=0 commondir_bad=0 rc=0
-  local root_id gitfile source="${2:-}"
+  local root_id source="${2:-}"
   [ "$SURFACE_FAILED" -eq 0 ] || [ "${1:-}" = cleanup ] || return 1
   [ "$SURFACE_PINNED" -eq 1 ] || [ "${1:-}" = load ] || return 0
   root_git="$SURFACE_ROOT/.git"
@@ -263,12 +290,11 @@ check_git_surface() {
     printf 'tribunal evidence: git surface changed: %s\n' "$problem" >&2
     SURFACE_FAILED=1
     [ "$git_ok" -eq 1 ] && [ "$common_ok" -eq 1 ] || return 1
-    # With incomplete retained evidence, only repair a damaged original gitfile.
-    # A different checkout can reuse the inode with a new gitdir pointer.
-    if [ -n "$source" ] && [ -n "$SURFACE_LOSSES" ] && [ "$root_bad" -eq 1 ]; then
-      [ "$root_id" = "$SURFACE_ID" ] || return 1
-      gitfile="$(read_surface_file "$root_git")" || return 1
-      [[ "${gitfile,,}" != "gitdir: "* ]] || return 1
+    # Another checkout may have taken this path since the failure or collection.
+    if [ "$root_bad" -eq 1 ] && [[ ${1:-} = cleanup || ( -n "$source" && -n "$SURFACE_LOSSES" ) ]] \
+      && ! original_gitfile_for_repair "$root_id"; then
+      printf 'tribunal evidence: skipped gitfile restore: %s (cannot rule out a replacement worktree)\n' "$root_git" >&2
+      return 1
     fi
     if [ "$root_bad" -eq 1 ] && [ "$SURFACE_KIND" = file ] && [[ " $SURFACE_LOSSES " != *" root.git "* ]]; then
       restore_surface_file "$root_git" root.git || printf 'cannot restore gitfile: %s\n' "$root_git" >&2
@@ -308,8 +334,11 @@ check_live_config() {
     changes='config path is missing, symbolic, not a regular file, or cannot be read within the deadline'
   fi
   rm -f -- "$config_copy"
-  restore_surface_file "$CONFIG_FILE" config \
-    || { printf 'cannot restore shared git config: %s\n' "$CONFIG_FILE" >&2; return 1; }
+  if ! restore_surface_file "$CONFIG_FILE" config; then
+    SURFACE_FAILED=1
+    printf 'cannot restore shared git config: %s\n' "$CONFIG_FILE" >&2
+    return 1
+  fi
   printf 'tribunal evidence: shared git config changed: %s (restored)\n%s\n' "$CONFIG_FILE" "$changes" >&2
   return 1
 }

@@ -232,6 +232,8 @@ cleanup_after_loss() {
     PATH="$3:$PATH"
     rm "$CONFIG_SNAPSHOT"
     ! check_git_surface && [ "$SURFACE_FAILED" -eq 1 ] || exit 2
+    printf "gitdir: ../missing-admin\n" > "$SURFACE_ROOT/.git"
+    ! check_git_surface cleanup && cmp "$TMPDIR/gitfile.before" "$SURFACE_ROOT/.git" || exit 2
     printf "late change\n" > "$SURFACE_ROOT/.git"
     printf "late change\n" > "$SURFACE_GITDIR/commondir"
   ' _ "$plugin" "$root" "$work/no-git" 2> "$tmp/err" || rc=$?
@@ -240,6 +242,78 @@ cleanup_after_loss() {
     && cmp "$tmp/gitfile.before" "$root/.git" && cmp "$tmp/commondir.before" "$admin/commondir"
 }
 check 'cleanup repairs late resolution changes after snapshot loss without Git or repeated diagnostics' cleanup_after_loss
+
+cleanup_replacement() {
+  local tmp="$work/tmp-reuse" root="$work/linked-reuse" admin rc=0
+  mkdir "$tmp" && git -C "$repo" worktree add -q --detach "$root" \
+    && git -C "$repo" worktree add -q --detach "$tmp/next" "$FIXTURE_BASE" || return 1
+  admin="$(git -C "$tmp/next" rev-parse --absolute-git-dir)" || return 1
+  cp "$tmp/next/.git" "$tmp/next.git" && printf 'gitdir: ../%s\n' "${admin#"$work"/}" > "$tmp/relative.git" || return 1
+  TMPDIR="$tmp" bash -c '
+    . "$1/scripts/collector-functions.sh"
+    SURFACE_ROOT="$2"
+    pin_git_surface
+    PATH="$3:$PATH"
+    rm "$CONFIG_SNAPSHOT"
+    ! check_git_surface && [ "$SURFACE_FAILED" -eq 1 ] || exit 2
+    mv "$SURFACE_ROOT" "$TMPDIR/original"
+    mv "$TMPDIR/next" "$SURFACE_ROOT"
+    ! check_git_surface cleanup && cmp "$TMPDIR/next.git" "$SURFACE_ROOT/.git" || exit 2
+    cat "$TMPDIR/relative.git" > "$TMPDIR/original/.git"
+    mv "$TMPDIR/original/.git" "$SURFACE_ROOT/.git"
+  ' _ "$plugin" "$root" "$work/no-git" 2> "$tmp/err" || rc=$?
+  [ "$rc" -eq 1 ] && [ ! -e "$tmp/git.called" ] && [ "$(grep -Fc "skipped gitfile restore: $root/.git" "$tmp/err")" -eq 2 ] \
+    && cmp "$tmp/relative.git" "$root/.git" && [ "$(git -C "$root" rev-parse HEAD)" = "$FIXTURE_BASE" ]
+}
+check 'cleanup preserves replacement worktrees with a new gitfile or a relative pointer on the original inode' cleanup_replacement
+
+restore_obstructions() {
+  local tmp="$work/tmp-obstructions" root="$work/linked-obstructions" admin path rc=0
+  local -a moved
+  mkdir "$tmp" && cp -R "$repo" "$tmp/repo" && git -C "$tmp/repo" worktree add -q --detach "$root" || return 1
+  admin="$(git -C "$root" rev-parse --absolute-git-dir)" || return 1
+  TMPDIR="$tmp" bash -c '
+    . "$1/scripts/collector-functions.sh"
+    SURFACE_ROOT="$2"
+    pin_git_surface
+    PATH="$3:$PATH"
+    for path in "$CONFIG_FILE" "$SURFACE_GITDIR/commondir"; do
+      mv "$path" "$TMPDIR/${path##*/}.before"
+      mkdir "$path"
+      printf "keep\n" > "$path/marker"
+      if [ "$path" = "$SURFACE_GITDIR/commondir" ]; then
+        mv "$SURFACE_ROOT/.git" "$TMPDIR/root.git"
+        mkdir "$SURFACE_ROOT/.git"
+        touch "$SURFACE_ROOT/.git/marker"
+      fi
+      ! check_git_surface && cmp "$TMPDIR/${path##*/}.before" "$path" || exit 2
+    done
+  ' _ "$plugin" "$root" "$work/no-git" 2> "$tmp/err" || rc=$?
+  [ "$rc" -eq 1 ] && [ ! -e "$tmp/git.called" ] && [ -f "$root/.git/marker" ] || return 1
+  for path in "$tmp/repo/.git/config" "$admin/commondir"; do
+    moved=("$path".tribunal-aside.*)
+    [ "${#moved[@]}" -eq 1 ] && [ "$(cat "${moved[0]}/marker")" = keep ] \
+      && grep -Fq "${moved[0]}" "$tmp/err" && cmp "$tmp/${path##*/}.before" "$path" || return 1
+  done
+}
+check 'config and commondir repairs preserve and report obstructions without moving a .git directory' restore_obstructions
+
+failed_config_restore() {
+  local tmp="$work/tmp-config-failure" rc=0
+  mkdir "$tmp" && cp -R "$repo" "$tmp/repo" || return 1
+  TMPDIR="$tmp" bash -c '
+    . "$1/scripts/collector-functions.sh"
+    SURFACE_ROOT="$TMPDIR/repo"
+    pin_git_surface
+    mv "$CONFIG_FILE" "$TMPDIR/config.before"
+    mv() { return 1; }
+    ! check_git_surface || exit 2
+    unset -f mv
+    [ "$SURFACE_FAILED" -eq 1 ]
+  ' _ "$plugin" 2> "$tmp/err" || rc=$?
+  [ "$rc" -eq 1 ] && [ ! -e "$tmp/repo/.git/config" ] && grep -Fq 'cannot restore shared git config' "$tmp/err"
+}
+check 'failed config installation stays failed through cleanup' failed_config_restore
 
 cleanup_after_live_failure() {
   local tmp="$work/tmp-cleanup" root="$work/linked-cleanup" admin rc=0
