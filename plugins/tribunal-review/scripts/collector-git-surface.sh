@@ -158,7 +158,7 @@ snapshot_failure() {
   [[ " ${SURFACE_LOSSES:-} " != *" $1 "* ]] || return 1
   printf 'tribunal evidence: git surface snapshot missing, unreadable or corrupt: %s/%s\n' "${2:-$SURFACE_SNAPSHOTS}" "$1" >&2
   if [ -z "${SURFACE_LOSSES:-}" ] && [ "$SURFACE_KIND" = file ]; then
-    printf 'Run these commands only if the worktree needs repair.\n' >&2
+    printf 'Run these commands only if the worktree needs repair and %s still belongs to this worktree.\n' "$SURFACE_ROOT" >&2
     printf "rm -f -- %q && (set -C; printf '%%s\\\\n' 'gitdir: %s' > %q)\n" \
       "$SURFACE_ROOT/.git" "${SURFACE_GITDIR//\'/\'\\\'\'}" "$SURFACE_ROOT/.git" >&2
     if [ "$SURFACE_COMMONDIR_SHA" != - ]; then
@@ -291,13 +291,14 @@ check_git_surface() {
     SURFACE_FAILED=1
     [ "$git_ok" -eq 1 ] && [ "$common_ok" -eq 1 ] || return 1
     # Another checkout may have taken this path since the failure or collection.
-    if [ "$root_bad" -eq 1 ] && [[ ${1:-} = cleanup || ( -n "$source" && -n "$SURFACE_LOSSES" ) ]] \
-      && ! original_gitfile_for_repair "$root_id"; then
-      printf 'tribunal evidence: skipped gitfile restore: %s (cannot rule out a replacement worktree)\n' "$root_git" >&2
-      return 1
-    fi
     if [ "$root_bad" -eq 1 ] && [ "$SURFACE_KIND" = file ] && [[ " $SURFACE_LOSSES " != *" root.git "* ]]; then
-      restore_surface_file "$root_git" root.git || printf 'cannot restore gitfile: %s\n' "$root_git" >&2
+      # Another checkout may have taken this path since the failure or collection.
+      if [[ ${1:-} = cleanup || ( -n "$source" && -n "$SURFACE_LOSSES" ) ]] \
+        && ! original_gitfile_for_repair "$root_id"; then
+        printf 'tribunal evidence: skipped gitfile restore: %s (cannot rule out a replacement worktree; verify checkout ownership before repairing)\n' "$root_git" >&2
+      else
+        restore_surface_file "$root_git" root.git || printf 'cannot restore gitfile: %s\n' "$root_git" >&2
+      fi
     fi
     if [ "$commondir_bad" -eq 1 ] && [[ " $SURFACE_LOSSES " != *" commondir "* ]]; then
       if [ "$SURFACE_COMMONDIR_SHA" != - ]; then

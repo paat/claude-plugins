@@ -267,6 +267,29 @@ cleanup_replacement() {
 }
 check 'cleanup preserves replacement worktrees with a new gitfile or a relative pointer on the original inode' cleanup_replacement
 
+cleanup_missing_gitfile() {
+  local tmp="$work/tmp-missing" root="$work/linked-missing" admin rc=0
+  mkdir "$tmp" && git -C "$repo" worktree add -q --detach "$root" || return 1
+  admin="$(git -C "$root" rev-parse --absolute-git-dir)" || return 1
+  cp "$admin/commondir" "$tmp/commondir.before" || return 1
+  TMPDIR="$tmp" bash -c '
+    . "$1/scripts/collector-functions.sh"
+    SURFACE_ROOT="$2"
+    pin_git_surface
+    PATH="$3:$PATH"
+    rm "$CONFIG_SNAPSHOT"
+    ! check_git_surface && [ "$SURFACE_FAILED" -eq 1 ] || exit 2
+    mv "$SURFACE_ROOT/.git" "$TMPDIR/gitfile.aside"
+    printf "changed\n" > "$SURFACE_GITDIR/commondir"
+    ! check_git_surface cleanup || exit 2
+    exit 1
+  ' _ "$plugin" "$root" "$work/no-git" 2> "$tmp/err" || rc=$?
+  [ "$rc" -eq 1 ] && [ ! -e "$tmp/git.called" ] && grep -Fq "skipped gitfile restore: $root/.git" "$tmp/err" \
+    && grep -Fq 'verify checkout ownership' "$tmp/err" && [ ! -e "$root/.git" ] \
+    && cmp "$tmp/commondir.before" "$admin/commondir"
+}
+check 'cleanup restores commondir when it skips a missing gitfile' cleanup_missing_gitfile
+
 restore_obstructions() {
   local tmp="$work/tmp-obstructions" root="$work/linked-obstructions" admin path rc=0
   local -a moved
@@ -343,7 +366,8 @@ repair_instructions() (
   SURFACE_KIND=file SURFACE_FAILED=0 SURFACE_COMMONDIR_SHA=present
   mkdir -p "$SURFACE_ROOT" "$SURFACE_GITDIR" && printf 'untouched\n' > "$work/target" \
     && ln -s "$work/target" "$SURFACE_ROOT/.git" && ln "$work/target" "$SURFACE_GITDIR/commondir" || return 1
-  ! snapshot_failure config 2> "$work/repairs" && tail -n 2 "$work/repairs" | bash -e \
+  ! snapshot_failure config 2> "$work/repairs" \
+    && grep -F 'only if the worktree needs repair' "$work/repairs" | grep -Fq "$SURFACE_ROOT" && tail -n 2 "$work/repairs" | bash -e \
     && [ "$(cat "$work/target")" = untouched ] && [ ! -L "$SURFACE_ROOT/.git" ] \
     && [ "$(cat "$SURFACE_ROOT/.git")" = "gitdir: $SURFACE_GITDIR" ] \
     && [ "$(cat "$SURFACE_GITDIR/commondir")" = "$SURFACE_COMMON" ]
