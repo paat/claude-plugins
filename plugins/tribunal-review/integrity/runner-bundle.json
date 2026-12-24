@@ -38,7 +38,7 @@
     },
     {
       "path": "scripts/lib-output.sh",
-      "sha256": "2009803267e7561713ea4e62c38c58f2ab6c0aa8d4b58c8754e9da3c91d76a75"
+      "sha256": "368e731cec0709fd813296ec4b6c8843e7b2b191eff115c1684d9f48347d21be"
     },
     {
       "path": "scripts/lib-panel.sh",
@@ -50,7 +50,7 @@
     },
     {
       "path": "scripts/lib-prompt.sh",
-      "sha256": "a5c92530fc2428c26a653392b96f57d970132f55c3c7962464b7cd449cd70ae0"
+      "sha256": "491cac45644263e5c6f538b30f4b63e5da3197bddc1a7c345c1fe5cab0f9d19f"
     },
     {
       "path": "scripts/lib-provider.sh",
@@ -98,7 +98,7 @@
     },
     {
       "path": "scripts/run-vibe-review.sh",
-      "sha256": "0df6b49f4ce3cc5dece86275c36a0e572405094593bcc418d6aee84bbd6f84cd"
+      "sha256": "a863988cf11008cb609d9e790b7f1ec914ec4289972dcf77dcd38ccd3ad2a1ff"
     }
   ],
   "plugin": "tribunal-review",

@@ -191,7 +191,7 @@ Rules:
 - Use exact file paths from diff headers and line numbers from the changed hunk.
 - In repo-walking mode, open only the files needed to verify a finding — do not scan the tree.
 - If context is insufficient, lower confidence or omit the finding.
-- List, in files_examined, the repository-relative paths you actually read or reviewed, including at least the changed files you reviewed. Diff-only reviewers list paths from the diff they were given.
+- List, in files_examined, the repository-relative paths you actually read or reviewed, including at least the changed files you reviewed. Use one path per entry, with no remarks. Diff-only reviewers list paths from the diff they were given.
 
 $(jq -Rrs . "$context_path" 2>/dev/null)
 PROMPT

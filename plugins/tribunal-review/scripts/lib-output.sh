@@ -345,10 +345,15 @@ tribunal_stamp_diff_stat() {
     # Query exact JSON path bytes instead of decoding a tree listing (invalid
     # UTF-8 filenames would otherwise alias U+FFFD). cat-file -Z preserves
     # embedded newlines in both requests and responses. Check all three roots first.
-    if ! printf '%s' "$json" | jq '[.files_examined[] | sub("^(\\./)+"; "")]' > "$tmpdir/paths" \
+    if ! printf '%s' "$json" | jq '
+        [.files_examined[] |
+          [., sub("[[:space:]]+(\\((?:[^()]|\\([^()]*\\))*\\)|\\[[^\\[\\]]*\\])\\z"; ""),
+            sub("[[:space:]]+[–—-][[:space:]][^/]*\\z"; "")] |
+          map({path: ., lookup: sub("^(\\./)+"; "")})]
+      ' > "$tmpdir/paths" \
       || ! jq -j --arg base "$base_oid" --arg head "$head_oid" --arg mb "$merge_base_oid" '
         ($base + "^{tree}\u0000"), ($head + "^{tree}\u0000"), ($mb + "^{tree}\u0000"),
-        (.[] | if contains("\u0000") then error("NUL in examined path")
+        (.[][] | .lookup | if contains("\u0000") then error("NUL in examined path")
           else ($base + ":" + . + "\u0000"), ($head + ":" + . + "\u0000"),
             ($mb + ":" + . + "\u0000") end)
       ' "$tmpdir/paths" > "$tmpdir/requests" 2>/dev/null \
@@ -359,21 +364,26 @@ tribunal_stamp_diff_stat() {
         "cannot verify files_examined: pinned base/head objects unavailable; excluded from quorum"
       return
     fi
-    if ! absent="$(jq -c --rawfile objects "$tmpdir/objects" '
+    if ! jq -e --rawfile objects "$tmpdir/objects" '
         def oid: test("^([0-9a-f]{40}|[0-9a-f]{64})$");
         . as $paths | ($objects | split("\u0000")) as $results |
-        if ($results | length) != (4 + 3 * ($paths | length))
+        def exists($path; $offset):
+          $path != "" and any($results[$offset:$offset+3][]; oid);
+        if ($results | length) != (4 + 9 * ($paths | length))
           or $results[-1] != "" or ($results[0] | oid | not) or ($results[1] | oid | not)
           or ($results[2] | oid | not)
         then error("pinned objects unavailable or incomplete batch response") else
-          [range($paths | length) | . as $i |
-            select($paths[$i] == "" or
-              (($results[3 + 3*$i] | oid | not) and ($results[4 + 3*$i] | oid | not)
-              and ($results[5 + 3*$i] | oid | not))) |
-            $paths[$i]][:3] |
-          map(if length > 200 then .[:200] + "..." else . end)
+          [range($paths | length) as $i | $paths[$i] as $candidates |
+            (first(range($candidates | length) | $candidates[.] as $candidate |
+              select(exists($candidate.lookup; 3 + 9*$i + 3*.)) | $candidate.path) // null)
+          ] as $resolved |
+          {paths: $resolved, absent: (
+            [range($paths | length) | select($resolved[.] == null) | $paths[.][0].path][:3] |
+            map(if length > 200 then .[:200] + "..." else . end)
+          )}
         end
-      ' "$tmpdir/paths" 2>/dev/null)"; then
+      ' "$tmpdir/paths" > "$tmpdir/checked" 2>/dev/null \
+      || ! absent="$(jq -c '.absent' "$tmpdir/checked")"; then
       rm -rf "$tmpdir"
       tribunal_error "$provider" \
         "cannot verify files_examined against the pinned trees; excluded from quorum"
@@ -383,6 +393,14 @@ tribunal_stamp_diff_stat() {
       rm -rf "$tmpdir"
       tribunal_error "$provider" \
         "files_examined paths absent from pinned base/head/merge-base trees (first 3, capped at 200 characters each): $absent; excluded from quorum"
+      return
+    fi
+    if ! json="$(printf '%s' "$json" | jq -c --slurpfile checked "$tmpdir/checked" '
+        .files_examined = $checked[0].paths
+      ')"; then
+      rm -rf "$tmpdir"
+      tribunal_error "$provider" \
+        "cannot verify files_examined against the pinned trees; excluded from quorum"
       return
     fi
     if printf '%s' "$json" | jq -e '((.findings // []) | length) == 0' >/dev/null 2>&1; then

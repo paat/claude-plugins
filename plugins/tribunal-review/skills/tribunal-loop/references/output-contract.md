@@ -71,8 +71,13 @@ own revision, so a leg stamped over a different range seals as `failed`.
 Every review-shaped leg also lists `files_examined` (repository-relative paths
 actually read); empty-findings APPROVE with no overlap against the changed paths
 is sealed `failed` (issue #518). For non-empty ranges, every examined path,
-after stripping leading `./` segments, must exist in the pinned `base_oid`,
-`head_oid`, or their merge-base tree, regardless of findings. Deleted paths
+after stripping leading `./` segments for lookup, must exist in the pinned
+`base_oid`, `head_oid`, or their merge-base tree, regardless of findings.
+Exact matches keep their spelling. If the exact path is absent, the runner tries
+removing a whitespace-separated trailing remark in parentheses or square brackets,
+then tries removing a dash remark from the original entry. A dash remark starts
+with `-`, `–`, or `—` followed by whitespace and text without `/`. The runner
+keeps the first candidate that exists. Deleted paths
 present only in base or merge-base and added paths present only in head are valid. An absent path or unavailable pinned
 tree becomes a named provider failure excluded from quorum; there is no worktree
 fallback (issue #671). A truly empty range is exempt from both checks. Existence

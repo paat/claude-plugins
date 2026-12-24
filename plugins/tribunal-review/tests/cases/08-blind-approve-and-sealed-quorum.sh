@@ -417,7 +417,7 @@ EOF
 
 # Issue #671: every examined path must exist in at least one pinned tree.
 test_examined_paths_pinned() {
-  local work scenario label stat examined findings expectation git_bin path name
+  local work scenario label stat examined findings expectation git_bin path name cleaned
   work="$(mktemp -d)"
   git_bin="$(command -v git)"
   (
@@ -429,6 +429,10 @@ test_examined_paths_pinned() {
     printf 'base\n' > changed.txt
     printf 'deleted\n' > deleted.txt
     printf 'tree child\n' > directory/child.txt
+    printf 'exact path\n' > 'notes (draft).txt'
+    printf 'prefix path\n' > notes
+    printf 'prefix path\n' > report
+    printf 'exact path\n' > 'report - draft.txt'
     git add .
     git commit -q -m base
     printf 'head\n' > changed.txt
@@ -488,6 +492,8 @@ exec "$REAL_GIT" "$@"
 GIT
   chmod +x "$work/bin/git"
   for scenario in absent_empty absent_findings empty_path dot_path valid_findings ambient deleted added prefixed unusual directory \
+    folder_remark file_remark_findings dash_remarks exact_parentheses invented_remark bare_remark dot_remark empty_remainder blind_folder_remark \
+    parentheses_in_directory dash_in_directory parentheses_with_remark dash_in_path_with_remark dash_remark_with_parentheses \
     missing_base missing_head omitted_base omitted_head lookup_failure empty_range large_list bounded_error \
     invalid_utf8_alias nul_path merge_base_empty merge_base_findings merge_base_failure; do
     label="pinned examined paths: $scenario"
@@ -500,11 +506,12 @@ GIT
       examined='["changed.txt"]'
       findings='[]'
       expectation=ok
+      cleaned=''
       case "$scenario" in
         absent_empty|absent_findings)
           examined='["changed.txt","invented.txt"]'; expectation=absent ;;
         empty_path) examined='["changed.txt",""]'; expectation=malformed_path ;;
-        dot_path) examined='["changed.txt","./"]'; expectation=empty_path ;;
+        dot_path) examined='["changed.txt","./"]'; expectation=absent; path=./ ;;
         ambient) examined='["changed.txt","ambient.txt"]'; expectation=ambient ;;
         merge_base_empty|merge_base_findings)
           cd "$work/merge-base"
@@ -515,6 +522,34 @@ GIT
         prefixed) examined='["././changed.txt"]' ;;
         unusual) examined='["changed.txt","space name.txt","line\nbreak.txt","tab\tname.txt","colon:name.txt","back\\slash.txt"]' ;;
         directory) examined='["changed.txt","directory"]' ;;
+        folder_remark)
+          examined='["changed.txt","directory/ (all files scanned)"]'
+          cleaned='["changed.txt","directory/"]' ;;
+        file_remark_findings)
+          examined='["./changed.txt (partial)"]'; cleaned='["./changed.txt"]' ;;
+        dash_remarks)
+          examined='["changed.txt - partial","added.txt – read","directory — scanned","deleted.txt [at base\nonly]"]'
+          cleaned='["changed.txt","added.txt","directory","deleted.txt"]' ;;
+        exact_parentheses) examined='["changed.txt","notes (draft).txt"]' ;;
+        parentheses_in_directory)
+          path='directory (old)/invented.ts'; examined='["changed.txt","directory (old)/invented.ts"]'; expectation=absent ;;
+        dash_in_directory)
+          path='directory - old/invented.ts'; examined='["changed.txt","directory - old/invented.ts"]'; expectation=absent ;;
+        parentheses_with_remark)
+          examined='["changed.txt","notes (draft).txt (partial)"]'
+          cleaned='["changed.txt","notes (draft).txt"]' ;;
+        dash_in_path_with_remark)
+          examined='["changed.txt","report - draft.txt (partial)"]'
+          cleaned='["changed.txt","report - draft.txt"]' ;;
+        dash_remark_with_parentheses)
+          examined='["changed.txt","directory — all files (scanned)"]'
+          cleaned='["changed.txt","directory"]' ;;
+        invented_remark)
+          examined='["changed.txt","./invented.txt (read)"]'; expectation=absent; path='./invented.txt (read)' ;;
+        bare_remark) examined='["changed.txt","(none)"]'; expectation=absent; path='(none)' ;;
+        dot_remark) examined='["changed.txt","./ (all)"]'; expectation=absent; path='./ (all)' ;;
+        empty_remainder) examined='["changed.txt"," (all)"]'; expectation=absent; path=' (all)' ;;
+        blind_folder_remark) examined='["directory (all files scanned)"]'; expectation=blind ;;
         invalid_utf8_alias) examined='["changed.txt","bad-\ufffd.txt"]'; expectation=utf8_alias ;;
         nul_path) examined='["changed.txt","changed.txt\u0000"]'; expectation=unavailable ;;
         missing_base|missing_head)
@@ -532,7 +567,7 @@ GIT
         bounded_error) expectation=bounded ;;
       esac
       case "$scenario" in
-        absent_findings|empty_path|dot_path|valid_findings|missing_*|omitted_*|lookup_failure|merge_base_findings)
+        absent_findings|empty_path|dot_path|valid_findings|file_remark_findings|missing_*|omitted_*|lookup_failure|merge_base_findings)
           findings='[{"severity":"medium","category":"logic","file":"changed.txt","line":1,"title":"fixture","description":"fixture defect","suggestion":"fix fixture","confidence":0.9}]' ;;
       esac
       if [ "$scenario" = merge_base_findings ]; then
@@ -553,15 +588,15 @@ GIT
       tribunal_stamp_diff_stat "$stat" < review.json > out.json
       case "$expectation" in
         ok)
-          jq -e --argjson stat "$stat" --slurpfile review review.json \
+          jq -e --argjson stat "$stat" --slurpfile review review.json --argjson cleaned "${cleaned:-null}" \
             '.provider=="codex" and (has("error")|not) and .diff_stat==$stat
-             and .files_examined==$review[0].files_examined' out.json >/dev/null || exit 1 ;;
+             and .files_examined==($cleaned // $review[0].files_examined)' out.json >/dev/null || exit 1 ;;
         absent|ambient|bounded|utf8_alias)
           case "$expectation" in
-            absent) path=invented.txt ;; ambient) path=ambient.txt ;;
+            absent) path="${path:-invented.txt}" ;; ambient) path=ambient.txt ;;
             bounded) path=invented-0.txt ;; utf8_alias) path=$'bad-\xef\xbf\xbd.txt' ;;
           esac
-          jq -e --arg path "$path" '.provider=="codex" and (.error|contains($path))
+          jq -e --arg path "$path" '.provider=="codex" and (.error|contains($path | @json))
             and (has("diff_stat")|not)' out.json >/dev/null || exit 1
           if [ "$expectation" = bounded ]; then
             jq -e '(.error|length)<2000 and (.error|contains("invented-99.txt")|not)' out.json >/dev/null || exit 1
@@ -569,16 +604,16 @@ GIT
         malformed_path)
           jq -e '.provider=="codex" and (.error|contains("not an array of non-empty strings"))
             and (has("diff_stat")|not)' out.json >/dev/null || exit 1 ;;
-        empty_path)
-          jq -e '.provider=="codex" and (.error|contains("paths absent from pinned"))
-            and (.error|contains("[\"\"]")) and (has("diff_stat")|not)' out.json >/dev/null || exit 1 ;;
+        blind)
+          jq -e '.provider=="codex" and (.error|contains("blind APPROVE"))
+            and (has("diff_stat")|not)' out.json >/dev/null || exit 1 ;;
         unavailable)
           jq -e '.provider=="codex" and (.error|type)=="string" and (has("diff_stat")|not)' out.json >/dev/null || exit 1 ;;
       esac
       if [ "$scenario" = merge_base_failure ]; then
         jq -e '.error | contains("merge-base unavailable")' out.json >/dev/null || exit 1
         [ ! -s "$LOOKUP_LOG" ] || exit 1
-      elif [ "$scenario" = large_list ] || [[ "$scenario" = merge_base_* ]]; then
+      elif [ "$scenario" = large_list ] || [[ "$scenario" = merge_base_* ]] || [ -n "$cleaned" ]; then
         # All three trees share one batch, independent of examined-list size.
         [ "$(cat "$LOOKUP_LOG")" = cat-file ] || exit 1
       elif [ "$scenario" = empty_range ]; then
