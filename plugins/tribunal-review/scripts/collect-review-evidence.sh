@@ -61,7 +61,7 @@ FINAL_TMP2=""
 
 die() { printf 'tribunal evidence: %s\n' "$*" >&2; exit 1; }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
-sha_file() { sha256sum -- "$1" | awk '{print $1}'; }
+sha_file() { sha256sum -- "$1" | awk '{sub(/^\\/, "", $1); print $1}'; }
 bytes_file() { wc -c < "$1" | tr -d ' '; }
 real_dir() {
   [ -d "$1" ] || die "directory not found: $1"

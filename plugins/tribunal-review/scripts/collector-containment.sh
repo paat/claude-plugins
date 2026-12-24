@@ -49,7 +49,7 @@ cleanup() {
   stop_wait_timer
   for pid in ${REVIEW_PIDS[@]+"${REVIEW_PIDS[@]}"}; do kill_leg "$pid"; done
   for pid in $(jobs -pr); do kill -KILL "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done
-  check_git_surface || rc=1
+  check_git_surface cleanup || rc=1
   if [ "$SURFACE_FAILED" -eq 0 ] && [ -n "$REVIEW_SOURCE" ]; then
     for review_worktree in "${REVIEW_WORKTREES[@]}"; do
       if ! git -C "$REVIEW_SOURCE" worktree remove -f -f "$review_worktree" >/dev/null 2>&1; then
@@ -230,7 +230,7 @@ wait_wrappers() {
     done
     for r_idx in "${!reaped_names[@]}"; do
       name="${reaped_names[$r_idx]}"; rc="${reaped_rcs[$r_idx]}"
-      check_git_surface || die "git surface changed; collection rejected"
+      check_git_surface || die "git surface validation failed; collection rejected"
       printf '%s\n' "$rc" > "$STAGING/wrappers/$name.exit"
       printf '%s\n' "$(now)" > "$STAGING/wrappers/$name.finished"
       elapsed=$((SECONDS - ${LEG_START_SECONDS[$name]:-$SECONDS}))
@@ -248,7 +248,7 @@ wait_wrappers() {
         active_remaining=$((active_remaining + 1)); active_names="$active_names $name"
       done
       if [ "$ok_count" -ge "$quorum_needed" ] && [ -z "$grace_deadline" ] && [ "$active_remaining" -gt 0 ] && [ -n "$want_head" ]; then
-        check_git_surface || die "git surface changed; collection rejected"
+        check_git_surface || die "git surface validation failed; collection rejected"
         for cand in "${!quorum_ok_legs[@]}"; do
           [ -z "${quorum_checked_legs[$cand]:-}" ] || continue
           quorum_checked_legs[$cand]=1
@@ -316,7 +316,7 @@ wait_wrappers() {
           unset "kill_deadlines[$index]"
           remaining=$((remaining - 1))
           reaped=1
-          check_git_surface || die "git surface changed; collection rejected"
+          check_git_surface || die "git surface validation failed; collection rejected"
           printf '137\n' > "$STAGING/wrappers/$name.exit"
           printf '%s\n' "$(now)" > "$STAGING/wrappers/$name.finished"
           elapsed=$((SECONDS - ${LEG_START_SECONDS[$name]:-$SECONDS}))

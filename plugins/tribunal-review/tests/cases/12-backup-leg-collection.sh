@@ -266,19 +266,19 @@ fi
 EOF
   printf 'exec %q "$@"\n' "$(command -v git)" >> "$fake/git"
   chmod +x "$fake/git"
-  # Force the old live-config cmp to open after the type check and FIFO swap.
-  # Fixed collectors compare a private copy, then reject the FIFO on the next check.
-  cat > "$fake/cmp" <<'EOF'
+  # Swap the live config just before hashing its private copy. The next check must reject the FIFO.
+  cat > "$fake/sha256sum" <<'EOF'
 #!/usr/bin/env bash
-if [ "${FIXTURE_MUTATION:-}" = config-fifo-race ] && [ -f "$FIXTURE_STATE/config-race.ready" ]; then
+if [ "${FIXTURE_MUTATION:-}" = config-fifo-race ] && [ -f "$FIXTURE_STATE/config-race.ready" ] \
+  && [ "${1:-}" = -- ] && cmp -s -- "$FIXTURE_STATE/config.before" "$2"; then
   rm "$FIXTURE_STATE/config-race.ready"
   printf 'swap\n' > "$FIXTURE_STATE/config-race.go"
   read -r ready < "$FIXTURE_STATE/config-race.done"
   touch "$FIXTURE_STATE/config-race.exercised"
 fi
 EOF
-  printf 'exec %q "$@"\n' "$(command -v cmp)" >> "$fake/cmp"
-  chmod +x "$fake/cmp"
+  printf 'exec %q "$@"\n' "$(command -v sha256sum)" >> "$fake/sha256sum"
+  chmod +x "$fake/sha256sum"
   # Hold normalization past the delayed write; no timing race with a fast collector.
   cat > "$fake/jq" <<'EOF'
 #!/usr/bin/env bash
