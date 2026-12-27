@@ -8,9 +8,11 @@ Reference guide for `closing-tribunal-loop` when checking applicability, PR/roun
 - Just ran `tribunal-loop` on a branch with an **open PR** and the verdict is `NEEDS_WORK` or `BLOCK`.
 - Made a code change in response to a tribunal finding (any change → re-run required).
 - About to mark the PR ready / merge / hand off, without re-running tribunal since the last commit.
+- Resuming an unfinished **Path B** on a closed stalled PR. Finish that restructure. Do not skip it and do not open a new PR first.
+- Re-running `required-checks.sh` on a clean round with pending CI and an unchanged `HEAD`. This is a valid use. Do not skip it and do not open a new PR first.
 
 **Don't use when:**
-- There is no open PR for the current branch (open one first).
+- There is no open PR for the current branch, except the two resumes above (unfinished Path B on a closed stalled PR, or `required-checks.sh` on a clean round with pending CI). Otherwise open one first.
 - Verdict is `APPROVE` with zero critical/high on the current diff **and** the closing round comment is already posted.
 - Reading findings only (no code change planned) and not documenting a round.
 - Documentation-only change or tribunal is not being run.
@@ -22,64 +24,84 @@ digraph close_tribunal {
     "Resolve open PR" [shape=box];
     "tribunal-loop on PR HEAD" [shape=doublecircle];
     "Valid quorum?" [shape=diamond];
-    "Post round PR comment" [shape=box];
-    "Any blocking finding?" [shape=diamond];
-    "Round 5+?" [shape=diamond];
-    "Path A: R6-R7 bounded?" [shape=diamond];
-    "Path B: Choose option & restructure" [shape=box];
-    "Closed with proof (no replacement)" [shape=doublecircle];
-    "Escalate blocker" [shape=doublecircle];
     "Per-finding triage" [shape=box];
+    "Select Path A or Path B (R5+)" [shape=diamond];
+    "Post round PR comment" [shape=box];
+    "Recorded outcome?" [shape=diamond];
     "Apply fixes + tests" [shape=box];
     "Push to PR branch" [shape=box];
+    "Execute Path B restructure" [shape=box];
+    "Closed with proof (no replacement)" [shape=doublecircle];
+    "Escalate blocker" [shape=doublecircle];
     "required-checks.sh on LOCAL_HEAD" [shape=diamond];
     "DONE — ready to merge / hand off" [shape=doublecircle];
     "Refuse merge; record CI JSON" [shape=box];
 
     "Resolve open PR" -> "tribunal-loop on PR HEAD";
     "tribunal-loop on PR HEAD" -> "Valid quorum?";
-    "Valid quorum?" -> "tribunal-loop on PR HEAD" [label="no (same HEAD retry; no round marker)"];
+    "Valid quorum?" -> "tribunal-loop on PR HEAD" [label="no (same HEAD retry, max 2; no round marker)"];
     "Valid quorum?" -> "Escalate blocker" [label="quorum retries exhausted"];
-    "Valid quorum?" -> "Post round PR comment" [label="yes"];
-    "Post round PR comment" -> "Any blocking finding?";
-    "Any blocking finding?" -> "required-checks.sh on LOCAL_HEAD" [label="no"];
-    "Any blocking finding?" -> "Round 5+?" [label="yes"];
-    "Round 5+?" -> "Per-finding triage" [label="no (R1-R4)"];
-    "Round 5+?" -> "Path A: R6-R7 bounded?" [label="R5-R6 (not clean-reval)"];
-    "Round 5+?" -> "Path B: Choose option & restructure" [label="R7+ or clean-reval blocker"];
-    "Path A: R6-R7 bounded?" -> "Per-finding triage" [label="yes (Path A in SKILL.md)"];
-    "Path A: R6-R7 bounded?" -> "Path B: Choose option & restructure" [label="no"];
-    "Path B: Choose option & restructure" -> "Closed with proof (no replacement)" [label="already solved on default"];
-    "Path B: Choose option & restructure" -> "Resolve open PR" [label="split / simplify / descope (K+1 <= 2)"];
-    "Path B: Choose option & restructure" -> "Escalate blocker" [label="K >= 2 or human-only gate"];
-    "required-checks.sh on LOCAL_HEAD" -> "DONE — ready to merge / hand off" [label="ok=true or recorded ci=none"];
-    "required-checks.sh on LOCAL_HEAD" -> "Refuse merge; record CI JSON" [label="all other failures"];
-    "Per-finding triage" -> "Apply fixes + tests";
+    "Valid quorum?" -> "Per-finding triage" [label="yes"];
+    "Per-finding triage" -> "Select Path A or Path B (R5+)" [label="R5+ blocking finding"];
+    "Per-finding triage" -> "Post round PR comment" [label="no R5+ blocking finding"];
+    "Select Path A or Path B (R5+)" -> "Post round PR comment";
+    "Post round PR comment" -> "Recorded outcome?";
+    "Recorded outcome?" -> "required-checks.sh on LOCAL_HEAD" [label="no blocking finding"];
+    "Recorded outcome?" -> "Apply fixes + tests" [label="R1-R4 or R5-R6 Path A"];
+    "Recorded outcome?" -> "Execute Path B restructure" [label="Path B (R5-R6 ineligible, R7+, or clean-reval)"];
     "Apply fixes + tests" -> "Push to PR branch";
     "Push to PR branch" -> "tribunal-loop on PR HEAD";
+    "Execute Path B restructure" -> "Closed with proof (no replacement)" [label="already solved on default"];
+    "Execute Path B restructure" -> "Resolve open PR" [label="split / simplify / descope (K+1 <= 2)"];
+    "Execute Path B restructure" -> "Escalate blocker" [label="K >= 2 or human-only gate"];
+    "required-checks.sh on LOCAL_HEAD" -> "DONE — ready to merge / hand off" [label="ok=true or recorded ci=none"];
+    "required-checks.sh on LOCAL_HEAD" -> "Refuse merge; record CI JSON" [label="all other failures"];
 }
 ```
 
 ## PR & Round Shell Helpers
 
 ```bash
-git push
-PR_JSON="$(gh pr view --json number,url,headRefOid,baseRefName,headRefName,state)"
-PR_NUMBER="$(printf '%s' "$PR_JSON" | jq -r .number)"
-PR_URL="$(printf '%s' "$PR_JSON" | jq -r .url)"
-PR_HEAD="$(printf '%s' "$PR_JSON" | jq -r .headRefOid)"
-LOCAL_HEAD="$(git rev-parse HEAD)"
-
-PRIOR_MAX="$(gh api "repos/$(gh repo view --json nameWithOwner -q .nameWithOwner)/issues/${PR_NUMBER}/comments" \
-  --paginate -q '.[].body' | grep -oE '<!-- tribunal-round:[0-9]+ -->' \
-  | grep -oE '[0-9]+' | sort -n | tail -1)"
-PRIOR_MAX="${PRIOR_MAX:-0}"
-ROUND=$((PRIOR_MAX + 1))
-PR_BODY="$(gh pr view "$PR_NUMBER" --json body -q .body)" || { echo "Failed to fetch PR body" >&2; exit 1; }
-RESTRUCTURE_COUNT="$(printf '%s\n' "$PR_BODY" \
-  | { grep -oE '<!-- tribunal-restructure:[0-9]+ -->' || true; } \
+PR_JSON="$(gh pr view --json number,url,headRefOid,baseRefName,headRefName,state)" || { echo "Failed to fetch PR" >&2; exit 1; }
+PR_NUMBER="$(printf '%s' "$PR_JSON" | jq -er .number)"
+PR_URL="$(printf '%s' "$PR_JSON" | jq -er .url)"
+PR_STATE="$(printf '%s' "$PR_JSON" | jq -er .state)"
+OWNER_REPO="$(printf '%s' "$PR_URL" | sed -E 's#^https://[^/]+/([^/]+/[^/]+)/pull/[0-9]+.*#\1#')"
+[ -n "$OWNER_REPO" ] && [ "$OWNER_REPO" != "$PR_URL" ] || { echo "Failed to resolve PR repo from URL" >&2; exit 1; }
+PR_BODY="$(gh pr view "$PR_URL" --json body -q .body)" || { echo "Failed to fetch PR body" >&2; exit 1; }
+RESTRUCTURE_COUNT="$({ grep -oE '<!-- tribunal-restructure:[0-9]+ -->' <<< "$PR_BODY" || true; } \
   | { grep -oE '[0-9]+' || true; } | sort -n | tail -1)"
 RESTRUCTURE_COUNT="${RESTRUCTURE_COUNT:-0}"
+# Filter to trusted repo authors (extend allowlist if posting via a bot identity).
+COMMENTS_PAGES="$(gh api --paginate --slurp "repos/${OWNER_REPO}/issues/${PR_NUMBER}/comments")" \
+  || { echo "Failed to fetch PR comments" >&2; exit 1; }
+LATEST_ROUND_BODY="$(jq -r '
+  [.[][]
+    | select((.author_association // "") | IN("OWNER","MEMBER","COLLABORATOR"))
+    | select((.body // "") | test("<!-- tribunal-round:[0-9]+ -->"))
+    | . + {round: ((.body | [match("<!-- tribunal-round:([0-9]+) -->"; "g").captures[0].string | tonumber]) | max)}
+  ] | sort_by(.round, .id) | last | .body // ""
+' <<< "$COMMENTS_PAGES")"
+# Recorded Path B (even on an already-closed stalled PR): finish that restructure before git push; do not open a new round.
+RESUME_ACTION="review"
+if grep -Eq '^[[:space:]]*(-[[:space:]]*)?(\*\*)?Recovery path:(\*\*)?[[:space:]]+Path B([[:space:]]|$|—|-)' <<< "$LATEST_ROUND_BODY"; then
+  RESUME_ACTION="path-b"
+  echo "Recorded Path B (RESTRUCTURE_COUNT=${RESTRUCTURE_COUNT}) — finish restructure without git push or a new round" >&2
+fi
+if [ "$RESUME_ACTION" = "review" ]; then
+  # This git push / ROUND path applies only when a review round or fix push is needed. On resume after a clean round whose HEAD is unchanged and CI was pending, run required-checks.sh only and skip git push and tribunal-loop.
+  [ "$PR_STATE" = "OPEN" ] || { echo "PR #${PR_NUMBER} is ${PR_STATE} (expected OPEN)" >&2; exit 1; }
+  git push
+  PR_JSON="$(gh pr view "$PR_URL" --json number,url,headRefOid,baseRefName,headRefName,state)" || { echo "Failed to fetch PR" >&2; exit 1; }
+  PR_STATE="$(printf '%s' "$PR_JSON" | jq -er .state)"
+  PR_HEAD="$(printf '%s' "$PR_JSON" | jq -er .headRefOid)"
+  LOCAL_HEAD="$(git rev-parse HEAD)"
+  [ "$PR_STATE" = "OPEN" ] && [ "$LOCAL_HEAD" = "$PR_HEAD" ] || { echo "PR state/HEAD mismatch" >&2; exit 1; }
+  COMMENTS_PAGES="$(gh api --paginate --slurp "repos/${OWNER_REPO}/issues/${PR_NUMBER}/comments")" \
+    || { echo "Failed to fetch PR comments" >&2; exit 1; }
+  PRIOR_MAX="$(jq -r '[.[][] | select((.author_association // "") | IN("OWNER","MEMBER","COLLABORATOR")) | (.body // "") | match("<!-- tribunal-round:([0-9]+) -->"; "g").captures[0].string | tonumber] | max // 0' <<< "$COMMENTS_PAGES")"
+  ROUND=$((PRIOR_MAX + 1))
+fi
 ```
 
 ## Round 5+ Recovery Decision Matrix
@@ -88,8 +110,8 @@ Do **not** stop and wait for the owner just because `ROUND == 5`. A **blocking f
 
 | Signal | Action |
 |---|---|
-| Quorum failed (`< min_ok_legs`) | Retry `tribunal-loop` on the **same `HEAD`** (bounded retries); never push or trigger Path B; if exhausted, escalate with the missing-evidence unblock condition |
-| Zero blocking findings with valid quorum (even if a provider returned `NEEDS_WORK` on `medium`/`low`) | **Close immediately** — run `required-checks.sh`, keep PR open if CI is pending, YAGNI-triage medium/low in the closing PR comment, never open another round |
+| Quorum failed (`< min_ok_legs`) | Retry `tribunal-loop` on the **same `HEAD`** (max 2 retries per HEAD; 3 total attempts). Each failure is an unnumbered `<!-- tribunal-quorum-failure -->` note containing that exact `HEAD`. Count those notes for a `HEAD` after the latest `<!-- tribunal-quorum-reset -->` matching that `HEAD` (posted only once the recorded missing-evidence blocker is verified resolved, so a resolved provider outage unblocks the same `HEAD` and keeps the 3-attempt cap). After logging, retry while that count for the `HEAD` is `<= 2`; once the count reaches `3`, escalate with the missing-evidence unblock condition. Never push or trigger Path B |
+| Zero blocking findings with valid quorum (even if a provider returned `NEEDS_WORK` on `medium`/`low`) | **Close immediately** — when `HEAD` is unchanged and CI was pending, re-run `required-checks.sh` only (do not re-invoke `tribunal-loop`; push + re-run `tribunal-loop` only if `HEAD` changed), keep PR open if CI is pending, YAGNI-triage medium/low in the closing PR comment, never open another round |
 | Round 5 or 6 with blocking findings meeting **Path A** in `SKILL.md` | **Path A** — record `Path A` and current `HEAD` in the round comment, then fix/push/run next round (on resume with unchanged `HEAD`, finish the fix before consuming another round) |
 | Round 5 or 6 with blocking findings failing **Path A** | **Path B — Autonomous restructure** (choose option before closing the PR; never push another patch onto the stalled diff) |
 | Round 7+ finished with blocking findings still remaining (`PRIOR_MAX >= 7`) | **Path B — Autonomous restructure** (never grind into Round 8+; if Round 7 cleared all blockers, wait for CI instead) |
@@ -106,7 +128,7 @@ Do **not** stop and wait for the owner just because `ROUND == 5`. A **blocking f
 ## Common Mistakes
 
 - **No open PR** — chat-only close-out is not this skill.
-- **Reviewing unpushed HEAD** — local `HEAD` ≠ PR `headRefOid`; push and re-check first.
+- **Reviewing unpushed HEAD** — local `HEAD` ≠ PR `headRefOid`; push and re-check first, unless a prior comment already recorded Path B (finish that restructure before `git push`).
 - **Resetting round count on resume** — always derive `ROUND` from existing markers.
 - **Skipping the round PR comment** — no `<!-- tribunal-round:N -->` means no audit trail.
 - **Fix-before-comment** — post the verdict/dispositions before applying fixes so a failed fix/push never leaves a verdict undocumented.
