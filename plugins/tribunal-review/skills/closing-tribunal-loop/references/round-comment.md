@@ -40,7 +40,7 @@ Do not delay this comment until after the fix/push.
 
 ### Notes
 
-- Step-back / checkpoint / ceiling notes when applicable
+- Step-back / checkpoint / Round 5 recovery-gate (Path A or Path B) notes when applicable
 - Arbiter rationale (1–3 sentences)
 ```
 
@@ -58,5 +58,5 @@ gh pr comment "$PR_NUMBER" --body-file "$ROUND_FILE"
 rm -f "$ROUND_FILE"
 ```
 
-Round 3 checkpoint and Round 5 ceiling notes go on the PR (same comment or a
+Round 3 checkpoint and Round 5 recovery-gate (Path A bounded R6–R7 or Path B restructure) notes go on the PR (same comment or a
 short follow-up with the same `tribunal-round:N` marker).

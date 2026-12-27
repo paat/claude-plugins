@@ -21,7 +21,7 @@ Flow: Resolve open PR → `tribunal-loop` on PR HEAD → Post round PR comment �
 
 ### Round number (resume-safe)
 
-Never hardcode round 1 on a PR with prior comments. Before each round, derive `PRIOR_MAX` from existing `<!-- tribunal-round:N -->` markers across all PR comments (`references/loop-playbook.md`) and set `ROUND=$((PRIOR_MAX + 1))`. Reject duplicate `(round, HEAD)` posts. The ceiling is **cumulative on the PR**, not per session: if `PRIOR_MAX >= 5` with critical/high remaining, stop and escalate.
+Never hardcode round 1 on a PR with prior comments. Before each round, derive `PRIOR_MAX` from existing `<!-- tribunal-round:N -->` markers across all PR comments (`references/loop-playbook.md`) and set `ROUND=$((PRIOR_MAX + 1))`. Reject duplicate `(round, HEAD)` posts. Round counts are **cumulative on the PR**, not per session. Every post-Round-5 review round must use its real sequential marker (`<!-- tribunal-round:6 -->`, `<!-- tribunal-round:7 -->`) and full tribunal quorum — never rename a round (e.g. "final exact-head check", "rebind round") or downgrade to a single-model review to evade counting. Never grind a PR into Round 8+: if `PRIOR_MAX >= 7` with critical/high remaining, execute Path B (autonomous restructure) below.
 
 ### Round lifecycle (order is mandatory)
 
@@ -66,17 +66,21 @@ Before filing a product-code follow-up, run `work-item-triage`'s proposed-item c
 
 ## Stop Condition
 
-Closes on **zero `critical` and zero `high`** on the latest diff **and** the CI gate above passing for `LOCAL_HEAD` (green or recorded `ci="none"`). Refuse to merge when required checks are missing, pending, or failed. A `high` is cleared when fixed, re-rated below high by the arbiter (failed 3b-0), or descoped (mechanism removed + follow-up or covering issue linked). Always post a final round comment on close (even round 1) with the **CI:** line.
+Closes on **zero `critical` and zero `high`** on the latest diff **and** the CI gate above passing for `LOCAL_HEAD` (green or recorded `ci="none"`). **Never open another round for `medium`/`low` findings** once the arbiter establishes zero critical and zero high — even if an individual provider returned `NEEDS_WORK` on medium/low findings; close immediately and YAGNI-triage them in the closing round PR comment. Refuse to merge when required checks are missing, pending, or failed. A `high` is cleared when fixed, re-rated below high by the arbiter (failed 3b-0), or descoped (mechanism removed + follow-up or covering issue linked). Always post a final round comment on close (even round 1) with the **CI:** line.
 
 - **YAGNI triage (leftover medium/low at close):** File a follow-up only if reachable/real and worth acting on; otherwise drop it in the **closing round PR comment** (never silent; optional PR-body mirror `Tribunal: N low findings dropped (YAGNI) — <reason>`).
 - **Retry:** While any critical/high remains (never YAGNI-drop them).
 - **Round 3 — checkpoint:** Post PR comment + progress note to caller; do not stop.
-- **Round 5 — hard ceiling:** STOP, post ceiling PR comment, escalate with standing finding.
+- **Round 5 — autonomous recovery gate (do NOT stop and wait for the owner):** Post the Round 5 PR comment, then take Path A or Path B autonomously (`references/loop-playbook.md`):
+  - **Path A — Bounded recovery (Rounds 6–7, max 2 extra rounds):** Use only when standing critical/high findings are discrete and shrinking (not a repeating finding class), the diff is bounded and single-concern, and no reviewer truncated or refused the diff.
+  - **Path B — Autonomous restructure (trigger at Round 5 whenever Path A does not hold, or unconditionally after Round 7 if still open):** Never grind into Round 8+. Close the stalled PR with a short summary of the standing findings, then finish the task autonomously via one of: (1) **Split** a multi-topic or oversized PR into smaller, single-concern PRs; (2) **Simplify / replace** the contested mechanism on a fresh, smaller PR (drop the accumulating guard/parser/wrapper stack for a smaller causal fix, fixed allowlist, or structured contract); or (3) **Verify-already-solved / descope** — confirm whether `origin/<default>` already prevents the target harm (close with proof, no replacement), or land the clean core PR and descope only the non-converging sub-mechanism to a linked follow-up issue.
+  - **No bypass PRs:** Never close a PR and open a replacement with the same unsplit diff or same contested design just to reset `PRIOR_MAX`. Every replacement PR must link the closed PR and state concretely what was split, removed, or architecturally changed.
+  - **Escalate only on human-only gates:** Stop and escalate to the owner only when blocked by a legal, financial, credential, or irreversible product-direction decision with no safe autonomous subset — never merely because the round counter reached 5.
 
 ## Step-back workflow (anti-spiral)
 
 - **Rounds 1–2:** Address findings directly.
-- **Round 3+ while gate open:** Enter step-back mode — stop adding guards; if findings share a *class* (design problem), choose one and record it in the round PR comment:
+- **Round 3+ while gate open:** Enter step-back mode — stop adding guards; if findings share a *class* (design problem), choose one and record it in the round PR comment. Treat repeating same-class findings (e.g. heuristic/regex parsers where each patch spawns a sibling edge case) and oversized/multi-topic diffs (or any provider truncating/refusing the diff) as design signals: collapse or descope the class now, or take Path B at Round 5 instead of burning Rounds 6–7:
   - **Simplify** within original acceptance criteria and existing architecture so the class disappears (broader redesign → descope or escalate).
   - **Descope** — remove contested mechanism + file follow-up or link covering issue.
   - **Confirm-unreachable** — arbiter down-rates under 3b-0 / `reachability.md`.

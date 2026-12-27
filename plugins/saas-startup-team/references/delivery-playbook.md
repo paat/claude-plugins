@@ -70,7 +70,7 @@ Independent of the implementer (`product-acceptance`, `ux-review`). Review-only 
 - Public routes: `gate.sh acceptance --verify-public-route "$QA_REVIEW"` (or
   `acceptance-packs.sh --verify-public-route "$QA_REVIEW"`); destination-only cannot PASS
 - Hedged legal: `gate.sh legal --validate` / `legal-verdict-gate.sh` — never state hedged claims as fact
-- Merge paths: tribunal **zero critical and zero high**; **Round 5:** ceiling
+- Merge paths: tribunal **zero critical and zero high** (never loop on medium/low); **Round 5:** autonomous recovery gate — bounded R6–R7 or close/split/simplify, never grind past R7
   (`tribunal-review:closing-tribunal-loop`). Include the **material promise** question when
   the PR uses `Closes`/`Fixes`/`Resolves`.
 
