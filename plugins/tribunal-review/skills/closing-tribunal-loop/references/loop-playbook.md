@@ -22,57 +22,61 @@ digraph close_tribunal {
     "Resolve open PR" [shape=box];
     "tribunal-loop on PR HEAD" [shape=doublecircle];
     "Valid quorum?" [shape=diamond];
-    "Post round PR comment" [shape=box];
-    "Any blocking finding?" [shape=diamond];
-    "Round 5+?" [shape=diamond];
-    "Path A: R6-R7 bounded?" [shape=diamond];
-    "Path B: Choose option & restructure" [shape=box];
-    "Closed with proof (no replacement)" [shape=doublecircle];
-    "Escalate blocker" [shape=doublecircle];
     "Per-finding triage" [shape=box];
+    "Select Path A or Path B (R5+)" [shape=diamond];
+    "Post round PR comment" [shape=box];
+    "Recorded outcome?" [shape=diamond];
     "Apply fixes + tests" [shape=box];
     "Push to PR branch" [shape=box];
+    "Execute Path B restructure" [shape=box];
+    "Closed with proof (no replacement)" [shape=doublecircle];
+    "Escalate blocker" [shape=doublecircle];
     "required-checks.sh on LOCAL_HEAD" [shape=diamond];
     "DONE — ready to merge / hand off" [shape=doublecircle];
     "Refuse merge; record CI JSON" [shape=box];
 
     "Resolve open PR" -> "tribunal-loop on PR HEAD";
     "tribunal-loop on PR HEAD" -> "Valid quorum?";
-    "Valid quorum?" -> "tribunal-loop on PR HEAD" [label="no (same HEAD retry; no round marker)"];
+    "Valid quorum?" -> "tribunal-loop on PR HEAD" [label="no (same HEAD retry, max 2; no round marker)"];
     "Valid quorum?" -> "Escalate blocker" [label="quorum retries exhausted"];
-    "Valid quorum?" -> "Post round PR comment" [label="yes"];
-    "Post round PR comment" -> "Any blocking finding?";
-    "Any blocking finding?" -> "required-checks.sh on LOCAL_HEAD" [label="no"];
-    "Any blocking finding?" -> "Round 5+?" [label="yes"];
-    "Round 5+?" -> "Per-finding triage" [label="no (R1-R4)"];
-    "Round 5+?" -> "Path A: R6-R7 bounded?" [label="R5-R6 (not clean-reval)"];
-    "Round 5+?" -> "Path B: Choose option & restructure" [label="R7+ or clean-reval blocker"];
-    "Path A: R6-R7 bounded?" -> "Per-finding triage" [label="yes (Path A in SKILL.md)"];
-    "Path A: R6-R7 bounded?" -> "Path B: Choose option & restructure" [label="no"];
-    "Path B: Choose option & restructure" -> "Closed with proof (no replacement)" [label="already solved on default"];
-    "Path B: Choose option & restructure" -> "Resolve open PR" [label="split / simplify / descope (K+1 <= 2)"];
-    "Path B: Choose option & restructure" -> "Escalate blocker" [label="K >= 2 or human-only gate"];
-    "required-checks.sh on LOCAL_HEAD" -> "DONE — ready to merge / hand off" [label="ok=true or recorded ci=none"];
-    "required-checks.sh on LOCAL_HEAD" -> "Refuse merge; record CI JSON" [label="all other failures"];
-    "Per-finding triage" -> "Apply fixes + tests";
+    "Valid quorum?" -> "Per-finding triage" [label="yes"];
+    "Per-finding triage" -> "Select Path A or Path B (R5+)" [label="R5+ blocking finding"];
+    "Per-finding triage" -> "Post round PR comment" [label="no R5+ blocking finding"];
+    "Select Path A or Path B (R5+)" -> "Post round PR comment";
+    "Post round PR comment" -> "Recorded outcome?";
+    "Recorded outcome?" -> "required-checks.sh on LOCAL_HEAD" [label="no blocking finding"];
+    "Recorded outcome?" -> "Apply fixes + tests" [label="R1-R4 or R5-R6 Path A"];
+    "Recorded outcome?" -> "Execute Path B restructure" [label="Path B (R5-R6 ineligible, R7+, or clean-reval)"];
     "Apply fixes + tests" -> "Push to PR branch";
     "Push to PR branch" -> "tribunal-loop on PR HEAD";
+    "Execute Path B restructure" -> "Closed with proof (no replacement)" [label="already solved on default"];
+    "Execute Path B restructure" -> "Resolve open PR" [label="split / simplify / descope (K+1 <= 2)"];
+    "Execute Path B restructure" -> "Escalate blocker" [label="K >= 2 or human-only gate"];
+    "required-checks.sh on LOCAL_HEAD" -> "DONE — ready to merge / hand off" [label="ok=true or recorded ci=none"];
+    "required-checks.sh on LOCAL_HEAD" -> "Refuse merge; record CI JSON" [label="all other failures"];
 }
 ```
 
 ## PR & Round Shell Helpers
 
 ```bash
-git push
-PR_JSON="$(gh pr view --json number,url,headRefOid,baseRefName,headRefName,state)"
+OWNER_REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner)" || { echo "Failed to resolve repo" >&2; exit 1; }
+PR_JSON="$(gh pr view --json number,url,headRefOid,baseRefName,headRefName,state)" || { echo "Failed to fetch PR" >&2; exit 1; }
 PR_NUMBER="$(printf '%s' "$PR_JSON" | jq -r .number)"
 PR_URL="$(printf '%s' "$PR_JSON" | jq -r .url)"
+COMMENTS_BODY="$(gh api "repos/${OWNER_REPO}/issues/${PR_NUMBER}/comments" --paginate -q '.[].body')" || { echo "Failed to fetch PR comments" >&2; exit 1; }
+# Recorded Path B (even on an already-closed stalled PR): finish that restructure before git push; do not open a new round.
+if printf '%s\n' "$COMMENTS_BODY" | { grep -F 'Recovery path:' || true; } | { grep -F 'Path B' || true; } | grep -q .; then
+  echo "Recorded Path B — finish restructure without git push or a new round" >&2
+  exit 0
+fi
+git push
+PR_JSON="$(gh pr view --json number,url,headRefOid,baseRefName,headRefName,state)" || { echo "Failed to fetch PR" >&2; exit 1; }
 PR_HEAD="$(printf '%s' "$PR_JSON" | jq -r .headRefOid)"
 LOCAL_HEAD="$(git rev-parse HEAD)"
-
-PRIOR_MAX="$(gh api "repos/$(gh repo view --json nameWithOwner -q .nameWithOwner)/issues/${PR_NUMBER}/comments" \
-  --paginate -q '.[].body' | grep -oE '<!-- tribunal-round:[0-9]+ -->' \
-  | grep -oE '[0-9]+' | sort -n | tail -1)"
+PRIOR_MAX="$(printf '%s\n' "$COMMENTS_BODY" \
+  | { grep -oE '<!-- tribunal-round:[0-9]+ -->' || true; } \
+  | { grep -oE '[0-9]+' || true; } | sort -n | tail -1)"
 PRIOR_MAX="${PRIOR_MAX:-0}"
 ROUND=$((PRIOR_MAX + 1))
 PR_BODY="$(gh pr view "$PR_NUMBER" --json body -q .body)" || { echo "Failed to fetch PR body" >&2; exit 1; }
@@ -88,8 +92,8 @@ Do **not** stop and wait for the owner just because `ROUND == 5`. A **blocking f
 
 | Signal | Action |
 |---|---|
-| Quorum failed (`< min_ok_legs`) | Retry `tribunal-loop` on the **same `HEAD`** (bounded retries); never push or trigger Path B; if exhausted, escalate with the missing-evidence unblock condition |
-| Zero blocking findings with valid quorum (even if a provider returned `NEEDS_WORK` on `medium`/`low`) | **Close immediately** — run `required-checks.sh`, keep PR open if CI is pending, YAGNI-triage medium/low in the closing PR comment, never open another round |
+| Quorum failed (`< min_ok_legs`) | Retry `tribunal-loop` on the **same `HEAD`** (max 2 retries per HEAD; 3 total attempts). Each failure is an unnumbered `<!-- tribunal-quorum-failure -->` note containing that exact `HEAD`. After logging, retry while that count for the `HEAD` is `<= 2`; once the count reaches `3`, escalate with the missing-evidence unblock condition. Never push or trigger Path B |
+| Zero blocking findings with valid quorum (even if a provider returned `NEEDS_WORK` on `medium`/`low`) | **Close immediately** — when `HEAD` is unchanged and CI was pending, re-run `required-checks.sh` only (do not re-invoke `tribunal-loop`; push + re-run `tribunal-loop` only if `HEAD` changed), keep PR open if CI is pending, YAGNI-triage medium/low in the closing PR comment, never open another round |
 | Round 5 or 6 with blocking findings meeting **Path A** in `SKILL.md` | **Path A** — record `Path A` and current `HEAD` in the round comment, then fix/push/run next round (on resume with unchanged `HEAD`, finish the fix before consuming another round) |
 | Round 5 or 6 with blocking findings failing **Path A** | **Path B — Autonomous restructure** (choose option before closing the PR; never push another patch onto the stalled diff) |
 | Round 7+ finished with blocking findings still remaining (`PRIOR_MAX >= 7`) | **Path B — Autonomous restructure** (never grind into Round 8+; if Round 7 cleared all blockers, wait for CI instead) |
@@ -106,7 +110,7 @@ Do **not** stop and wait for the owner just because `ROUND == 5`. A **blocking f
 ## Common Mistakes
 
 - **No open PR** — chat-only close-out is not this skill.
-- **Reviewing unpushed HEAD** — local `HEAD` ≠ PR `headRefOid`; push and re-check first.
+- **Reviewing unpushed HEAD** — local `HEAD` ≠ PR `headRefOid`; push and re-check first, unless a prior comment already recorded Path B (finish that restructure before `git push`).
 - **Resetting round count on resume** — always derive `ROUND` from existing markers.
 - **Skipping the round PR comment** — no `<!-- tribunal-round:N -->` means no audit trail.
 - **Fix-before-comment** — post the verdict/dispositions before applying fixes so a failed fix/push never leaves a verdict undocumented.

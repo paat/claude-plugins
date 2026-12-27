@@ -126,11 +126,12 @@ The closing loop is **capped and severity-honest** so it cannot spiral:
 - **Step-back at round 3** — stop adding guards; simplify, descope, or
   down-rate the finding *class*. A step-back round may not increase the net
   count of defensive mechanisms.
-- **Bounded retry** — keep looping while any critical/high remains;
+- **Bounded retry** — keep looping while any blocking finding remains;
   checkpoint at round 3; autonomous Round 5 recovery gate (do not stop to wait
-  for the owner — either bounded R6–R7 for discrete shrinking findings, or close
-  and split/simplify/descope); unconditional restructure after round 7 (never
-  grind into R8+, no unnumbered R6 renames, no identical-design bypass PRs).
+  for the owner — Path A bounded R6–R7, or Path B close/split/simplify/descope);
+  restructure after round 7 when blocking findings remain (a clean Round 7 waits for CI,
+  and CI-fix / base-merge revalidation after a clean round >= 5 is exempt from the R7 cap;
+  never grind into R8+, no unnumbered R6 renames, no identical-design bypass PRs).
 - **`reachability.md`** — an optional per-repo file (worker model, concurrency,
   single-user assumptions, money paths) injected into reviewers + arbiter as
   rebuttable context.

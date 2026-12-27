@@ -242,4 +242,17 @@ assert_grep "closing skill captures CI exit under set -e" "$CL" '|| CI_EC=$?'
 assert_grep "closing skill prefers TRIBUNAL_PLUGIN_ROOT" "$CL" "TRIBUNAL_PLUGIN_ROOT"
 assert_grep "required-checks queries REST check-runs" "scripts/required-checks.sh" "check-runs"
 assert_no_grep "required-checks is not sealed collector bundle input" "scripts/generate-runner-bundle.sh" "required-checks.sh"
+assert_grep "recorded Path B is checked before git push" "$CL" "Before \`git push\` or enforcing"
+assert_grep "playbook checks recorded Path B before git push" "skills/closing-tribunal-loop/references/loop-playbook.md" "before git push"
+assert_grep "diagram triages then selects before posting the round comment" "skills/closing-tribunal-loop/references/loop-playbook.md" '"Select Path A or Path B (R5+)" -> "Post round PR comment"'
+assert_grep "SKILL flow triages and selects before the round comment" "$CL" "Per-finding triage → Select Path A or Path B (R5+ when a blocking finding exists) → Post round PR comment"
+assert_grep "SKILL backfills recovery path in place" "$CL" "gh api -X PATCH"
+assert_grep "round comment notes in-place PATCH backfill" "skills/closing-tribunal-loop/references/round-comment.md" "gh api -X PATCH"
+assert_grep "retry loops while a blocking finding remains" "$CL" "While any blocking finding remains"
+assert_grep "quorum failure caps at max 2 retries per HEAD" "skills/closing-tribunal-loop/references/loop-playbook.md" "max 2 retries per HEAD"
+assert_grep "playbook fails closed when PR comments cannot be fetched" "skills/closing-tribunal-loop/references/loop-playbook.md" "Failed to fetch PR comments"
+assert_grep "README clean Round 7 waits for CI" "README.md" "clean Round 7 waits for CI"
+assert_grep "README clean-round revalidation is exempt from the R7 cap" "README.md" "is exempt from the R7 cap"
+assert_grep "pending CI resume reruns required-checks only" "$CL" "required-checks.sh\` only"
+assert_grep "pending CI resume does not re-invoke tribunal-loop" "$CL" "re-invoke \`tribunal-loop\`"
 

@@ -64,4 +64,5 @@ Round 3 checkpoint and Round 5/6 recovery-gate decisions (`Recovery path: Path A
 or `Path B — option` plus full `HEAD`) must be recorded inside the **original**
 numbered comment (`<!-- tribunal-round:N -->`), never deferred to a follow-up.
 Failed-quorum retries use an unnumbered `<!-- tribunal-quorum-failure -->` note
-so `PRIOR_MAX` never advances.
+containing that exact `HEAD` so `PRIOR_MAX` never advances (max 2 retries per `HEAD`).
+Legacy blocked R5+ comments missing `Recovery path:` are backfilled in place via `gh api -X PATCH` per `SKILL.md`.
