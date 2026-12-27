@@ -25,7 +25,8 @@ digraph close_tribunal {
     "Zero critical & high?" [shape=diamond];
     "Round 5+?" [shape=diamond];
     "Path A: R6-R7 bounded?" [shape=diamond];
-    "Path B: Close PR & restructure" [shape=box];
+    "Path B: Choose option & restructure" [shape=box];
+    "Closed with proof (no replacement)" [shape=doublecircle];
     "Per-finding triage" [shape=box];
     "Apply fixes + tests" [shape=box];
     "Push to PR branch" [shape=box];
@@ -36,14 +37,15 @@ digraph close_tribunal {
     "Resolve open PR" -> "tribunal-loop on PR HEAD";
     "tribunal-loop on PR HEAD" -> "Post round PR comment";
     "Post round PR comment" -> "Zero critical & high?";
-    "Zero critical & high?" -> "required-checks.sh on LOCAL_HEAD" [label="yes (ignore medium/low)"];
+    "Zero critical & high?" -> "required-checks.sh on LOCAL_HEAD" [label="yes + quorum + no scope blocker"];
     "Zero critical & high?" -> "Round 5+?" [label="no"];
     "Round 5+?" -> "Per-finding triage" [label="no (R1-R4)"];
     "Round 5+?" -> "Path A: R6-R7 bounded?" [label="R5-R6"];
-    "Round 5+?" -> "Path B: Close PR & restructure" [label="R7+ (unconditional)"];
-    "Path A: R6-R7 bounded?" -> "Per-finding triage" [label="yes: discrete, shrinking, bounded diff"];
-    "Path A: R6-R7 bounded?" -> "Path B: Close PR & restructure" [label="no: same class / oversized / truncated"];
-    "Path B: Close PR & restructure" -> "Resolve open PR" [label="split / simplify / descope PR"];
+    "Round 5+?" -> "Path B: Choose option & restructure" [label="R7+ with crit/high"];
+    "Path A: R6-R7 bounded?" -> "Per-finding triage" [label="yes (Path A in SKILL.md)"];
+    "Path A: R6-R7 bounded?" -> "Path B: Choose option & restructure" [label="no"];
+    "Path B: Choose option & restructure" -> "Closed with proof (no replacement)" [label="already solved on default"];
+    "Path B: Choose option & restructure" -> "Resolve open PR" [label="split / simplify / descope (K+1 < 2)"];
     "required-checks.sh on LOCAL_HEAD" -> "DONE — ready to merge / hand off" [label="ok=true or recorded ci=none"];
     "required-checks.sh on LOCAL_HEAD" -> "Refuse merge; record CI JSON" [label="all other failures"];
     "Per-finding triage" -> "Apply fixes + tests";
@@ -71,22 +73,24 @@ ROUND=$((PRIOR_MAX + 1))
 
 ## Round 5+ Recovery Decision Matrix
 
-Do **not** stop and wait for the owner just because `ROUND == 5`. First confirm whether any `critical`/`high` finding actually remains:
+Do **not** stop and wait for the owner just because `ROUND == 5`. Path A eligibility is defined once in `SKILL.md` (`Stop Condition`): standing `critical`/`high` findings are discrete and shrinking, the diff is bounded and single-concern, and no reviewer truncated or refused the diff.
 
 | Signal | Action |
 |---|---|
-| `critical == 0` and `high == 0` (even if a provider returned `NEEDS_WORK` on `medium`/`low`) | **Close immediately** — run `required-checks.sh`, YAGNI-triage medium/low in the closing PR comment, never open another round |
-| Round 5, 1–3 discrete shrinking `critical`/`high` findings, single-concern bounded diff, no truncated/refused legs | **Path A — Bounded recovery (R6, at most R7)** using real sequential markers and full tribunal quorum |
-| Round 5, repeating finding class (e.g. heuristic/regex edge cases), multi-topic/oversized diff, or any truncated/refused leg | **Path B — Autonomous restructure** (close PR, then split / simplify / verify-already-solved / descope) |
-| Round 7 finished with `critical`/`high` still open (`PRIOR_MAX >= 7`) | **Path B — Autonomous restructure unconditionally** (never grind into Round 8+) |
-| Blocked on a human-only gate (legal, financial, credential, irreversible product direction) with no safe autonomous subset | **Escalate** with standing blocker and unblock condition |
+| `critical == 0`, `high == 0`, valid tribunal quorum, and zero `must-remove-before-merge` scope findings (even if a provider returned `NEEDS_WORK` on `medium`/`low`) | **Close immediately** — run `required-checks.sh`, keep PR open if CI is pending, YAGNI-triage medium/low in the closing PR comment, never open another round |
+| Round 5 with standing `critical`/`high` meeting **Path A** in `SKILL.md` | **Path A (Round 6)** — record `Path A` in the Round 5 comment, then fix/push/run Round 6 |
+| Round 6 with standing `critical`/`high` still meeting **Path A** in `SKILL.md` | **Path A (Round 7)** — record `Path A` in the Round 6 comment, then fix/push/run Round 7 |
+| Round 5 or Round 6 with standing `critical`/`high` failing **Path A** | **Path B — Autonomous restructure** (choose option before closing the PR; never push another patch onto the stalled diff) |
+| Round 7 finished with `critical`/`high` still remaining (`PRIOR_MAX >= 7`) | **Path B — Autonomous restructure** (never grind into Round 8+; if Round 7 cleared all blockers, wait for CI instead) |
+| Clean Round 7 whose `HEAD` later changes from a CI fix or base merge | One full-quorum revalidation round; any new `critical`/`high` goes straight to **Path B** |
+| Human-only gate (legal, financial, credential, irreversible product direction) with no safe autonomous subset, or `<!-- tribunal-restructure:2 -->` still non-converging | **Escalate** with concrete blocker and unblock condition |
 
-**Path B actions:**
-1. **Split** a multi-topic or oversized PR into smaller, single-concern PRs so each closes cleanly on its own.
-2. **Simplify / replace** the contested mechanism on a fresh, smaller PR (drop accumulated guards/parsers/wrappers in favor of a smaller causal fix, fixed allowlist, or structured contract).
-3. **Verify-already-solved / descope** — check if `origin/<default>` already prevents the target harm (close with proof, no replacement), or land the clean core PR and link only the non-converging sub-mechanism to a follow-up issue.
+**Path B options (choose BEFORE closing the stalled PR):**
+1. **Split** a multi-topic or oversized PR into smaller, single-concern PRs (then close stalled PR with summary).
+2. **Simplify / replace** the contested mechanism on a fresh, smaller PR (drop accumulated guards/parsers/wrappers in favor of a smaller causal fix, fixed allowlist, or structured contract; then close stalled PR).
+3. **Verify-already-solved / descope** — if `origin/<default>` already prevents the target harm, close with proof and no replacement; otherwise remove only the non-converging sub-mechanism (on this PR if still under R7, or on a new linked core PR) and link a follow-up issue.
 
-**Anti-bypass rule:** Every replacement PR must link the closed PR and state concretely what was split, removed, or architecturally changed — never reopen the same unsplit diff or contested design just to reset `PRIOR_MAX`.
+**Anti-bypass & restructure cap:** Every replacement PR must link the closed PR, state concretely what was split, removed, or architecturally changed, and include `<!-- tribunal-restructure:K -->` (incremented from the closed PR, starting at `1`). Never reopen the same unsplit diff or contested design just to reset `PRIOR_MAX`. After `K >= 2` without convergence, escalate instead of restructuring again.
 
 ## Common Mistakes
 
