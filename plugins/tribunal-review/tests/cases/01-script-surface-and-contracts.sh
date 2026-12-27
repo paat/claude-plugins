@@ -244,7 +244,14 @@ assert_grep "required-checks queries REST check-runs" "scripts/required-checks.s
 assert_no_grep "required-checks is not sealed collector bundle input" "scripts/generate-runner-bundle.sh" "required-checks.sh"
 assert_grep "recorded Path B is checked before git push" "$CL" "Before \`git push\` or enforcing"
 assert_grep "playbook checks recorded Path B before git push" "skills/closing-tribunal-loop/references/loop-playbook.md" "before git push"
-assert_grep "anchored Path B regex uses a here-string" "skills/closing-tribunal-loop/references/loop-playbook.md" "grep -Eq '.*Recovery path:.*Path B.*' <<< \"\\\$COMMENTS_BODY\""
+assert_grep "anchored Path B regex uses a here-string" "skills/closing-tribunal-loop/references/loop-playbook.md" "grep -Eq '\\^\\[\\[:space:\\]\\]\\*.*<<< \"\\\$LATEST_ROUND_BODY\""
+assert_grep "playbook sets RESUME_ACTION path-b" "skills/closing-tribunal-loop/references/loop-playbook.md" 'RESUME_ACTION="path-b"'
+assert_grep "playbook filters comments by trusted author_association" "skills/closing-tribunal-loop/references/loop-playbook.md" 'author_association // ""'
+assert_grep "playbook selects the latest round comment body" "skills/closing-tribunal-loop/references/loop-playbook.md" 'sort_by(.round, .id) | last | .body'
+assert_grep "SKILL counts quorum failures after tribunal-quorum-reset" "$CL" '<!-- tribunal-quorum-reset -->'
+assert_grep "SKILL patches the round comment on the resolved repo" "$CL" 'repos/${OWNER_REPO}/issues/comments/<comment_id>'
+assert_grep "SKILL preserves the full original body on recovery backfill" "$CL" "preserving full original body"
+assert_grep "SKILL updates the CI line in place after pending-CI resume" "$CL" "update the \`CI:\` line in place"
 assert_grep "OWNER_REPO is derived from PR_URL" "skills/closing-tribunal-loop/references/loop-playbook.md" "Failed to resolve PR repo from URL"
 assert_grep "SKILL checks quorum-failure count before invoking tribunal-loop" "$CL" ">= 3"
 assert_grep "round comment states 3 total quorum attempts" "skills/closing-tribunal-loop/references/round-comment.md" "3 total attempts"
