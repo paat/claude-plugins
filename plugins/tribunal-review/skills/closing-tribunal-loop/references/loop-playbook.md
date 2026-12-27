@@ -60,22 +60,23 @@ digraph close_tribunal {
 ## PR & Round Shell Helpers
 
 ```bash
-OWNER_REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner)" || { echo "Failed to resolve repo" >&2; exit 1; }
 PR_JSON="$(gh pr view --json number,url,headRefOid,baseRefName,headRefName,state)" || { echo "Failed to fetch PR" >&2; exit 1; }
 PR_NUMBER="$(printf '%s' "$PR_JSON" | jq -r .number)"
 PR_URL="$(printf '%s' "$PR_JSON" | jq -r .url)"
+OWNER_REPO="$(printf '%s' "$PR_URL" | sed -E 's#^https://[^/]+/([^/]+/[^/]+)/pull/[0-9]+.*#\1#')"
+[ -n "$OWNER_REPO" ] && [ "$OWNER_REPO" != "$PR_URL" ] || { echo "Failed to resolve PR repo from URL" >&2; exit 1; }
 COMMENTS_BODY="$(gh api "repos/${OWNER_REPO}/issues/${PR_NUMBER}/comments" --paginate -q '.[].body')" || { echo "Failed to fetch PR comments" >&2; exit 1; }
 # Recorded Path B (even on an already-closed stalled PR): finish that restructure before git push; do not open a new round.
-if printf '%s\n' "$COMMENTS_BODY" | { grep -F 'Recovery path:' || true; } | { grep -F 'Path B' || true; } | grep -q .; then
+if grep -Eq '^[[:space:]]*(-[[:space:]]*)?(\*\*)?Recovery path:(\*\*)?[[:space:]]+Path B([[:space:]]|$|—|-)' <<< "$COMMENTS_BODY"; then
   echo "Recorded Path B — finish restructure without git push or a new round" >&2
   exit 0
 fi
+# This git push / ROUND path applies only when a review round or fix push is needed. On resume after a clean round whose HEAD is unchanged and CI was pending, run required-checks.sh only and skip git push and tribunal-loop.
 git push
 PR_JSON="$(gh pr view --json number,url,headRefOid,baseRefName,headRefName,state)" || { echo "Failed to fetch PR" >&2; exit 1; }
 PR_HEAD="$(printf '%s' "$PR_JSON" | jq -r .headRefOid)"
 LOCAL_HEAD="$(git rev-parse HEAD)"
-PRIOR_MAX="$(printf '%s\n' "$COMMENTS_BODY" \
-  | { grep -oE '<!-- tribunal-round:[0-9]+ -->' || true; } \
+PRIOR_MAX="$({ grep -oE '<!-- tribunal-round:[0-9]+ -->' <<< "$COMMENTS_BODY" || true; } \
   | { grep -oE '[0-9]+' || true; } | sort -n | tail -1)"
 PRIOR_MAX="${PRIOR_MAX:-0}"
 ROUND=$((PRIOR_MAX + 1))

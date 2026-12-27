@@ -244,6 +244,11 @@ assert_grep "required-checks queries REST check-runs" "scripts/required-checks.s
 assert_no_grep "required-checks is not sealed collector bundle input" "scripts/generate-runner-bundle.sh" "required-checks.sh"
 assert_grep "recorded Path B is checked before git push" "$CL" "Before \`git push\` or enforcing"
 assert_grep "playbook checks recorded Path B before git push" "skills/closing-tribunal-loop/references/loop-playbook.md" "before git push"
+assert_grep "anchored Path B regex uses a here-string" "skills/closing-tribunal-loop/references/loop-playbook.md" "grep -Eq '.*Recovery path:.*Path B.*' <<< \"\\\$COMMENTS_BODY\""
+assert_grep "OWNER_REPO is derived from PR_URL" "skills/closing-tribunal-loop/references/loop-playbook.md" "Failed to resolve PR repo from URL"
+assert_grep "SKILL checks quorum-failure count before invoking tribunal-loop" "$CL" ">= 3"
+assert_grep "round comment states 3 total quorum attempts" "skills/closing-tribunal-loop/references/round-comment.md" "3 total attempts"
+assert_grep "playbook skips git push on clean-round pending CI resume" "skills/closing-tribunal-loop/references/loop-playbook.md" "skip git push and tribunal-loop"
 assert_grep "diagram triages then selects before posting the round comment" "skills/closing-tribunal-loop/references/loop-playbook.md" '"Select Path A or Path B (R5+)" -> "Post round PR comment"'
 assert_grep "SKILL flow triages and selects before the round comment" "$CL" "Per-finding triage → Select Path A or Path B (R5+ when a blocking finding exists) → Post round PR comment"
 assert_grep "SKILL backfills recovery path in place" "$CL" "gh api -X PATCH"
