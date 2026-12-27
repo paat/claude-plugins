@@ -13,6 +13,8 @@ round are decided. Use the stable HTML marker so rounds are greppable.
 - **Decision:** …
 - **Confidence:** …
 - **Critical/high remaining:** <count>
+- **Scope blockers remaining:** <count>
+- **Recovery path:** <n/a | Path A | Path B — option> (required inside this comment at R5+)
 - **Providers:** <provider name>: <status and result per tribunal-loop Step 2>; … (one line)
 
 ### Findings
@@ -58,5 +60,8 @@ gh pr comment "$PR_NUMBER" --body-file "$ROUND_FILE"
 rm -f "$ROUND_FILE"
 ```
 
-Round 3 checkpoint and Round 5 recovery-gate (Path A bounded R6–R7 or Path B restructure) notes go on the PR (same comment or a
-short follow-up with the same `tribunal-round:N` marker).
+Round 3 checkpoint and Round 5/6 recovery-gate decisions (`Recovery path: Path A`
+or `Path B — option` plus full `HEAD`) must be recorded inside the **original**
+numbered comment (`<!-- tribunal-round:N -->`), never deferred to a follow-up.
+Failed-quorum retries use an unnumbered `<!-- tribunal-quorum-failure -->` note
+so `PRIOR_MAX` never advances.

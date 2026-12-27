@@ -115,11 +115,12 @@ The closing loop is **capped and severity-honest** so it cannot spiral:
 - **Blocking-finding standard** — a finding is critical/high only if it proves
   a production-reachable path, material impact, and that it is caused/exposed
   by the change under review. Otherwise it is capped at medium.
-- **Stop condition** — the loop closes on **zero critical/high** (not zero
-  findings). Never open another round for `medium`/`low` findings once critical/high
-  is zero, even if a provider returned `NEEDS_WORK` on mediums. Leftover medium/low
-  go to YAGNI triage (filed only if real and worth acting on; else dropped in the
-  closing round PR comment).
+- **Stop condition** — the loop closes on valid quorum with **zero
+  critical/high** and zero `must-remove-before-merge` scope findings (not zero
+  findings). Never open another round for `medium`/`low` findings once those
+  conditions hold, even if a provider returned `NEEDS_WORK` on mediums. Leftover
+  medium/low go to YAGNI triage (filed only if real and worth acting on; else
+  dropped in the closing round PR comment).
 - **Frozen scope** — the original outcome, acceptance checks, invariants, and
   exclusions govern every round; reviewer findings do not redefine the task.
 - **Step-back at round 3** — stop adding guards; simplify, descope, or

@@ -21,8 +21,9 @@ Reference guide for `closing-tribunal-loop` when checking applicability, PR/roun
 digraph close_tribunal {
     "Resolve open PR" [shape=box];
     "tribunal-loop on PR HEAD" [shape=doublecircle];
+    "Valid quorum?" [shape=diamond];
     "Post round PR comment" [shape=box];
-    "Zero critical & high?" [shape=diamond];
+    "Any blocking finding?" [shape=diamond];
     "Round 5+?" [shape=diamond];
     "Path A: R6-R7 bounded?" [shape=diamond];
     "Path B: Choose option & restructure" [shape=box];
@@ -36,14 +37,16 @@ digraph close_tribunal {
     "Refuse merge; record CI JSON" [shape=box];
 
     "Resolve open PR" -> "tribunal-loop on PR HEAD";
-    "tribunal-loop on PR HEAD" -> "Post round PR comment";
-    "Post round PR comment" -> "Zero critical & high?";
-    "Zero critical & high?" -> "required-checks.sh on LOCAL_HEAD" [label="yes + quorum + no scope blocker"];
-    "Zero critical & high?" -> "tribunal-loop on PR HEAD" [label="quorum failed (same HEAD retry)"];
-    "Zero critical & high?" -> "Round 5+?" [label="blocking finding remains"];
+    "tribunal-loop on PR HEAD" -> "Valid quorum?";
+    "Valid quorum?" -> "tribunal-loop on PR HEAD" [label="no (same HEAD retry; no round marker)"];
+    "Valid quorum?" -> "Escalate blocker" [label="quorum retries exhausted"];
+    "Valid quorum?" -> "Post round PR comment" [label="yes"];
+    "Post round PR comment" -> "Any blocking finding?";
+    "Any blocking finding?" -> "required-checks.sh on LOCAL_HEAD" [label="no"];
+    "Any blocking finding?" -> "Round 5+?" [label="yes"];
     "Round 5+?" -> "Per-finding triage" [label="no (R1-R4)"];
-    "Round 5+?" -> "Path A: R6-R7 bounded?" [label="R5-R6"];
-    "Round 5+?" -> "Path B: Choose option & restructure" [label="R7+ with blocking finding"];
+    "Round 5+?" -> "Path A: R6-R7 bounded?" [label="R5-R6 (not clean-reval)"];
+    "Round 5+?" -> "Path B: Choose option & restructure" [label="R7+ or clean-reval blocker"];
     "Path A: R6-R7 bounded?" -> "Per-finding triage" [label="yes (Path A in SKILL.md)"];
     "Path A: R6-R7 bounded?" -> "Path B: Choose option & restructure" [label="no"];
     "Path B: Choose option & restructure" -> "Closed with proof (no replacement)" [label="already solved on default"];
@@ -72,9 +75,10 @@ PRIOR_MAX="$(gh api "repos/$(gh repo view --json nameWithOwner -q .nameWithOwner
   | grep -oE '[0-9]+' | sort -n | tail -1)"
 PRIOR_MAX="${PRIOR_MAX:-0}"
 ROUND=$((PRIOR_MAX + 1))
-RESTRUCTURE_COUNT="$(gh pr view "$PR_NUMBER" --json body -q .body \
-  | grep -oE '<!-- tribunal-restructure:[0-9]+ -->' \
-  | grep -oE '[0-9]+' | sort -n | tail -1)"
+PR_BODY="$(gh pr view "$PR_NUMBER" --json body -q .body)" || { echo "Failed to fetch PR body" >&2; exit 1; }
+RESTRUCTURE_COUNT="$(printf '%s\n' "$PR_BODY" \
+  | { grep -oE '<!-- tribunal-restructure:[0-9]+ -->' || true; } \
+  | { grep -oE '[0-9]+' || true; } | sort -n | tail -1)"
 RESTRUCTURE_COUNT="${RESTRUCTURE_COUNT:-0}"
 ```
 
@@ -111,6 +115,6 @@ Do **not** stop and wait for the owner just because `ROUND == 5`. A **blocking f
 - **One-line follow-up issues** — use `references/follow-up-issue.md`.
 - **Stale verdict** — only the arbiter result on current HEAD counts, after its round comment is posted.
 - **Merging without CI-proven green** — never skip `scripts/required-checks.sh` on `LOCAL_HEAD`; only the recorded `ci="none"` exception permits a non-zero exit.
-- **Looping on `medium`/`low` findings** — zero `critical` and zero `high` closes the loop; never run another round because one provider emitted `NEEDS_WORK` on mediums.
+- **Looping on `medium`/`low` findings** — valid quorum with zero `critical`/`high` and zero `must-remove-before-merge` scope findings closes the loop; never run another round because one provider emitted `NEEDS_WORK` on mediums.
 - **Grinding a PR into Round 8+** — past Round 7, close and split/simplify/descope autonomously rather than layering patches onto a non-converging diff.
 - **Round-counter evasion** — never rename Round 6 as an unnumbered or single-model check, and never open a replacement PR with the same unsplit diff/design to reset `PRIOR_MAX`.
