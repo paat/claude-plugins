@@ -193,7 +193,9 @@ test_convergence_governor() {
     "$PLUGIN_ROOT/skills/tech-founder/SKILL.md" "check.sh"
   assert_file_contains "tech-founder DoD has step-back" \
     "$PLUGIN_ROOT/references/maintain-dod-checklist.md" "Tribunal step-back"
-  assert_output_contains "goal-deliver caps at 5" "$(cat "$PLUGIN_ROOT/references/delivery-playbook.md")" "Round 5:"
+  assert_output_contains "goal-deliver uses Round 5 autonomous recovery gate" "$(cat "$PLUGIN_ROOT/references/delivery-playbook.md")" "Round 5:"
+  assert_output_contains "goal-deliver names autonomous recovery gate and R7 limit" "$(cat "$PLUGIN_ROOT/references/delivery-playbook.md")" "autonomous recovery gate"
+  assert_output_contains "goal-deliver forbids further patches after R7" "$(cat "$PLUGIN_ROOT/references/delivery-playbook.md")" "no further patches after R7"
   assert_output_contains "goal-deliver stops on no crit/high" "$(cat "$PLUGIN_ROOT/references/delivery-playbook.md")" "zero critical and zero high"
 }
 

@@ -21,8 +21,14 @@ Reference guide for `closing-tribunal-loop` when checking applicability, PR/roun
 digraph close_tribunal {
     "Resolve open PR" [shape=box];
     "tribunal-loop on PR HEAD" [shape=doublecircle];
+    "Valid quorum?" [shape=diamond];
     "Post round PR comment" [shape=box];
-    "Zero critical & high?" [shape=diamond];
+    "Any blocking finding?" [shape=diamond];
+    "Round 5+?" [shape=diamond];
+    "Path A: R6-R7 bounded?" [shape=diamond];
+    "Path B: Choose option & restructure" [shape=box];
+    "Closed with proof (no replacement)" [shape=doublecircle];
+    "Escalate blocker" [shape=doublecircle];
     "Per-finding triage" [shape=box];
     "Apply fixes + tests" [shape=box];
     "Push to PR branch" [shape=box];
@@ -31,10 +37,21 @@ digraph close_tribunal {
     "Refuse merge; record CI JSON" [shape=box];
 
     "Resolve open PR" -> "tribunal-loop on PR HEAD";
-    "tribunal-loop on PR HEAD" -> "Post round PR comment";
-    "Post round PR comment" -> "Zero critical & high?";
-    "Zero critical & high?" -> "required-checks.sh on LOCAL_HEAD" [label="yes"];
-    "Zero critical & high?" -> "Per-finding triage" [label="no"];
+    "tribunal-loop on PR HEAD" -> "Valid quorum?";
+    "Valid quorum?" -> "tribunal-loop on PR HEAD" [label="no (same HEAD retry; no round marker)"];
+    "Valid quorum?" -> "Escalate blocker" [label="quorum retries exhausted"];
+    "Valid quorum?" -> "Post round PR comment" [label="yes"];
+    "Post round PR comment" -> "Any blocking finding?";
+    "Any blocking finding?" -> "required-checks.sh on LOCAL_HEAD" [label="no"];
+    "Any blocking finding?" -> "Round 5+?" [label="yes"];
+    "Round 5+?" -> "Per-finding triage" [label="no (R1-R4)"];
+    "Round 5+?" -> "Path A: R6-R7 bounded?" [label="R5-R6 (not clean-reval)"];
+    "Round 5+?" -> "Path B: Choose option & restructure" [label="R7+ or clean-reval blocker"];
+    "Path A: R6-R7 bounded?" -> "Per-finding triage" [label="yes (Path A in SKILL.md)"];
+    "Path A: R6-R7 bounded?" -> "Path B: Choose option & restructure" [label="no"];
+    "Path B: Choose option & restructure" -> "Closed with proof (no replacement)" [label="already solved on default"];
+    "Path B: Choose option & restructure" -> "Resolve open PR" [label="split / simplify / descope (K+1 <= 2)"];
+    "Path B: Choose option & restructure" -> "Escalate blocker" [label="K >= 2 or human-only gate"];
     "required-checks.sh on LOCAL_HEAD" -> "DONE — ready to merge / hand off" [label="ok=true or recorded ci=none"];
     "required-checks.sh on LOCAL_HEAD" -> "Refuse merge; record CI JSON" [label="all other failures"];
     "Per-finding triage" -> "Apply fixes + tests";
@@ -58,7 +75,33 @@ PRIOR_MAX="$(gh api "repos/$(gh repo view --json nameWithOwner -q .nameWithOwner
   | grep -oE '[0-9]+' | sort -n | tail -1)"
 PRIOR_MAX="${PRIOR_MAX:-0}"
 ROUND=$((PRIOR_MAX + 1))
+PR_BODY="$(gh pr view "$PR_NUMBER" --json body -q .body)" || { echo "Failed to fetch PR body" >&2; exit 1; }
+RESTRUCTURE_COUNT="$(printf '%s\n' "$PR_BODY" \
+  | { grep -oE '<!-- tribunal-restructure:[0-9]+ -->' || true; } \
+  | { grep -oE '[0-9]+' || true; } | sort -n | tail -1)"
+RESTRUCTURE_COUNT="${RESTRUCTURE_COUNT:-0}"
 ```
+
+## Round 5+ Recovery Decision Matrix
+
+Do **not** stop and wait for the owner just because `ROUND == 5`. A **blocking finding** is any verified `critical`/`high` finding or `must-remove-before-merge` scope finding. Path A eligibility is defined once in `SKILL.md` (`Stop Condition`): standing blocking findings are discrete and shrinking, the diff is bounded and single-concern, and no reviewer truncated or refused the diff.
+
+| Signal | Action |
+|---|---|
+| Quorum failed (`< min_ok_legs`) | Retry `tribunal-loop` on the **same `HEAD`** (bounded retries); never push or trigger Path B; if exhausted, escalate with the missing-evidence unblock condition |
+| Zero blocking findings with valid quorum (even if a provider returned `NEEDS_WORK` on `medium`/`low`) | **Close immediately** — run `required-checks.sh`, keep PR open if CI is pending, YAGNI-triage medium/low in the closing PR comment, never open another round |
+| Round 5 or 6 with blocking findings meeting **Path A** in `SKILL.md` | **Path A** — record `Path A` and current `HEAD` in the round comment, then fix/push/run next round (on resume with unchanged `HEAD`, finish the fix before consuming another round) |
+| Round 5 or 6 with blocking findings failing **Path A** | **Path B — Autonomous restructure** (choose option before closing the PR; never push another patch onto the stalled diff) |
+| Round 7+ finished with blocking findings still remaining (`PRIOR_MAX >= 7`) | **Path B — Autonomous restructure** (never grind into Round 8+; if Round 7 cleared all blockers, wait for CI instead) |
+| Clean round `>= 5` whose `HEAD` later changes from a CI fix or base merge | Full-quorum revalidation round (exempt from R7 cap); any new blocking finding goes straight to **Path B** |
+| Human-only gate (legal, financial, credential, irreversible product direction) with no safe autonomous subset, or `<!-- tribunal-restructure:2 -->` still non-converging | **Escalate** with concrete blocker and unblock condition |
+
+**Path B options (choose BEFORE closing the stalled PR):**
+1. **Split** a multi-topic or oversized PR into smaller, single-concern PRs (then close stalled PR with summary).
+2. **Simplify / replace** the contested mechanism on a fresh, smaller PR (drop accumulated guards/parsers/wrappers in favor of a smaller causal fix, fixed allowlist, or structured contract; then close stalled PR).
+3. **Verify-already-solved / descope** — if `origin/<default>` already prevents the target harm, close with proof and no replacement; otherwise close the stalled PR and open a smaller linked core PR with only the non-converging sub-mechanism descoped to a follow-up issue.
+
+**Anti-bypass & restructure cap:** Every replacement PR must link the closed PR, state concretely what was split, removed, or architecturally changed, and include `<!-- tribunal-restructure:K -->` in its **PR body** (incremented from `RESTRUCTURE_COUNT`, starting at `1`). Never reopen the same unsplit diff or contested design just to reset `PRIOR_MAX`. After `K >= 2` without convergence, escalate instead of restructuring again.
 
 ## Common Mistakes
 
@@ -72,3 +115,6 @@ ROUND=$((PRIOR_MAX + 1))
 - **One-line follow-up issues** — use `references/follow-up-issue.md`.
 - **Stale verdict** — only the arbiter result on current HEAD counts, after its round comment is posted.
 - **Merging without CI-proven green** — never skip `scripts/required-checks.sh` on `LOCAL_HEAD`; only the recorded `ci="none"` exception permits a non-zero exit.
+- **Looping on `medium`/`low` findings** — valid quorum with zero `critical`/`high` and zero `must-remove-before-merge` scope findings closes the loop; never run another round because one provider emitted `NEEDS_WORK` on mediums.
+- **Grinding a PR into Round 8+** — past Round 7, close and split/simplify/descope autonomously rather than layering patches onto a non-converging diff.
+- **Round-counter evasion** — never rename Round 6 as an unnumbered or single-model check, and never open a replacement PR with the same unsplit diff/design to reset `PRIOR_MAX`.
