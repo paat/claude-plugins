@@ -203,6 +203,16 @@ def run_hook_trust_notice_regression(tmp: Path) -> None:
         '[hooks.state."hooked@test-market:hooks/hooks.json:pre_tool_use:0:0"]\n'
         'trusted_hash = "sha256:aaa"\n'
         'trusted_content_hash = "sha256:bbb"\n'
+        '\n'
+        '[hooks.state."nohooks@test-market:hooks/hooks.json:pre_tool_use:0:0"]\n'
+        'trusted_hash = "sha256:ccc"\n'
+        'trusted_content_hash = "sha256:ddd"\n'
+        '\n'
+        '[hooks.state."disabledonly@test-market:hooks/hooks.json:pre_tool_use:0:0"]\n'
+        'enabled = false\n'
+        '\n'
+        '[hooks.state."wiped@test-market:hooks/hooks.json:pre_tool_use:0:0"]\n'
+        'trusted_content_hash = "sha256:eee"\n'
     )
     config_toml.write_text(original_config, encoding="utf-8")
 
@@ -222,7 +232,7 @@ printf '%s\\n' "${FAKE_BODY:-v1}" > "$root/$FAKE_CODEX_VERSION/README.md"
     )
     base_env = os.environ | {"CODEX_HOME": str(home), "CODEX_BIN": str(fake)}
 
-    # Case B: same version, identical contents -> no warning.
+    # Same version, identical contents -> no warning.
     same = subprocess.run(
         [str(REFRESH), "hooked@test-market"],
         check=True,
@@ -233,7 +243,21 @@ printf '%s\\n' "${FAKE_BODY:-v1}" > "$root/$FAKE_CODEX_VERSION/README.md"
     assert "trusted_content_hash" not in same.stderr, same.stderr
     assert config_toml.read_text(encoding="utf-8") == original_config
 
-    # Case C: same version, modified file inside plugin dir -> warning, config untouched.
+    # Same version with only generated Python artifacts added in old cache -> no warning.
+    pycache = cache / "1.0.0/__pycache__"
+    pycache.mkdir()
+    (pycache / "mod.pyc").write_bytes(b"bytecode")
+    py_only = subprocess.run(
+        [str(REFRESH), "hooked@test-market"],
+        check=True,
+        env=base_env | {"FAKE_CODEX_VERSION": "1.0.0", "FAKE_BODY": "v1"},
+        capture_output=True,
+        text=True,
+    )
+    assert "trusted_content_hash" not in py_only.stderr, py_only.stderr
+    assert config_toml.read_text(encoding="utf-8") == original_config
+
+    # Same version, modified file inside plugin dir -> warning, config untouched.
     modified = subprocess.run(
         [str(REFRESH), "hooked@test-market"],
         check=True,
@@ -245,7 +269,7 @@ printf '%s\\n' "${FAKE_BODY:-v1}" > "$root/$FAKE_CODEX_VERSION/README.md"
     assert "/hooks" in modified.stderr, modified.stderr
     assert config_toml.read_text(encoding="utf-8") == original_config
 
-    # Case A: version change with hooks + existing trust -> warning, config untouched.
+    # Version bump with hooks + existing trust -> warning, config untouched.
     bumped = subprocess.run(
         [str(REFRESH), "hooked@test-market"],
         check=True,
@@ -257,15 +281,36 @@ printf '%s\\n' "${FAKE_BODY:-v1}" > "$root/$FAKE_CODEX_VERSION/README.md"
     assert "/hooks" in bumped.stderr, bumped.stderr
     assert config_toml.read_text(encoding="utf-8") == original_config
 
-    # Case D1: version change with NO hooks/hooks.json -> no warning.
-    no_hooks = subprocess.run(
+    # Repeat unchanged 2.0.0 while 1.0.0 is retained -> NO false warning.
+    repeat_noop = subprocess.run(
+        [str(REFRESH), "hooked@test-market"],
+        check=True,
+        env=base_env | {"FAKE_CODEX_VERSION": "2.0.0", "FAKE_BODY": "v2"},
+        capture_output=True,
+        text=True,
+    )
+    assert "trusted_content_hash" not in repeat_noop.stderr, repeat_noop.stderr
+    assert config_toml.read_text(encoding="utf-8") == original_config
+
+    # Rollback 2.0.0 -> 1.0.0 -> warning.
+    rollback = subprocess.run(
+        [str(REFRESH), "hooked@test-market"],
+        check=True,
+        env=base_env | {"FAKE_CODEX_VERSION": "1.0.0", "FAKE_BODY": "v1"},
+        capture_output=True,
+        text=True,
+    )
+    assert "trusted_content_hash" in rollback.stderr, rollback.stderr
+    assert config_toml.read_text(encoding="utf-8") == original_config
+
+    # Version bump with existing trust entry but NO hooks/hooks.json -> no warning.
+    subprocess.run(
         [str(REFRESH), "nohooks@test-market"],
         check=True,
         env=base_env | {"FAKE_PLUGIN": "nohooks", "FAKE_WITH_HOOKS": "0", "FAKE_CODEX_VERSION": "1.0.0"},
         capture_output=True,
         text=True,
     )
-    assert "trusted_content_hash" not in no_hooks.stderr, no_hooks.stderr
     no_hooks_bump = subprocess.run(
         [str(REFRESH), "nohooks@test-market"],
         check=True,
@@ -275,7 +320,24 @@ printf '%s\\n' "${FAKE_BODY:-v1}" > "$root/$FAKE_CODEX_VERSION/README.md"
     )
     assert "trusted_content_hash" not in no_hooks_bump.stderr, no_hooks_bump.stderr
 
-    # Case D2: version change with hooks/hooks.json but NO hooks.state entry -> no warning.
+    # Version bump with hooks/hooks.json and ONLY enabled=false (no trust hash) -> no warning.
+    subprocess.run(
+        [str(REFRESH), "disabledonly@test-market"],
+        check=True,
+        env=base_env | {"FAKE_PLUGIN": "disabledonly", "FAKE_WITH_HOOKS": "1", "FAKE_CODEX_VERSION": "1.0.0"},
+        capture_output=True,
+        text=True,
+    )
+    disabled_bump = subprocess.run(
+        [str(REFRESH), "disabledonly@test-market"],
+        check=True,
+        env=base_env | {"FAKE_PLUGIN": "disabledonly", "FAKE_WITH_HOOKS": "1", "FAKE_CODEX_VERSION": "2.0.0"},
+        capture_output=True,
+        text=True,
+    )
+    assert "trusted_content_hash" not in disabled_bump.stderr, disabled_bump.stderr
+
+    # Version bump with hooks/hooks.json and NO hooks.state entry -> no warning.
     subprocess.run(
         [str(REFRESH), "untrusted@test-market"],
         check=True,
@@ -291,6 +353,18 @@ printf '%s\\n' "${FAKE_BODY:-v1}" > "$root/$FAKE_CODEX_VERSION/README.md"
         text=True,
     )
     assert "trusted_content_hash" not in untrusted_bump.stderr, untrusted_bump.stderr
+
+    # Missing previous cache with existing trust -> softer warning, config untouched.
+    wiped_install = subprocess.run(
+        [str(REFRESH), "wiped@test-market"],
+        check=True,
+        env=base_env | {"FAKE_PLUGIN": "wiped", "FAKE_WITH_HOOKS": "1", "FAKE_CODEX_VERSION": "1.0.0"},
+        capture_output=True,
+        text=True,
+    )
+    assert "no previous cache" in wiped_install.stderr, wiped_install.stderr
+    assert "trusted_content_hash" in wiped_install.stderr, wiped_install.stderr
+    assert config_toml.read_text(encoding="utf-8") == original_config
 
 
 def main() -> None:
