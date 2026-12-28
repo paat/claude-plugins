@@ -173,3 +173,42 @@ for marker in "$retention_dir"/*; do
   [ -f "$marker" ] && [ ! -L "$marker" ] || continue
   [ -d "$cache_root/${marker##*/}" ] || rm -f -- "$marker"
 done
+
+# Warn (never auto-trust or modify config.toml) when a hook-bearing plugin with
+# existing Codex hook trust changed contents during refresh. Codex hashes the
+# whole plugin directory for trusted_content_hash, so any change flips trusted
+# hooks to "modified" (reported as hook Failed) until re-approved via /hooks.
+config_toml="$codex_home/config.toml"
+if [ -f "$config_toml" ]; then
+  new_version_dir=""
+  for candidate in "$cache_root"/*; do
+    [ -d "$candidate" ] && [ ! -L "$candidate" ] || continue
+    ver="${candidate##*/}"
+    [ -e "$retention_dir/$ver" ] && continue
+    new_version_dir="$candidate"
+    break
+  done
+  if [ -n "$new_version_dir" ] && [ -f "$new_version_dir/hooks/hooks.json" ]; then
+    has_trust=0
+    if grep -qF "[hooks.state.\"${selector}:" "$config_toml" 2>/dev/null; then
+      has_trust=1
+    fi
+    if [ "$has_trust" -eq 1 ]; then
+      changed=0
+      new_ver="${new_version_dir##*/}"
+      if [ "${#restored_versions[@]}" -gt 0 ]; then
+        changed=1
+      elif [ "$had_cache" -eq 1 ] && [ -d "$backup/old/$new_ver" ]; then
+        diff_rc=0
+        diff -rq -- "$backup/old/$new_ver" "$new_version_dir" >/dev/null 2>&1 || diff_rc=$?
+        if [ "$diff_rc" -ne 0 ]; then
+          changed=1
+        fi
+      fi
+      if [ "$changed" -eq 1 ]; then
+        printf 'refresh-codex-plugin: %s updated plugin contents and has hooks with existing trust in config.toml; Codex verifies trusted_content_hash across the whole plugin directory, so re-approve in Codex TUI (/hooks) if hooks report Failed\n' \
+          "$selector" >&2
+      fi
+    fi
+  fi
+fi

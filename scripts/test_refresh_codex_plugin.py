@@ -190,10 +190,114 @@ def run_codex_integration(tmp: Path) -> bool:
     return True
 
 
+def run_hook_trust_notice_regression(tmp: Path) -> None:
+    home = tmp / "trust-home"
+    cache = home / "plugins/cache/test-market/hooked"
+    hooks_json = cache / "1.0.0/hooks/hooks.json"
+    hooks_json.parent.mkdir(parents=True)
+    hooks_json.write_text('{"hooks":{}}\n', encoding="utf-8")
+    (cache / "1.0.0/README.md").write_text("v1\n", encoding="utf-8")
+
+    config_toml = home / "config.toml"
+    original_config = (
+        '[hooks.state."hooked@test-market:hooks/hooks.json:pre_tool_use:0:0"]\n'
+        'trusted_hash = "sha256:aaa"\n'
+        'trusted_content_hash = "sha256:bbb"\n'
+    )
+    config_toml.write_text(original_config, encoding="utf-8")
+
+    fake = tmp / "codex-trust"
+    write_executable(
+        fake,
+        """#!/usr/bin/env bash
+set -euo pipefail
+root="$CODEX_HOME/plugins/cache/test-market/${FAKE_PLUGIN:-hooked}"
+rm -rf "$root"
+mkdir -p "$root/$FAKE_CODEX_VERSION/hooks"
+if [ "${FAKE_WITH_HOOKS:-1}" = 1 ]; then
+  printf '{"hooks":{}}\\n' > "$root/$FAKE_CODEX_VERSION/hooks/hooks.json"
+fi
+printf '%s\\n' "${FAKE_BODY:-v1}" > "$root/$FAKE_CODEX_VERSION/README.md"
+""",
+    )
+    base_env = os.environ | {"CODEX_HOME": str(home), "CODEX_BIN": str(fake)}
+
+    # Case B: same version, identical contents -> no warning.
+    same = subprocess.run(
+        [str(REFRESH), "hooked@test-market"],
+        check=True,
+        env=base_env | {"FAKE_CODEX_VERSION": "1.0.0", "FAKE_BODY": "v1"},
+        capture_output=True,
+        text=True,
+    )
+    assert "trusted_content_hash" not in same.stderr, same.stderr
+    assert config_toml.read_text(encoding="utf-8") == original_config
+
+    # Case C: same version, modified file inside plugin dir -> warning, config untouched.
+    modified = subprocess.run(
+        [str(REFRESH), "hooked@test-market"],
+        check=True,
+        env=base_env | {"FAKE_CODEX_VERSION": "1.0.0", "FAKE_BODY": "v1-edited"},
+        capture_output=True,
+        text=True,
+    )
+    assert "trusted_content_hash" in modified.stderr, modified.stderr
+    assert "/hooks" in modified.stderr, modified.stderr
+    assert config_toml.read_text(encoding="utf-8") == original_config
+
+    # Case A: version change with hooks + existing trust -> warning, config untouched.
+    bumped = subprocess.run(
+        [str(REFRESH), "hooked@test-market"],
+        check=True,
+        env=base_env | {"FAKE_CODEX_VERSION": "2.0.0", "FAKE_BODY": "v2"},
+        capture_output=True,
+        text=True,
+    )
+    assert "trusted_content_hash" in bumped.stderr, bumped.stderr
+    assert "/hooks" in bumped.stderr, bumped.stderr
+    assert config_toml.read_text(encoding="utf-8") == original_config
+
+    # Case D1: version change with NO hooks/hooks.json -> no warning.
+    no_hooks = subprocess.run(
+        [str(REFRESH), "nohooks@test-market"],
+        check=True,
+        env=base_env | {"FAKE_PLUGIN": "nohooks", "FAKE_WITH_HOOKS": "0", "FAKE_CODEX_VERSION": "1.0.0"},
+        capture_output=True,
+        text=True,
+    )
+    assert "trusted_content_hash" not in no_hooks.stderr, no_hooks.stderr
+    no_hooks_bump = subprocess.run(
+        [str(REFRESH), "nohooks@test-market"],
+        check=True,
+        env=base_env | {"FAKE_PLUGIN": "nohooks", "FAKE_WITH_HOOKS": "0", "FAKE_CODEX_VERSION": "2.0.0"},
+        capture_output=True,
+        text=True,
+    )
+    assert "trusted_content_hash" not in no_hooks_bump.stderr, no_hooks_bump.stderr
+
+    # Case D2: version change with hooks/hooks.json but NO hooks.state entry -> no warning.
+    subprocess.run(
+        [str(REFRESH), "untrusted@test-market"],
+        check=True,
+        env=base_env | {"FAKE_PLUGIN": "untrusted", "FAKE_WITH_HOOKS": "1", "FAKE_CODEX_VERSION": "1.0.0"},
+        capture_output=True,
+        text=True,
+    )
+    untrusted_bump = subprocess.run(
+        [str(REFRESH), "untrusted@test-market"],
+        check=True,
+        env=base_env | {"FAKE_PLUGIN": "untrusted", "FAKE_WITH_HOOKS": "1", "FAKE_CODEX_VERSION": "2.0.0"},
+        capture_output=True,
+        text=True,
+    )
+    assert "trusted_content_hash" not in untrusted_bump.stderr, untrusted_bump.stderr
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="codex-plugin-refresh-") as raw_tmp:
         tmp = Path(raw_tmp)
         run_fake_regression(tmp)
+        run_hook_trust_notice_regression(tmp)
         integrated = run_codex_integration(tmp)
     suffix = " including Codex CLI integration" if integrated else " (Codex CLI integration skipped)"
     print(f"refresh-codex-plugin tests passed{suffix}")
