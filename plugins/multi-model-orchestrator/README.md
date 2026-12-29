@@ -37,7 +37,7 @@ Prior Claude generations (Opus 5.5, Sonnet 5.5, Opus 5, Sonnet 5, Fable 5.1, Fab
 Haiku 5.5 is the latest Haiku; the wrapper runs it without `--effort`. Claude Fable 5.2,
 Fable 5.1, Fable 5, Opus 5.6, Opus 5.5, Opus 5, Sonnet 5.6, Sonnet 5.5, and Sonnet 5 support `low` through `max`; GPT-5.6 and GPT-6 support `low` through `max`, with
 Astra-only `ultra` available for bounded internal fan-out and `gpt-6.3-astra`-only `persistent` for long-running autonomous tasks; Grok 4.7 and Grok 4.6 support `low`,
-`medium`, `high`, and `xhigh`; Grok 4.5, Gemini 4 Neon, Helium, Hydrogen, and Carbon support `low`, `medium`, and `high`; Muse catalog models support
+`medium`, `high`, and `xhigh`; Gemini Helium, Gemini 4 Neon, and Hydrogen support `low`, `medium`, `high`, and `xhigh`; Grok 4.5 and Gemini 4 Carbon support `low`, `medium`, and `high`; Muse catalog models support
 `minimal` through `max`. Vibe's CLI `--effort default` passes no `--thinking`, so the resolved entry's configured or catalog level applies; routes resolving to Mistral 5 (`mistral-5-flash`, `mistral-5-0-flash`, `mistral-flash-5-0`, `mistral-5-nano`, `mistral-5-0-nano`, `mistral-nano-5-0`, directly or via `default`/custom/catalog alias) accept CLI `default` (when inherited config/catalog thinking is compatible), `low`, `high`, `max`, and reject `off`, `medium`, `xhigh`, or an incompatible inherited value (including literal `thinking = "default"`, exiting 2); Mistral Large 4 by name (`mistral-large-4-0`, or `mistral-large-4`) takes only `low`, `medium`, `high` (`off`, `xhigh`, `max` exit 2: API 400, mistral-vibe#1439, 2026-11-05), while non-Mistral-5 `default` and other aliases pass the level unchecked.
 
 ## Routing policy
@@ -426,7 +426,7 @@ Check `truncated=` on the exit line of every Grok review or advise leg. Advice m
 | `MMO_CONTEXT_WARN_TOKENS` | `400000` | Context size at which the context-watch hook warns a meta-orchestrator |
 | `MMO_HANDOFF_DIR` | `.claude/handoffs` | Repo-relative handoff directory in the target repository |
 | `MMO_AGY_MODEL` | `gemini-helium` | agy worker/reviewer model |
-| `MMO_AGY_EFFORT` | `medium` | agy effort (`low`, `medium`, `high`) |
+| `MMO_AGY_EFFORT` | `medium` | agy effort (`low`, `medium`, `high`; `xhigh` on Helium, Neon, Hydrogen) |
 | `MMO_POOL_TIERS` | `scripts/pool-tiers.tsv` | Replacement tier table for `pool.sh`, same format |
 | `MMO_QWEN_LOCAL_RUN` | discovered | Path to the `subagent-local-qwen3.8-27b` wrapper when it is not on `PATH` or in a plugin cache |
 | `MMO_LEG_ENV` | empty | Space-separated variable names (or `PREFIX*` patterns) passed into the scrubbed leg environment, e.g. `DATABASE_URL` for a test database |
