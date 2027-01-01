@@ -68,7 +68,7 @@ if action == "act":
     if os.environ.get("MCP_ACT_FAIL") == "1":
         print("unavailable: act service unavailable", file=sys.stderr)
         sys.exit(3)
-    # RT family 130062026010: act 101 current (2026-01-01) + act 102 future redaction 130062027010 (2027-01-01)
+    # RT family 130062026010: act 101 current (2026-01-01) + act 102 future redaction 130062027010 (2999-01-01)
     if params.get("act_id") == "101" or params.get("rt_id") == "130062026010":
         print(json.dumps({
             "status": "available",
@@ -111,7 +111,7 @@ if action == "act":
                     "redaction_id": "130062027010",
                     "title": "Vale Pere Seadus",
                     "act_type": "seadus",
-                    "valid_from": "2027-01-01",
+                    "valid_from": "2999-01-01",
                 },
                 "next_offset": None,
             }))
@@ -124,7 +124,7 @@ if action == "act":
                 "redaction_id": "130062027010",
                 "title": "Tuleviku Seadus",
                 "act_type": "seadus",
-                "valid_from": os.environ.get("MCP_FUTURE_ACT_VALID_FROM", "2027-01-01"),
+                "valid_from": os.environ.get("MCP_FUTURE_ACT_VALID_FROM", "2999-01-01"),
             },
             "next_offset": None,
         }))
@@ -185,9 +185,9 @@ if action == "citation" and params.get("act_id") in ("101", "102") and params.ge
         "point": params.get("point", ""),
         "status": "future",
         "in_force": False,
-        "text": "Future 2027 clause.",
+        "text": "Future clause.",
         "url": "https://www.riigiteataja.ee/akt/130062027010",
-        "valid_from": os.environ.get("MCP_FUTURE_ACT_VALID_FROM", "2027-01-01"),
+        "valid_from": os.environ.get("MCP_FUTURE_ACT_VALID_FROM", "2999-01-01"),
         "redaction_id": "130062027010",
         "snapshot_id": "s1",
         "as_of": "2026-12-20T10:00:00Z",
@@ -1006,7 +1006,7 @@ sanitized_src=$(LAWYER_SOURCE=datalake DATALAKE_URL="https://user:s3cr3t@custom.
 assert_equals "MCP33ah7: custom DATALAKE_URL strips userinfo, query, and fragment" "$sanitized_src" "datalake:https://custom.example.com:8443/api/v1"
 
 # 4q. Future watch date regression: RT family 130062026010 with act 101 current (2026-01-01)
-#     + act 102 future redaction 130062027010 (2027-01-01).
+#     + act 102 future redaction 130062027010 (2999-01-01).
 jq '.entries = {
   "current-family": {
     act_id: 101, rt_id: "130062026010", redaktsioon_id: "130062026010",
@@ -1020,19 +1020,19 @@ jq '.entries = {
   },
   "future-family": {
     act_id: 102, rt_id: "130062026010", redaktsioon_id: "130062027010",
-    redaktsioon_date: "2027-01-01", next_redaktsioon_date: null, status: "future",
-    expected_effective_date: "2027-01-01", act_title: "Tuleviku Seadus", act_type: "seadus",
+    redaktsioon_date: "2999-01-01", next_redaktsioon_date: null, status: "future",
+    expected_effective_date: "2999-01-01", act_title: "Tuleviku Seadus", act_type: "seadus",
     citation: "§ 10", citation_parts: {paragraph: "10", paragraph_qualifier: "", section: "", section_qualifier: "", point: "", point_qualifier: ""},
     rt_url: "https://www.riigiteataja.ee/akt/130062027010",
     registered_at: "2026-12-01T00:00:00Z", verified_at: null,
-    registered_by: "lawyer", purpose: "Future 2027 rule", needs_review: false,
+    registered_by: "lawyer", purpose: "Future rule", needs_review: false,
     change_detected_at: null, change: null, gh_issue_url: null
   }
 } | .last_feed_check_at = "2026-12-19T00:00:00Z" | .last_feed_check_source = "arikratt"' \
   "$mcp_proj/.startup/law-registry.json" > "$mcp_proj/.startup/law-registry.json.tmp"
 mv "$mcp_proj/.startup/law-registry.json.tmp" "$mcp_proj/.startup/law-registry.json"
 printf 'Current 2026 clause.\n' > "$mcp_proj/.startup/laws/current-family.txt"
-printf 'Future 2027 clause.\n' > "$mcp_proj/.startup/laws/future-family.txt"
+printf 'Future clause.\n' > "$mcp_proj/.startup/laws/future-family.txt"
 
 # Unchanged future date: checks citation of 102 (not 101), no false acceleration, current-family checks 101
 mcp_reset_logs; mcp_ec=0
@@ -1045,7 +1045,7 @@ assert_output_contains "MCP33ai3: future-family checks citation of act 102" "$(c
 assert_output_contains "MCP33ai4: current-family still queries stable RT 130062026010" "$(cat "$mcp_root/calls.log")" "act rt_id=130062026010"
 assert_output_contains "MCP33ai5: current-family checks citation of act 101" "$(cat "$mcp_root/calls.log")" "citation act_id=101 paragraph=10"
 assert_json_field "MCP33ai6: future-family has no false acceleration flag" "$mcp_proj/.startup/law-registry.json" '.entries["future-family"].needs_review' "false"
-assert_json_field "MCP33ai7: future-family keeps expected_effective_date=2027-01-01" "$mcp_proj/.startup/law-registry.json" '.entries["future-family"].expected_effective_date' "2027-01-01"
+assert_json_field "MCP33ai7: future-family keeps expected_effective_date=2999-01-01" "$mcp_proj/.startup/law-registry.json" '.entries["future-family"].expected_effective_date' "2999-01-01"
 assert_json_field "MCP33ai8: current-family stays unflagged" "$mcp_proj/.startup/law-registry.json" '.entries["current-family"].needs_review' "false"
 assert_equals "MCP33ai9: family check makes zero curl calls" "$(wc -l < "$mcp_root/curl.log" | tr -d ' ')" "0"
 
@@ -1058,7 +1058,7 @@ for fmode in not_found wrong_redaction wrong_family; do
   assert_exit_code "MCP33ai10-$fmode: unresolved future redaction exits 1 (incomplete)" "$mcp_ec" 1
   assert_output_contains "MCP33ai11-$fmode: unresolved future redaction warns incomplete" "$mcp_out" "incomplete coverage"
   assert_json_field "MCP33ai12-$fmode: unresolved future redaction leaves future-family unflagged" "$mcp_proj/.startup/law-registry.json" '.entries["future-family"].needs_review' "false"
-  assert_json_field "MCP33ai13-$fmode: unresolved future redaction keeps expected_effective_date" "$mcp_proj/.startup/law-registry.json" '.entries["future-family"].expected_effective_date' "2027-01-01"
+  assert_json_field "MCP33ai13-$fmode: unresolved future redaction keeps expected_effective_date" "$mcp_proj/.startup/law-registry.json" '.entries["future-family"].expected_effective_date' "2999-01-01"
 done
 
 # Ack on future-family while still future must refuse (retains not-in-force protection, never resolves act 101)
@@ -1072,11 +1072,11 @@ assert_output_not_contains "MCP33ai16: ack never substitutes current act 101 for
 # Genuine postponement on act 102 -> flags postponement on future-family only
 mcp_reset_logs; mcp_ec=0
 (cd "$mcp_proj" && mcp_run LAWYER_SOURCE=arikratt LAWYER_ARIKRATT_TOKEN_FILE="$mcp_tok" \
-  MCP_FUTURE_ACT_VALID_FROM="2027-06-01" MCP_FEED_AS_OF="2026-12-20T10:10:00Z" \
+  MCP_FUTURE_ACT_VALID_FROM="2999-06-01" MCP_FEED_AS_OF="2026-12-20T10:10:00Z" \
   bash "$mcp_scripts/lawyer-check.sh" >/dev/null 2>&1) || mcp_ec=$?
 assert_exit_code "MCP33ai17: genuine postponement on future act 102 exits 0" "$mcp_ec" 0
 assert_json_field "MCP33ai18: future-family flags postponement" "$mcp_proj/.startup/law-registry.json" '.entries["future-family"].change.type' "postponement"
-assert_json_field "MCP33ai19: future-family updates expected_effective_date to 2027-06-01" "$mcp_proj/.startup/law-registry.json" '.entries["future-family"].expected_effective_date' "2027-06-01"
+assert_json_field "MCP33ai19: future-family updates expected_effective_date to 2999-06-01" "$mcp_proj/.startup/law-registry.json" '.entries["future-family"].expected_effective_date' "2999-06-01"
 assert_json_field "MCP33ai20: current-family remains unaffected" "$mcp_proj/.startup/law-registry.json" '.entries["current-family"].needs_review' "false"
 
 rm -f "$mcp_proj/.startup/laws/current-family.txt" "$mcp_proj/.startup/laws/future-family.txt"
