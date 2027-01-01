@@ -50,9 +50,9 @@ sources:
     show: "<command printing one body; id appended>"  # optional
     close: "<command closing or commenting; id appended>"  # optional
 models:
-  allow: [gpt-6.1-sol, grok-4.7, claude-sonnet-5-6, claude-opus-5-6]  # optional
+  allow: [gpt-6.2-sol, grok-4.7, claude-sonnet-5-6, claude-opus-5-6]  # optional
   deny: [claude-fable-5-2]  # optional
-  worker: "gpt-6.1-sol high"  # optional
+  worker: "gpt-6.2-sol high"  # optional
   reviewer: "grok-4.7 high"
   advise: "claude-opus-5-6 high"
   research: "claude-opus-5-6 high"
