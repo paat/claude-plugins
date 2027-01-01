@@ -54,7 +54,9 @@ jobs:
           cmp plugins/saas-startup-team/scripts/issue-file.sh plugins/saas-operations/scripts/issue-file.sh
 
       - name: Check shared provider helpers match (multi-model-orchestrator, tribunal-review)
-        run: cmp plugins/multi-model-orchestrator/scripts/lib-provider.sh plugins/tribunal-review/scripts/lib-provider.sh
+        run: |
+          cmp plugins/multi-model-orchestrator/scripts/lib-provider.sh plugins/tribunal-review/scripts/lib-provider.sh
+          cmp plugins/multi-model-orchestrator/scripts/lib-vibe-price.sh plugins/tribunal-review/scripts/lib-vibe-price.sh
 
       - name: Run plugin test suites
         env:

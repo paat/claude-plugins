@@ -82,7 +82,7 @@ assert_no_grep "skill has no hardcoded origin/main" "$SK" "origin/main"
 assert_no_grep "lib has no hardcoded origin/main" "scripts/lib-policy-gates.sh" "origin/main"
 
 echo "Context and large-diff guards:"
-assert_grep "AGENTS.md capped" "scripts/lib-prompt.sh" "head -c 4096"
+assert_grep "AGENTS.md capped" "scripts/lib-prompt.sh" 'head -c "$agents_cap"'
 assert_grep "reachability.md capped" "scripts/lib-prompt.sh" "head -c 8192"
 assert_no_grep "reviewer prompt has no DRY instruction" "scripts/lib-prompt.sh" "DRY: flag meaningful duplication"
 assert_grep "diff limit env" "scripts/lib-prompt.sh" "TRIBUNAL_DIFF_LIMIT_BYTES"

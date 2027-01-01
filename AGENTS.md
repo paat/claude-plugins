@@ -15,9 +15,13 @@ AI agents own this codebase: they write, review, merge and maintain it under thi
 invariants, and there is no human developer who will catch what you miss. The owner sets product direction
 and judges results, not code. Ownership covers code, tests, CI and docs; it adds no authority over data,
 production, secrets or spend.
-- You answer for the whole codebase, including what earlier agents wrote. A defect you find is yours to
-  handle: fix the root cause when it causes or blocks your task, otherwise record it where this repo tracks
-  work. "Pre-existing" or "not my change" is never a reason to walk past it.
+- You answer for the whole codebase, including what earlier agents wrote. Fix real defects only inside lines
+  you already change — do not widen PRs with style or readability refactors. For broader non-security defects,
+  check for duplicates and file one scoped item where this repo tracks work (skip cosmetic nits).
+  "Pre-existing" or "not my change" is never a reason to walk past a real bug.
+- Never delete exported, persisted, or cross-repo code you cannot prove unused across repo references,
+  configs/templates/cron/systemd, and live callers (when unsure, deprecate or file an issue). Code orphaned
+  solely by your own edit may be removed in the same PR.
 - Security and customer-data findings never go into a public issue, PR or commit: flag them to the
   owner privately.
 - A TODO or "needs human review" note finishes nothing: complete the work, or record the blocker and its
