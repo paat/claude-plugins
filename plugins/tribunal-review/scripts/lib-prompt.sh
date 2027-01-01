@@ -67,6 +67,16 @@ tribunal_context_block() {
   local repo_root="$1" out="$2"
   local agents_cap="${TRIBUNAL_AGENTS_MAX_BYTES:-16384}"
   local agents_size=0
+  case "$agents_cap" in
+    [1-9]*[!0-9]*|0*|-*|""|*[!0-9]*)
+      printf 'tribunal-review: invalid TRIBUNAL_AGENTS_MAX_BYTES=%q; defaulting to 16384\n' "$agents_cap" >&2
+      agents_cap=16384
+      ;;
+  esac
+  if [ "$agents_cap" -gt 65536 ]; then
+    printf 'tribunal-review: clamping TRIBUNAL_AGENTS_MAX_BYTES=%s to 65536\n' "$agents_cap" >&2
+    agents_cap=65536
+  fi
   : > "$out"
   if [ -f "$repo_root/AGENTS.md" ]; then
     agents_size="$(wc -c < "$repo_root/AGENTS.md" | tr -d ' ')"
@@ -75,7 +85,7 @@ tribunal_context_block() {
       head -c "$agents_cap" "$repo_root/AGENTS.md"
       printf '\n'
       if [ "$agents_size" -gt "$agents_cap" ]; then
-        printf '[TRUNCATED: showed first %s of %s bytes — read AGENTS.md directly for omitted sections]\n' "$agents_cap" "$agents_size"
+        printf '[TRUNCATED: showed first %s of %s bytes — omitted sections were not provided; read AGENTS.md directly if you have file access]\n' "$agents_cap" "$agents_size"
       fi
     } >> "$out"
   fi
