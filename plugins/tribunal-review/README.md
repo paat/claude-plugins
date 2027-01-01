@@ -330,6 +330,10 @@ Claude reviews always use the same transport: a bounded canonical prompt on stdi
 Vibe caps `TRIBUNAL_DIFF_LIMIT_BYTES` at 921600 bytes to fit the full prompt
 within 1 MiB. A shortened diff is marked as truncated.
 
+`TRIBUNAL_AGENTS_MAX_BYTES` controls how many bytes of `AGENTS.md` are embedded
+in the shared context block (default `16384`, positive decimal integer clamped
+at `65536`; invalid values warn on stderr and fall back to `16384`).
+
 ## License
 
 MIT
