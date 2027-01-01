@@ -116,13 +116,13 @@ STUB
   local unchanged=0 empty_unchanged=0 index=0
   printf '[]\n' > "$work/empty-list.json"
   local -a prompt_hashes=(
-    435d9db4262fb0177e550e10a8e3b21ba8d75af79e02c80f063f5520e9b88b9b
-    750c8df0ae647345ed7bba915ca12569f823277117d89ca40849773071b83c53
-    0fd868e847f20de4db47cd6e613744a11d4b56f1eea7b514bc796926ec5ec5c9
-    e5c0abfb7af130d6d5cb22fdf8834eeadf77e0831d672bc412042e08b6230158
-    46435a9f20d6985277e7873737fbf2298c70628f1920232891292f9acfc231d4
-    f6647f97a311d4c35f6d36b4e65db4ede4c903be0c339af635c8dcdc7a247fd7
-    4b78c74c4e65b70c0ec4dc20e4d894982782d13103cfd8b78b6c05b14343582d
+    e87ddf6a6b963145b9be634c4cceca0035fc86f6ece07349ad4af4195a38667b
+    917cb2de6a15382714faf4dbb19de8a5f556c25c117263b2f6d9d488547efd1b
+    61dbb80e073c34234b45533423b4f053c935b9bc987f5bdd9e3c16c723edbbfa
+    16df488516350da62b865d40ff9da881165fac6d1dc891ebd76cbb174de1aab9
+    10aee65698ff09b9518d8efefcf99866beab9286f4faabf351c6a261eed7f530
+    e5048f14d3146097808d6434aa7e21ed6beb8a62d7b4fe58ce7c011fd45d52c1
+    26dec67e20c318f93fe5ee0530a6f21ebbc7433132b4143e3f4510ef001eab34
   )
   for provider in codex gemini deepseek qwen grok muse claude; do
     env -u TRIBUNAL_PRIOR_REJECTIONS_FILE bash -c '. "$1"; tribunal_context_block "$2" "$3"; tribunal_review_prompt "$4" review.diff "$3" repo-walking' \

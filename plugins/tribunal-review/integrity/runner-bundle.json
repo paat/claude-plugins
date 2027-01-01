@@ -50,7 +50,7 @@
     },
     {
       "path": "scripts/lib-prompt.sh",
-      "sha256": "491cac45644263e5c6f538b30f4b63e5da3197bddc1a7c345c1fe5cab0f9d19f"
+      "sha256": "6f1bd49b90b3bfa3774211a2153d7e77a8e6ea7a3dcb8a7cc51c54d14011a8bd"
     },
     {
       "path": "scripts/lib-provider.sh",

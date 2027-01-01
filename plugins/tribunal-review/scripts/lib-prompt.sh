@@ -65,12 +65,18 @@ tribunal_take_diff_stat() {
 
 tribunal_context_block() {
   local repo_root="$1" out="$2"
+  local agents_cap="${TRIBUNAL_AGENTS_MAX_BYTES:-16384}"
+  local agents_size=0
   : > "$out"
   if [ -f "$repo_root/AGENTS.md" ]; then
+    agents_size="$(wc -c < "$repo_root/AGENTS.md" | tr -d ' ')"
     {
       printf '## Project Conventions (from AGENTS.md)\n'
-      head -c 4096 "$repo_root/AGENTS.md"
+      head -c "$agents_cap" "$repo_root/AGENTS.md"
       printf '\n'
+      if [ "$agents_size" -gt "$agents_cap" ]; then
+        printf '[TRUNCATED: showed first %s of %s bytes — read AGENTS.md directly for omitted sections]\n' "$agents_cap" "$agents_size"
+      fi
     } >> "$out"
   fi
   if [ -f "$repo_root/reachability.md" ]; then
@@ -188,6 +194,7 @@ Rules:
 - Only report actionable findings with confidence >= 0.7.
 - Critical/high findings must prove production reachability, material impact, and that the change caused or exposed the issue.
 - Watch for logic, security, performance, architecture, edge cases, testing gaps, silent failures, unawaited async, webhook/payment traps, and money-as-float.
+- Scrutinize any diff touching AGENTS.md, CI workflows, hooks, lint/test configs, or deleted/weakened test assertions or inline suppressions (skip, xfail, noqa, eslint-disable, @ts-ignore, || true): verify each change is justified and does not weaken an existing guard or hide a failing check.
 - Use exact file paths from diff headers and line numbers from the changed hunk.
 - In repo-walking mode, open only the files needed to verify a finding — do not scan the tree.
 - If context is insufficient, lower confidence or omit the finding.
