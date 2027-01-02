@@ -142,22 +142,39 @@ if [ "$cmd" = pr ]; then
         '. + [{id:$id,author_association:$assoc,body:$body}]' "$FIXTURE_STATE/comments.json" > "$tmp"
       mv "$tmp" "$FIXTURE_STATE/comments.json"
       printf '%s\n' "$((id + 1))" > "$FIXTURE_STATE/nextid"
-      printf '%s\n' '{"url":"https://github.com/example/fixture/pull/7#issuecomment-posted"}'
+      if [ "${FIXTURE_MUTATE_BASE_ON_POST:-}" = 1 ]; then
+        printf '%s' "$(python3 -c 'print("e"*40)')" > "$FIXTURE_STATE/base_override"
+      fi
+      jq -nc --arg url "https://github.com/example/fixture/pull/7#issuecomment-${id}" '{url:$url}'
       ;;
     *) printf 'unexpected pr subcommand %s\n' "$sub" >&2; exit 2 ;;
   esac
   exit 0
 fi
 if [ "$cmd" = api ]; then
+  method="GET"
   endpoint=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      -H|--header|--hostname|-X|--method|--jq) shift 2 ;;
+      -X|--method) method="${2:-GET}"; shift 2 ;;
+      -H|--header|--hostname|--jq) shift 2 ;;
       --paginate|--slurp) shift ;;
       *) endpoint="$1"; shift ;;
     esac
   done
   path="${endpoint%%\?*}"
+  if [ "$method" = DELETE ]; then
+    case "$path" in
+      repos/example/fixture/issues/comments/*)
+        del_id="${path##*/}"
+        tmp="$(mktemp)"
+        jq --argjson id "$del_id" 'map(select(.id != $id))' "$FIXTURE_STATE/comments.json" > "$tmp"
+        mv "$tmp" "$FIXTURE_STATE/comments.json"
+        printf '{}\n'
+        exit 0
+        ;;
+    esac
+  fi
   query=""
   case "$endpoint" in *\?*) query="${endpoint#*\?}" ;; esac
   page=1; per_page=100
@@ -597,6 +614,48 @@ PY
   else
     mg_bad "untrusted-author round comment reports author_association" "$(cat "$work/ensure.err")"
   fi
+
+  # T-001 (Round 2): untrusted OTT-REVIEW after a trusted NEEDS_WORK must NOT hide the blocker.
+  seed_comments \
+    OWNER "$(round_body mixed)" \
+    OWNER "$(printf 'OTT-REVIEW %s: NEEDS_WORK\n\nmaintainer block\n' "$head")" \
+    NONE "$(printf 'OTT-REVIEW %s: APPROVE\n\nuntrusted noise\n' "$head")"
+  expect_quiet_fail "untrusted OTT-REVIEW APPROVE cannot mask trusted NEEDS_WORK"
+  seed_comments \
+    OWNER "$(round_body mixed)" \
+    OWNER "$(printf 'OTT-REVIEW %s: NEEDS_WORK\n\nmaintainer block\n' "$head")" \
+    NONE "$(printf 'OTT-REVIEW %s: NEEDS_WORK\n\nuntrusted noise\n' "$head")"
+  expect_quiet_fail "untrusted OTT-REVIEW NEEDS_WORK cannot mask trusted NEEDS_WORK"
+  if [ "$(guard_value)" = False ]; then mg_ok "masked trusted NEEDS_WORK leaves the guard closed"; else mg_bad "masked trusted NEEDS_WORK leaves the guard closed"; fi
+
+  # T-002 (Round 2): if base drifts AFTER posting, read-back retracts the posted APPROVE and exits non-zero.
+  seed_comments OWNER "$(round_body mixed)"
+  rm -f "$state/base_override"
+  export FIXTURE_MUTATE_BASE_ON_POST=1
+  expect_quiet_fail "base drift after post retracts approval and fails"
+  unset FIXTURE_MUTATE_BASE_ON_POST
+  rm -f "$state/base_override"
+  if [ "$(guard_value)" = False ] && [ "$(comment_count)" -eq 1 ]; then
+    mg_ok "retracted approval leaves no stray OTT-REVIEW"
+  else
+    mg_bad "retracted approval leaves no stray OTT-REVIEW" "count=$(comment_count) guard=$(guard_value)"
+  fi
+
+  # T-004 (Round 2): >1000 comments fails closed even when page 1 has a clean round.
+  python3 - "$state/comments.json" "$head" <<'PY'
+import json, sys
+path, head = sys.argv[1], sys.argv[2]
+comments = [{"id": 1, "author_association": "OWNER", "body": (
+    f"<!-- tribunal-round:1 -->\n## Tribunal round 1 — APPROVE\n\n"
+    f"- **HEAD:** `{head}`\n- **Decision:** APPROVE\n"
+    f"- **Critical/high remaining:** 0\n- **Scope blockers remaining:** 0\n"
+)}]
+for i in range(2, 1002):
+    comments.append({"id": i, "author_association": "OWNER", "body": f"note {i}"})
+with open(path, "w") as f:
+    json.dump(comments, f)
+PY
+  expect_quiet_fail "truncated >1000-comment PR refuses even with clean round"
 
   unset FIXTURE_STATE FIXTURE_BASE FIXTURE_HEAD FIXTURE_BODY_FILE FIXTURE_CI
 }

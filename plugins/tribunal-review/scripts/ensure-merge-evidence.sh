@@ -171,6 +171,16 @@ evaluate_comments() {
             }
         ] | if length == 0 then null else .[0] end
       ),
+      newest_trusted_ott: (
+        [ reverse[]
+          | select(trusted)
+          | (if (.body | type) == "string" then .body else "" end) as $body
+          | select($body | test("\\AOTT-REVIEW " + $head + ": (APPROVE|NEEDS_WORK)(?:\\r?\\n|\\z)"))
+          | {
+              verdict: ($body | capture("\\AOTT-REVIEW " + $head + ": (?<verdict>APPROVE|NEEDS_WORK)(?:\\r?\\n|\\z)").verdict)
+            }
+        ] | if length == 0 then null else .[0] end
+      ),
       has_clean_tribunal: any(.[]; trusted and has_head
         and (body | contains("<!-- tribunal-round:") and test("\\bAPPROVE\\b") and (test("\\bNEEDS_WORK\\b") | not)))
     }' "$WORK/comments.json"
@@ -201,6 +211,8 @@ result() {
 }
 
 fetch_comments
+[ "$comments_complete" = true ] \
+  || die "PR exceeds gh-merge-guard's 1000-comment cap; refusing to evaluate truncated comment history"
 state="$(evaluate_comments)"
 round_num="$(jq -r '.round // empty' <<< "$state")"
 if [ -z "$round_num" ]; then
@@ -212,24 +224,24 @@ fi
 latest_round_approved \
   || die "latest trusted <!-- tribunal-round:$round_num --> comment for $HEAD_OID does not record APPROVE with zero blockers"
 
-# Never override a newer trusted OTT-REVIEW NEEDS_WORK with an older sealed proof.
-if jq -e '.newest_ott != null and .newest_ott.trusted == true and .newest_ott.verdict == "NEEDS_WORK"' <<< "$state" >/dev/null; then
-  die "refusing to override newest trusted OTT-REVIEW $HEAD_OID: NEEDS_WORK"
-fi
+# Never override a newest trusted OTT-REVIEW NEEDS_WORK with an older sealed proof,
+# even if an untrusted comment appears after it.
+no_trusted_needs_work() {
+  ! jq -e '.newest_trusted_ott != null and .newest_trusted_ott.verdict == "NEEDS_WORK"' <<< "$state" >/dev/null
+}
+no_trusted_needs_work \
+  || die "refusing to override newest trusted OTT-REVIEW $HEAD_OID: NEEDS_WORK"
 
 if ott_approved; then
   verify_sealed_proof
   result present none ott-review
   exit 0
 fi
-if jq -e '.has_clean_tribunal' <<< "$state" >/dev/null \
-  && { [ "$comments_complete" = false ] || jq -e '.newest_ott == null' <<< "$state" >/dev/null; }; then
+if jq -e '.has_clean_tribunal and .newest_ott == null' <<< "$state" >/dev/null; then
   verify_sealed_proof
   result present none tribunal-round
   exit 0
 fi
-[ "$comments_complete" = true ] \
-  || die "PR exceeds gh-merge-guard's 1000-comment cap; a new OTT-REVIEW comment would not be read"
 comment_count="$(jq -r '.comment_count' <<< "$state")"
 [ "$comment_count" -lt 999 ] \
   || die "PR has $comment_count comments; posting would hit gh-merge-guard's 1000-comment cap and fail read-back"
@@ -251,11 +263,38 @@ OTT-REVIEW ${HEAD_OID}: APPROVE
 - **Proof:** \`tribunal-proof/v1\` manifest=\`${EXPECTED_MANIFEST}\` proof=\`${EXPECTED_PROOF}\`
 EOF
 grep -q '<!-- tribunal-round:' "$WORK/body.md" && die "refusing to post a tribunal-round marker inside OTT-REVIEW"
-GH_HOST="$HOST" gh pr comment "$PR" --repo "$CANONICAL_REPO" --body-file "$WORK/body.md" >/dev/null \
+post_out="$(GH_HOST="$HOST" gh pr comment "$PR" --repo "$CANONICAL_REPO" --body-file "$WORK/body.md")" \
   || die "failed to post OTT-REVIEW comment"
+posted_id="$(printf '%s' "$post_out" | sed -nE 's/.*#issuecomment-([0-9]+).*/\1/p' | head -n 1)"
+
+retract_posted() {
+  if [[ "$posted_id" =~ ^[1-9][0-9]*$ ]]; then
+    GH_HOST="$HOST" gh api -X DELETE "repos/${CANONICAL_REPO}/issues/comments/${posted_id}" >/dev/null 2>&1 || true
+  fi
+}
 
 fetch_comments
+if [ "$comments_complete" != true ]; then
+  retract_posted
+  die "read-back exceeded gh-merge-guard's 1000-comment cap"
+fi
 state="$(evaluate_comments)"
-verify_sealed_proof
-ott_approved || die "read-back did not find trusted OTT-REVIEW $HEAD_OID: APPROVE (posting gh identity must have OWNER, MEMBER, or COLLABORATOR association)"
+round_num_after="$(jq -r '.round // empty' <<< "$state")"
+if [ -z "$round_num_after" ] || ! latest_round_approved; then
+  retract_posted
+  die "read-back saw a conflicting round comment for $HEAD_OID after posting"
+fi
+if ! no_trusted_needs_work; then
+  retract_posted
+  die "read-back saw a trusted OTT-REVIEW $HEAD_OID: NEEDS_WORK after posting"
+fi
+if ! "$SCRIPT_DIR/collect-review-evidence.sh" verify-proof --collection "$COLLECTION" \
+  --expected-manifest-sha256 "$EXPECTED_MANIFEST" --expected-proof-sha256 "$EXPECTED_PROOF" >/dev/null; then
+  retract_posted
+  die "sealed proof verification failed on read-back after posting"
+fi
+if ! ott_approved; then
+  retract_posted
+  die "read-back did not find trusted OTT-REVIEW $HEAD_OID: APPROVE (posting gh identity must have OWNER, MEMBER, or COLLABORATOR association)"
+fi
 result posted posted ott-review
