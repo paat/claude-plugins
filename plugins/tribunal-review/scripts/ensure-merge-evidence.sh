@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+# Ensure gh-merge-guard can see an approved tribunal round (fail-closed).
+#
+# Usage:
+#   ensure-merge-evidence.sh --repo owner/name --pr N --head <40-hex> --collection ABS_DIR \
+#     --expected-manifest-sha256 <64-hex> --expected-proof-sha256 <64-hex>
+#
+# gh-merge-guard rejects a <!-- tribunal-round:N --> comment that quotes a provider
+# NEEDS_WORK. Only when existing evidence is insufficient, and the sealed proof and CI
+# both pass, this posts a separate "OTT-REVIEW <head>: APPROVE" comment (no round
+# marker) and verifies it by read-back. Exit 0 = evidence present or posted,
+# 1 = refused, 2 = bad args.
+set -euo pipefail
+umask 077
+export LC_ALL=C NO_COLOR=1 CLICOLOR_FORCE=0 GH_FORCE_TTY= GH_PROMPT_DISABLED=1 GH_PAGER=cat PAGER=cat
+unset BASH_ENV ENV CDPATH GLOBIGNORE GH_REPO GITHUB_REPOSITORY
+for command_name in gh jq git sha256sum mktemp rm cat dirname basename tr pwd env bash printf; do
+  unset -f "$command_name" 2>/dev/null || true
+done
+unset command_name
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
+die() { printf 'ensure-merge-evidence: %s\n' "$*" >&2; exit 1; }
+usage() {
+  printf 'usage: ensure-merge-evidence.sh --repo owner/name --pr N --head <40-hex> --collection ABS_DIR --expected-manifest-sha256 <64-hex> --expected-proof-sha256 <64-hex>\n' >&2
+  exit 2
+}
+
+REPO='' PR='' HEAD_OID='' COLLECTION='' EXPECTED_MANIFEST='' EXPECTED_PROOF=''
+while [ "$#" -gt 0 ]; do
+  [ "$#" -ge 2 ] && [ -n "$2" ] || usage
+  case "$1" in
+    --repo) [ -z "$REPO" ] || usage; REPO="$2" ;;
+    --pr) [ -z "$PR" ] || usage; PR="$2" ;;
+    --head) [ -z "$HEAD_OID" ] || usage; HEAD_OID="$2" ;;
+    --collection) [ -z "$COLLECTION" ] || usage; COLLECTION="$2" ;;
+    --expected-manifest-sha256) [ -z "$EXPECTED_MANIFEST" ] || usage; EXPECTED_MANIFEST="$2" ;;
+    --expected-proof-sha256) [ -z "$EXPECTED_PROOF" ] || usage; EXPECTED_PROOF="$2" ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+
+[[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$REPO" != *..* ]] || usage
+[[ "$PR" =~ ^[1-9][0-9]*$ ]] || usage
+[[ "$HEAD_OID" =~ ^[0-9a-f]{40}$ ]] || usage
+[[ "$COLLECTION" == /* ]] && [ -d "$COLLECTION" ] && [ ! -L "$COLLECTION" ] || usage
+[[ "$EXPECTED_MANIFEST" =~ ^[0-9a-f]{64}$ && "$EXPECTED_PROOF" =~ ^[0-9a-f]{64}$ ]] || usage
+
+for tool in gh jq sha256sum; do
+  command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
+done
+
+WORK=''
+cleanup() { [ -z "$WORK" ] || rm -rf -- "$WORK"; }
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+WORK="$(mktemp -d)"
+
+# Step 1: sealed proof and live PR/worktree binding.
+"$SCRIPT_DIR/collect-review-evidence.sh" verify-proof --collection "$COLLECTION" \
+  --expected-manifest-sha256 "$EXPECTED_MANIFEST" --expected-proof-sha256 "$EXPECTED_PROOF" >/dev/null \
+  || die "sealed proof verification failed"
+
+MANIFEST="$COLLECTION/manifest.json"
+PROOF="$COLLECTION/proof.json"
+ARBITRATION="$COLLECTION/arbitration.json"
+jq -ne --arg repo "$REPO" --argjson pr "$PR" --arg head "$HEAD_OID" \
+  --slurpfile m "$MANIFEST" --slurpfile p "$PROOF" --slurpfile a "$ARBITRATION" '
+  $m[0] as $m | $p[0] as $p | $a[0] as $a
+  | ($m.repository.name_with_owner | ascii_downcase) == ($repo | ascii_downcase)
+    and $p.pull_request.number == $pr and $m.pull_request.number == $pr
+    and $p.pull_request.head_oid == $head and $m.pull_request.head_oid == $head
+    and $p.arbitration.decision == "APPROVE" and $a.tribunal_verdict.decision == "APPROVE"
+    and $p.arbitration.critical_count == 0 and $p.arbitration.high_count == 0
+    and ([$a.scope_findings[] | select(.disposition == "must-remove-before-merge")] | length) == 0
+    and ([$m.providers[] | select(.status == "ok")] | length)
+        >= ([($m.panel_policy.min_ok_legs // 2), 2] | max)
+' >/dev/null || die "proof does not approve this repository, PR, and head with quorum"
+
+HOST="$(jq -er .repository.host "$MANIFEST")"
+CANONICAL_REPO="$(jq -er .repository.name_with_owner "$MANIFEST")"
+BASE_REF="$(jq -er .pull_request.base_ref "$MANIFEST")"
+CONFIDENCE="$(jq -er .arbitration.confidence "$PROOF")"
+
+# Provider text is untrusted: keep it on one line and unable to form a marker.
+provider_summary=''
+while IFS=$'\t' read -r name status; do
+  case "$name" in codex|gemini|deepseek|qwen|grok|muse|claude|vibe) ;; *) die "unknown provider in manifest" ;; esac
+  if [ "$status" = ok ]; then
+    entry="$(jq -er --arg name "$name" '
+      def clean: tostring | gsub("[^A-Za-z0-9._:/ -]"; "");
+      "\($name) (\(.model // "unknown" | clean)): ok (\(.summary.verdict // "unknown" | clean))"
+    ' "$COLLECTION/providers/$name.json")"
+  else
+    entry="$name: failed"
+  fi
+  provider_summary="${provider_summary:+$provider_summary; }$entry"
+done < <(jq -r '.providers[] | select(.status != "disabled") | [.provider, .status] | @tsv' "$MANIFEST")
+
+# Step 2: CI must be cleared on the exact head.
+ci_ec=0
+GH_HOST="$HOST" "$SCRIPT_DIR/required-checks.sh" --repo "$CANONICAL_REPO" --sha "$HEAD_OID" \
+  --base "$BASE_REF" > "$WORK/ci.json" || ci_ec=$?
+if [ "$ci_ec" -eq 0 ] && jq -se --arg head "$HEAD_OID" \
+  'length == 1 and (.[0] | .sha == $head and .ok == true)' "$WORK/ci.json" >/dev/null; then
+  ci_status=green
+  ci_summary="$(jq -r '[.checks[] | "\(.name)=\(if .conclusion == "" then .status else .conclusion end)"
+    | gsub("[<>`\r\n]"; " ")] | join(", ")' "$WORK/ci.json")"
+elif [ "$ci_ec" -eq 1 ] && jq -se --arg head "$HEAD_OID" \
+  'length == 1 and (.[0] | .sha == $head and .ok == false and .ci == "none" and .reason == "no CI configured")' \
+  "$WORK/ci.json" >/dev/null; then
+  ci_status=none
+  ci_summary="no CI configured"
+else
+  die "CI is not cleared on $HEAD_OID (required-checks exit $ci_ec)"
+fi
+
+# Step 3: same pagination as gh-merge-guard (100 per page, at most 10 pages).
+fetch_comments() {
+  local page
+  comments_complete=false
+  : > "$WORK/pages.json"
+  for page in 1 2 3 4 5 6 7 8 9 10; do
+    GH_HOST="$HOST" gh api "repos/${CANONICAL_REPO}/issues/${PR}/comments?per_page=100&page=${page}" \
+      > "$WORK/page.json" || die "cannot fetch PR comments"
+    jq -se 'length == 1 and (.[0] | type == "array" and all(.[]; type == "object"))' \
+      "$WORK/page.json" >/dev/null || die "invalid PR comments response"
+    cat "$WORK/page.json" >> "$WORK/pages.json"
+    if jq -e 'length < 100' "$WORK/page.json" >/dev/null; then
+      comments_complete=true
+      break
+    fi
+  done
+  jq -s 'add' "$WORK/pages.json" > "$WORK/comments.json"
+}
+
+# Step 4: evaluate the audit trail and the evidence gh-merge-guard would accept.
+# \A and \z, not ^ and $: jq anchors are multiline.
+evaluate_comments() {
+  jq -c --arg head "$HEAD_OID" '
+    def trusted: (.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR");
+    def body: .body | if type == "string" then . else "" end;
+    def has_head: body | test("(?<![0-9a-fA-F])" + $head + "(?![0-9a-fA-F])");
+    {
+      round: (
+        [ .[] | select(trusted and has_head)
+          | body | [match("<!-- tribunal-round:([0-9]+) -->"; "g").captures[0].string | tonumber][]
+        ] | if length == 0 then null else max end
+      ),
+      newest_ott: (
+        [ reverse[]
+          | . as $c
+          | (if (.body | type) == "string" then .body else "" end) as $body
+          | select($body | test("\\AOTT-REVIEW " + $head + ": (APPROVE|NEEDS_WORK)(?:\\r?\\n|\\z)"))
+          | {
+              verdict: ($body | capture("\\AOTT-REVIEW " + $head + ": (?<verdict>APPROVE|NEEDS_WORK)(?:\\r?\\n|\\z)").verdict),
+              trusted: ($c | trusted)
+            }
+        ] | if length == 0 then null else .[0] end
+      ),
+      has_clean_tribunal: any(.[]; trusted and has_head
+        and (body | contains("<!-- tribunal-round:") and test("\\bAPPROVE\\b") and (test("\\bNEEDS_WORK\\b") | not)))
+    }' "$WORK/comments.json"
+}
+
+ott_approved() {
+  [ "$comments_complete" = true ] \
+    && jq -e '.newest_ott != null and .newest_ott.verdict == "APPROVE" and .newest_ott.trusted == true' \
+      <<< "$state" >/dev/null
+}
+
+result() {
+  jq -nc --arg status "$1" --arg action "$2" --arg evidence "$3" --arg repo "$CANONICAL_REPO" \
+    --argjson pr "$PR" --arg head "$HEAD_OID" --argjson round "$round_num" --arg ci_status "$ci_status" \
+    --arg manifest "$EXPECTED_MANIFEST" --arg proof "$EXPECTED_PROOF" \
+    '{status:$status,action:$action,evidence:$evidence,repo:$repo,pr:$pr,head:$head,round:$round,
+      ci_status:$ci_status,manifest_sha256:$manifest,proof_sha256:$proof}'
+}
+
+fetch_comments
+state="$(evaluate_comments)"
+round_num="$(jq -r '.round // empty' <<< "$state")"
+[ -n "$round_num" ] \
+  || die "no trusted <!-- tribunal-round:N --> comment for $HEAD_OID; post the numbered round comment first (never replace that audit trail)"
+
+if ott_approved; then
+  result present none ott-review
+  exit 0
+fi
+if jq -e '.has_clean_tribunal' <<< "$state" >/dev/null \
+  && { [ "$comments_complete" = false ] || jq -e '.newest_ott == null' <<< "$state" >/dev/null; }; then
+  result present none tribunal-round
+  exit 0
+fi
+[ "$comments_complete" = true ] \
+  || die "PR exceeds gh-merge-guard's 1000-comment cap; a new OTT-REVIEW comment would not be read"
+
+# Step 5: re-check the live PR, post, and read back.
+check_live_pr() {
+  GH_HOST="$HOST" gh pr view "$PR" --repo "$CANONICAL_REPO" --json state,headRefOid > "$WORK/pr.json" \
+    || die "cannot read live PR"
+  jq -e --arg head "$HEAD_OID" '.state == "OPEN" and .headRefOid == $head' "$WORK/pr.json" >/dev/null \
+    || die "PR is not open at $HEAD_OID"
+}
+
+check_live_pr
+cat > "$WORK/body.md" <<EOF
+OTT-REVIEW ${HEAD_OID}: APPROVE
+
+- **PR:** #${PR}
+- **HEAD:** \`${HEAD_OID}\`
+- **Round:** ${round_num}
+- **Decision:** APPROVE
+- **Confidence:** ${CONFIDENCE}
+- **Critical/high remaining:** 0
+- **Scope blockers remaining:** 0
+- **Providers:** ${provider_summary}
+- **CI:** ${ci_summary}
+- **Proof:** \`tribunal-proof/v1\` manifest=\`${EXPECTED_MANIFEST}\` proof=\`${EXPECTED_PROOF}\`
+EOF
+grep -q '<!-- tribunal-round:' "$WORK/body.md" && die "refusing to post a tribunal-round marker inside OTT-REVIEW"
+GH_HOST="$HOST" gh pr comment "$PR" --repo "$CANONICAL_REPO" --body-file "$WORK/body.md" >/dev/null \
+  || die "failed to post OTT-REVIEW comment"
+
+fetch_comments
+state="$(evaluate_comments)"
+check_live_pr
+ott_approved || die "read-back did not find the posted OTT-REVIEW $HEAD_OID: APPROVE"
+result posted posted ott-review

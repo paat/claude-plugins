@@ -21,7 +21,7 @@ Flow: Resolve open PR → `tribunal-loop` on PR HEAD → valid quorum? (no → r
 
 ### Round number (resume-safe)
 
-Never hardcode round 1 on a PR with prior comments. Before each round, derive `PRIOR_MAX` from existing `<!-- tribunal-round:N -->` markers across all PR comments and `RESTRUCTURE_COUNT` from `<!-- tribunal-restructure:K -->` in the PR body (`references/loop-playbook.md`), and set `ROUND=$((PRIOR_MAX + 1))`. Reject duplicate `(round, HEAD)` posts. Round counts are **cumulative on the PR**, not per session. Every post-Round-5 review round must use its real sequential marker (`<!-- tribunal-round:6 -->`, `<!-- tribunal-round:7 -->`, …) and full tribunal quorum — never rename a round (e.g. "final exact-head check", "rebind round") or downgrade to a single-model review to evade counting. Resuming after a clean round whose `HEAD` is unchanged and CI was pending re-runs `required-checks.sh` only — do **not** re-invoke `tribunal-loop` (only push + re-run `tribunal-loop` if `HEAD` changed). Once `required-checks.sh` settles on that unchanged `HEAD`, update the `CI:` line in place on that existing numbered comment (preserving the round marker and verdict) before declaring **DONE**. On resume at `PRIOR_MAX >= 5`:
+Never hardcode round 1 on a PR with prior comments. Before each round, derive `PRIOR_MAX` from existing `<!-- tribunal-round:N -->` markers across all PR comments and `RESTRUCTURE_COUNT` from `<!-- tribunal-restructure:K -->` in the PR body (`references/loop-playbook.md`), and set `ROUND=$((PRIOR_MAX + 1))`. Reject duplicate `(round, HEAD)` posts. Round counts are **cumulative on the PR**, not per session. Every post-Round-5 review round must use its real sequential marker (`<!-- tribunal-round:6 -->`, `<!-- tribunal-round:7 -->`, …) and full tribunal quorum — never rename a round (e.g. "final exact-head check", "rebind round") or downgrade to a single-model review to evade counting. Resuming after a clean round whose `HEAD` is unchanged and CI was pending re-runs `required-checks.sh` only — do **not** re-invoke `tribunal-loop` (only push + re-run `tribunal-loop` if `HEAD` changed). Once `required-checks.sh` settles on that unchanged `HEAD`, update the `CI:` line in place on that existing numbered comment (preserving the round marker and verdict), then run `scripts/ensure-merge-evidence.sh` before declaring **DONE**. On resume at `PRIOR_MAX >= 5`:
 - Recorded **Path B** (even if the stalled PR is already closed): finish the recorded restructure with no further patch or review round.
 - Recorded **Path A** on the current `PR_HEAD`: finish and push that recorded fix before starting `ROUND`; on a new pushed `HEAD`, run `ROUND` (capped at R7).
 - Clean round `>= 5` whose `HEAD` changed from a CI fix or base merge: run full-quorum revalidation `ROUND` (exempt from the R7 cap); any new blocking finding goes straight to **Path B**.
@@ -40,7 +40,7 @@ After each `tribunal-loop` (including the final close):
 1. **Triage** findings (verify; decide fix-in-PR / follow-up / reject; file follow-ups and record rejects).
 2. **Post and verify** the round PR comment for `(ROUND, LOCAL_HEAD)` **before** applying code fixes for that verdict (use `will-fix` for uncommitted fixes; never reverse to fix-before-comment). Use `references/round-comment.md` (`<!-- tribunal-round:N -->`, `gh pr comment --body-file`), including `CI:`, `Scope blockers remaining:`, and (at R5+) `Recovery path:` inside this **original** numbered comment.
 3. If any blocking finding (verified `critical`/`high` or `must-remove-before-merge` scope finding) remains: route through the round gate before any edit — **clean-round revalidation** or **R7+**: run **Path B** without pushing another patch; **R1–R4**: apply fixes + tests, **push**, re-check `LOCAL_HEAD == PR_HEAD`, run next round; **R5–R6**: follow **Path A** (fix, push, run next round) only if recorded in Step 2, else run **Path B** without pushing another patch.
-4. If zero blocking findings (with valid quorum): run CI-proven green on `LOCAL_HEAD` below; stop at **DONE — ready to merge / hand off** only when it passes (keep a cleared PR open while pending CI finishes).
+4. If zero blocking findings (with valid quorum): run CI-proven green on `LOCAL_HEAD` below; stop at **DONE — ready to merge / hand off** only when it passes and `scripts/ensure-merge-evidence.sh` accepts that sealed `LOCAL_HEAD` (keep a cleared PR open while pending CI finishes).
 
 ### CI-proven green (refuse-to-merge)
 
@@ -53,8 +53,7 @@ CI_EC=0; PR_BASE="$(printf '%s' "$PR_JSON" | jq -er .baseRefName)"
 CI_JSON="$(bash "${PLUGIN_ROOT}/scripts/required-checks.sh" --repo "$OWNER_REPO" --sha "$LOCAL_HEAD" --base "$PR_BASE")" || CI_EC=$?
 ```
 Repos using external CI check apps that post later must configure required checks (`ci="none"` cannot see unposted checks).
-- Exit 0 (`ok=true`): proceed to **DONE — ready to merge / hand off**.
-- Exit 1 ONLY when `ok=false`, `ci="none"`, and `reason="no CI configured"`: copy **no CI configured** verbatim into the **CI:** line, include full `CI_JSON`, and post/verify the comment for `LOCAL_HEAD` before allowing merge (records absent CI, not green).
+- Exit 0 (`ok=true`), or exit 1 only when `ok=false`, `ci="none"`, and `reason="no CI configured"`: record the **CI:** line (copy **no CI configured** verbatim and include full `CI_JSON` when `ci="none"`), then run `scripts/ensure-merge-evidence.sh` on `LOCAL_HEAD` with the verified collection and manifest/proof digests before **DONE — ready to merge / hand off**. It never posts `OTT-REVIEW` for blocking verdicts, missing quorum/proof, pending/failed CI, or a changed head.
 - Any other non-zero exit or `ok=false` (missing/pending/failed checks or unreadable requirements): **refuse to merge**; record full `CI_JSON` and **CI:** summary in the round PR comment and stop.
 
 ## Per-Finding Triage
@@ -93,4 +92,4 @@ Closes on **zero `critical` and zero `high`** on the latest diff (with valid quo
 
 ## Related
 
-`tribunal-loop` | `scripts/required-checks.sh` | `references/loop-playbook.md` | `references/round-comment.md` | `references/follow-up-issue.md` | `superpowers:receiving-code-review`
+`tribunal-loop` | `scripts/required-checks.sh` | `scripts/ensure-merge-evidence.sh` | `references/loop-playbook.md` | `references/round-comment.md` | `references/follow-up-issue.md` | `superpowers:receiving-code-review`
