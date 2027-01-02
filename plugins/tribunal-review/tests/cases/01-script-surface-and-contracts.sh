@@ -30,7 +30,8 @@ for script in \
   scripts/collector-proof.sh \
   scripts/check-runner-bundle.sh \
   scripts/generate-runner-bundle.sh \
-  scripts/required-checks.sh
+  scripts/required-checks.sh \
+  scripts/ensure-merge-evidence.sh
 do
   assert_file "$script exists" "$script"
   assert_executable "$script executable" "$script"
@@ -236,6 +237,10 @@ assert_grep "round comment uses will-fix before commits" "skills/closing-tribuna
 assert_grep "round comment template has CI line" "skills/closing-tribunal-loop/references/round-comment.md" 'CI:'
 assert_grep "round comment CI line cites required-checks" "skills/closing-tribunal-loop/references/round-comment.md" 'required-checks.sh'
 assert_grep "closing skill references required-checks script" "$CL" "scripts/required-checks.sh"
+assert_grep "closing skill references ensure-merge-evidence" "$CL" "scripts/ensure-merge-evidence.sh"
+assert_grep "round comment references ensure-merge-evidence" "skills/closing-tribunal-loop/references/round-comment.md" "scripts/ensure-merge-evidence.sh"
+assert_grep "playbook references ensure-merge-evidence" "skills/closing-tribunal-loop/references/loop-playbook.md" "scripts/ensure-merge-evidence.sh"
+assert_grep "README references ensure-merge-evidence" "README.md" "scripts/ensure-merge-evidence.sh"
 assert_grep "closing skill refuses merge on CI failure" "$CL" "refuse to merge"
 assert_grep "closing skill runs required-checks before DONE" "$CL" "required-checks.sh on LOCAL_HEAD"
 assert_grep "closing skill captures CI exit under set -e" "$CL" '|| CI_EC=$?'

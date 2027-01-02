@@ -10,7 +10,7 @@ round are decided. Use the stable HTML marker so rounds are greppable.
 - **PR:** #<number>
 - **HEAD:** `<full sha>`
 - **CI:** <name=conclusion (or status if conclusion is empty, including missing), … from `scripts/required-checks.sh` JSON for this HEAD; include ok; for ci="none", copy "no CI configured" verbatim and include the full JSON>
-- **Decision:** …
+- **Decision:** <APPROVE|NEEDS_WORK|BLOCK> (no trailing text)
 - **Confidence:** …
 - **Critical/high remaining:** <count>
 - **Scope blockers remaining:** <count>
@@ -67,3 +67,7 @@ Failed-quorum retries use an unnumbered `<!-- tribunal-quorum-failure -->` note
 containing that exact `HEAD` so `PRIOR_MAX` never advances (max 2 retries per `HEAD`, 3 total attempts; count notes for that `HEAD` after the latest `<!-- tribunal-quorum-reset -->` matching it — posted only once the recorded missing-evidence blocker is verified resolved — and escalate at 3; do not launch a 4th attempt).
 Legacy blocked R5+ comments missing `Recovery path:` are backfilled in place: fetch that comment's `.id` and full `.body`, then `gh api -X PATCH repos/${OWNER_REPO}/issues/comments/<comment_id>` preserving full original body (round marker, `HEAD`, dispositions, and `CI:`) and only inserting or updating `Recovery path:`.
 Once pending CI settles on an unchanged `HEAD`, update the `CI:` line in place on that existing numbered comment before **DONE** (preserve the round marker and verdict).
+
+## Merge-guard compatibility
+
+Keep each provider verdict, including `NEEDS_WORK` on medium/low findings, in the numbered `<!-- tribunal-round:N -->` comment. When zero critical, high, and scope blockers remain, finalize the arbitration as `APPROVE` (keeping `NEEDS_WORK` for blocking rounds). `gh-merge-guard` disqualifies any such comment that contains `NEEDS_WORK`. Persist the collection directory and manifest/proof digests across CI waits. After `scripts/required-checks.sh` passes (`ok=true` or recorded `ci="none"`), and on resume once pending CI settles, run `scripts/ensure-merge-evidence.sh --repo OWNER/NAME --pr N --head SHA --collection DIR --expected-manifest-sha256 SHA256 --expected-proof-sha256 SHA256`. It verifies the sealed proof and CI first, refuses to override a newer trusted `OTT-REVIEW <HEAD>: NEEDS_WORK` or a later blocking round comment, then checks existing PR comments: it skips posting on a clean round or a repeated call and posts a separate `OTT-REVIEW <HEAD>: APPROVE` record (no round marker) only when the guard still needs one, re-verifying the live binding and read-back. The posting `gh` identity must have `OWNER`, `MEMBER`, or `COLLABORATOR` association.

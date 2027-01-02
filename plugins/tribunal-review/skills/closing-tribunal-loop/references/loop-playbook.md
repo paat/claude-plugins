@@ -9,7 +9,7 @@ Reference guide for `closing-tribunal-loop` when checking applicability, PR/roun
 - Made a code change in response to a tribunal finding (any change → re-run required).
 - About to mark the PR ready / merge / hand off, without re-running tribunal since the last commit.
 - Resuming an unfinished **Path B** on a closed stalled PR. Finish that restructure. Do not skip it and do not open a new PR first.
-- Re-running `required-checks.sh` on a clean round with pending CI and an unchanged `HEAD`. This is a valid use. Do not skip it and do not open a new PR first.
+- Re-running `required-checks.sh` on a clean round with pending CI and an unchanged `HEAD`, then `scripts/ensure-merge-evidence.sh` once those checks pass. This is a valid use. Do not skip it and do not open a new PR first.
 
 **Don't use when:**
 - There is no open PR for the current branch, except the two resumes above (unfinished Path B on a closed stalled PR, or `required-checks.sh` on a clean round with pending CI). Otherwise open one first.
@@ -34,6 +34,7 @@ digraph close_tribunal {
     "Closed with proof (no replacement)" [shape=doublecircle];
     "Escalate blocker" [shape=doublecircle];
     "required-checks.sh on LOCAL_HEAD" [shape=diamond];
+    "ensure-merge-evidence.sh" [shape=box];
     "DONE — ready to merge / hand off" [shape=doublecircle];
     "Refuse merge; record CI JSON" [shape=box];
 
@@ -54,7 +55,8 @@ digraph close_tribunal {
     "Execute Path B restructure" -> "Closed with proof (no replacement)" [label="already solved on default"];
     "Execute Path B restructure" -> "Resolve open PR" [label="split / simplify / descope (K+1 <= 2)"];
     "Execute Path B restructure" -> "Escalate blocker" [label="K >= 2 or human-only gate"];
-    "required-checks.sh on LOCAL_HEAD" -> "DONE — ready to merge / hand off" [label="ok=true or recorded ci=none"];
+    "required-checks.sh on LOCAL_HEAD" -> "ensure-merge-evidence.sh" [label="ok=true or recorded ci=none"];
+    "ensure-merge-evidence.sh" -> "DONE — ready to merge / hand off" [label="evidence posted or already present"];
     "required-checks.sh on LOCAL_HEAD" -> "Refuse merge; record CI JSON" [label="all other failures"];
 }
 ```
@@ -89,7 +91,7 @@ if grep -Eq '^[[:space:]]*(-[[:space:]]*)?(\*\*)?Recovery path:(\*\*)?[[:space:]
   echo "Recorded Path B (RESTRUCTURE_COUNT=${RESTRUCTURE_COUNT}) — finish restructure without git push or a new round" >&2
 fi
 if [ "$RESUME_ACTION" = "review" ]; then
-  # This git push / ROUND path applies only when a review round or fix push is needed. On resume after a clean round whose HEAD is unchanged and CI was pending, run required-checks.sh only and skip git push and tribunal-loop.
+  # This git push / ROUND path applies only when a review round or fix push is needed. On resume after a clean round whose HEAD is unchanged and CI was pending, run required-checks.sh only and skip git push and tribunal-loop unless the retained proof no longer verifies. Once those checks pass, run scripts/ensure-merge-evidence.sh before DONE — ready to merge / hand off.
   [ "$PR_STATE" = "OPEN" ] || { echo "PR #${PR_NUMBER} is ${PR_STATE} (expected OPEN)" >&2; exit 1; }
   git push
   PR_JSON="$(gh pr view "$PR_URL" --json number,url,headRefOid,baseRefName,headRefName,state)" || { echo "Failed to fetch PR" >&2; exit 1; }
@@ -111,7 +113,7 @@ Do **not** stop and wait for the owner just because `ROUND == 5`. A **blocking f
 | Signal | Action |
 |---|---|
 | Quorum failed (`< min_ok_legs`) | Retry `tribunal-loop` on the **same `HEAD`** (max 2 retries per HEAD; 3 total attempts). Each failure is an unnumbered `<!-- tribunal-quorum-failure -->` note containing that exact `HEAD`. Count those notes for a `HEAD` after the latest `<!-- tribunal-quorum-reset -->` matching that `HEAD` (posted only once the recorded missing-evidence blocker is verified resolved, so a resolved provider outage unblocks the same `HEAD` and keeps the 3-attempt cap). After logging, retry while that count for the `HEAD` is `<= 2`; once the count reaches `3`, escalate with the missing-evidence unblock condition. Never push or trigger Path B |
-| Zero blocking findings with valid quorum (even if a provider returned `NEEDS_WORK` on `medium`/`low`) | **Close immediately** — when `HEAD` is unchanged and CI was pending, re-run `required-checks.sh` only (do not re-invoke `tribunal-loop`; push + re-run `tribunal-loop` only if `HEAD` changed), keep PR open if CI is pending, YAGNI-triage medium/low in the closing PR comment, never open another round |
+| Zero blocking findings with valid quorum (even if a provider returned `NEEDS_WORK` on `medium`/`low`) | **Close immediately** — when `HEAD` is unchanged and CI was pending, re-run `required-checks.sh` only (do not re-invoke `tribunal-loop` unless `HEAD` changed or the retained proof no longer verifies — lost collection or base/body drift triggers a full-quorum revalidation in the next numbered round), then `scripts/ensure-merge-evidence.sh` once checks pass, keep PR open if CI is pending, YAGNI-triage medium/low in the closing PR comment, never open another round |
 | Round 5 or 6 with blocking findings meeting **Path A** in `SKILL.md` | **Path A** — record `Path A` and current `HEAD` in the round comment, then fix/push/run next round (on resume with unchanged `HEAD`, finish the fix before consuming another round) |
 | Round 5 or 6 with blocking findings failing **Path A** | **Path B — Autonomous restructure** (choose option before closing the PR; never push another patch onto the stalled diff) |
 | Round 7+ finished with blocking findings still remaining (`PRIOR_MAX >= 7`) | **Path B — Autonomous restructure** (never grind into Round 8+; if Round 7 cleared all blockers, wait for CI instead) |
@@ -137,6 +139,7 @@ Do **not** stop and wait for the owner just because `ROUND == 5`. A **blocking f
 - **One-line follow-up issues** — use `references/follow-up-issue.md`.
 - **Stale verdict** — only the arbiter result on current HEAD counts, after its round comment is posted.
 - **Merging without CI-proven green** — never skip `scripts/required-checks.sh` on `LOCAL_HEAD`; only the recorded `ci="none"` exception permits a non-zero exit.
+- **Hand-off while the round comment quotes `NEEDS_WORK`** — after `required-checks.sh` passes, run `scripts/ensure-merge-evidence.sh` so `gh-merge-guard` can see a separate approval.
 - **Looping on `medium`/`low` findings** — valid quorum with zero `critical`/`high` and zero `must-remove-before-merge` scope findings closes the loop; never run another round because one provider emitted `NEEDS_WORK` on mediums.
 - **Grinding a PR into Round 8+** — past Round 7, close and split/simplify/descope autonomously rather than layering patches onto a non-converging diff.
 - **Round-counter evasion** — never rename Round 6 as an unnumbered or single-model check, and never open a replacement PR with the same unsplit diff/design to reset `PRIOR_MAX`.

@@ -103,7 +103,7 @@ Regenerate it after an intentional runner change with
 `finalize` is crash-idempotent: an identical retry returns the retained proof,
 while a different arbitration for that collection is rejected.
 
-When the verdict comes back `NEEDS_WORK` or `BLOCK`, the `closing-tribunal-loop` skill guides the iterative close-out: per-finding triage (fix-in-PR vs file-follow-up vs reject), committing fixes one finding at a time, and re-running the tribunal until the arbiter returns a verdict with **zero critical and high findings** on the latest diff (see Convergence governor below). **Close-out is PR-only** — an open GitHub PR is required, and **each round is documented as a PR comment** (`<!-- tribunal-round:N -->` marker, verdict, dispositions, HEAD sha).
+When the verdict comes back `NEEDS_WORK` or `BLOCK`, the `closing-tribunal-loop` skill guides the iterative close-out: per-finding triage (fix-in-PR vs file-follow-up vs reject), committing fixes one finding at a time, and re-running the tribunal until the arbiter returns a verdict with **zero critical and high findings** on the latest diff (see Convergence governor below). **Close-out is PR-only** — an open GitHub PR is required, and **each round is documented as a PR comment** (`<!-- tribunal-round:N -->` marker, verdict, dispositions, HEAD sha). Close-out runs `scripts/required-checks.sh` on that head before hand-off. When the numbered comment must keep a provider `NEEDS_WORK` on medium/low findings, `scripts/ensure-merge-evidence.sh` posts a separate merge-guard `OTT-REVIEW` approval after that CI gate passes.
 
 ## Convergence governor
 
