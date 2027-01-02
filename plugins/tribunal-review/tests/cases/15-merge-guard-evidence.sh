@@ -154,18 +154,60 @@ fi
 if [ "$cmd" = api ]; then
   method="GET"
   endpoint=""
+  body_file=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       -X|--method) method="${2:-GET}"; shift 2 ;;
+      -F|--field)
+        fv="${2:-}"; shift 2
+        case "$fv" in body=@*) body_file="${fv#body=@}" ;; esac
+        ;;
       -H|--header|--hostname|--jq) shift 2 ;;
       --paginate|--slurp) shift ;;
       *) endpoint="$1"; shift ;;
     esac
   done
   path="${endpoint%%\?*}"
+  if [ "$method" = POST ]; then
+    case "$path" in
+      repos/example/fixture/issues/*/comments)
+        [ -n "$body_file" ] && [ -f "$body_file" ] || { printf 'missing POST body file\n' >&2; exit 2; }
+        id="$(cat "$FIXTURE_STATE/nextid")"
+        if [ "${FIXTURE_DROP_COMMENT:-}" = 1 ]; then
+          printf '%s\n' "$((id + 1))" > "$FIXTURE_STATE/nextid"
+          jq -nc --argjson id "$id" --arg url "https://github.com/example/fixture/pull/7#issuecomment-${id}" '{id:$id,html_url:$url}'
+          exit 0
+        fi
+        if [ "${FIXTURE_INJECT_BLOCK_ON_POST:-}" = 1 ]; then
+          tmp="$(mktemp)"
+          jq --argjson id "$id" --arg body "$(printf 'OTT-REVIEW %s: NEEDS_WORK\n\nconcurrent maintainer block\n' "$FIXTURE_HEAD")" \
+            '. + [{id:$id,author_association:"OWNER",body:$body}]' "$FIXTURE_STATE/comments.json" > "$tmp"
+          mv "$tmp" "$FIXTURE_STATE/comments.json"
+          id="$((id + 1))"
+        fi
+        tmp="$(mktemp)"
+        jq --argjson id "$id" --rawfile body "$body_file" --arg assoc "${FIXTURE_POST_AUTHOR:-OWNER}" \
+          '. + [{id:$id,author_association:$assoc,body:$body}]' "$FIXTURE_STATE/comments.json" > "$tmp"
+        mv "$tmp" "$FIXTURE_STATE/comments.json"
+        printf '%s\n' "$((id + 1))" > "$FIXTURE_STATE/nextid"
+        if [ "${FIXTURE_MUTATE_BASE_ON_POST:-}" = 1 ]; then
+          printf '%s' "$(python3 -c 'print("e"*40)')" > "$FIXTURE_STATE/base_override"
+        fi
+        if [ "${FIXTURE_FAIL_READBACK_COMMENTS:-}" = 1 ]; then
+          : > "$FIXTURE_STATE/fail_next_comments_get"
+        fi
+        jq -nc --argjson id "$id" --arg url "https://github.com/example/fixture/pull/7#issuecomment-${id}" '{id:$id,html_url:$url}'
+        exit 0
+        ;;
+    esac
+  fi
   if [ "$method" = DELETE ]; then
     case "$path" in
       repos/example/fixture/issues/comments/*)
+        if [ "${FIXTURE_FAIL_DELETE:-}" = 1 ]; then
+          printf 'HTTP 403 delete denied\n' >&2
+          exit 1
+        fi
         del_id="${path##*/}"
         tmp="$(mktemp)"
         jq --argjson id "$del_id" 'map(select(.id != $id))' "$FIXTURE_STATE/comments.json" > "$tmp"
@@ -203,6 +245,11 @@ if [ "$cmd" = api ]; then
       esac
       ;;
     repos/example/fixture/issues/*/comments)
+      if [ -f "$FIXTURE_STATE/fail_next_comments_get" ]; then
+        rm -f "$FIXTURE_STATE/fail_next_comments_get"
+        printf 'transient comments GET failure\n' >&2
+        exit 1
+      fi
       if [ "${FIXTURE_MUTATE_BASE_ON_COMMENTS:-}" = 1 ]; then
         printf '%s' "$(python3 -c 'print("d"*40)')" > "$FIXTURE_STATE/base_override"
       fi
@@ -656,6 +703,103 @@ with open(path, "w") as f:
     json.dump(comments, f)
 PY
   expect_quiet_fail "truncated >1000-comment PR refuses even with clean round"
+
+  # Round 3 T-001: read-back GET failure after POST retracts the posted comment via EXIT trap.
+  seed_comments OWNER "$(round_body mixed)"
+  rm -f "$state/fail_next_comments_get"
+  export FIXTURE_FAIL_READBACK_COMMENTS=1
+  expect_quiet_fail "read-back GET failure after POST retracts and fails"
+  unset FIXTURE_FAIL_READBACK_COMMENTS
+  rm -f "$state/fail_next_comments_get"
+  if [ "$(comment_count)" -eq 1 ] && [ "$(guard_value)" = False ]; then
+    mg_ok "read-back GET failure leaves no stray OTT-REVIEW"
+  else
+    mg_bad "read-back GET failure leaves no stray OTT-REVIEW" "count=$(comment_count) guard=$(guard_value)"
+  fi
+
+  # Round 3 T-001: failed DELETE emits explicit WARNING naming comment id / live state.
+  seed_comments OWNER "$(round_body mixed)"
+  rm -f "$state/fail_next_comments_get"
+  export FIXTURE_FAIL_READBACK_COMMENTS=1 FIXTURE_FAIL_DELETE=1
+  run_ensure
+  unset FIXTURE_FAIL_READBACK_COMMENTS FIXTURE_FAIL_DELETE
+  rm -f "$state/fail_next_comments_get"
+  if [ "$ENSURE_EC" -ne 0 ] && [ "$(comment_count)" -eq 2 ]; then
+    mg_ok "failed retraction exits non-zero"
+  else
+    mg_bad "failed retraction exits non-zero" "ec=$ENSURE_EC count=$(comment_count) err=$(cat "$work/ensure.err")"
+  fi
+  if grep -q 'WARNING: failed to retract' "$work/ensure.err" && grep -q 'may still be live' "$work/ensure.err"; then
+    mg_ok "failed retraction warns loudly with comment id"
+  else
+    mg_bad "failed retraction warns loudly with comment id" "$(cat "$work/ensure.err")"
+  fi
+
+  # Round 3 T-002: trusted NEEDS_WORK injected right before POST is caught on read-back and retracts APPROVE.
+  seed_comments OWNER "$(round_body mixed)"
+  export FIXTURE_INJECT_BLOCK_ON_POST=1
+  run_ensure
+  unset FIXTURE_INJECT_BLOCK_ON_POST
+  if [ "$ENSURE_EC" -ne 0 ] && grep -q 'read-back saw a trusted OTT-REVIEW' "$work/ensure.err"; then
+    mg_ok "concurrent trusted NEEDS_WORK triggers rollback"
+  else
+    mg_bad "concurrent trusted NEEDS_WORK triggers rollback" "ec=$ENSURE_EC err=$(cat "$work/ensure.err")"
+  fi
+  if [ "$(comment_count)" -eq 2 ] && [ "$(guard_value)" = False ]; then
+    mg_ok "concurrent trusted NEEDS_WORK leaves guard closed"
+  else
+    mg_bad "concurrent trusted NEEDS_WORK leaves guard closed" "count=$(comment_count) guard=$(guard_value)"
+  fi
+
+  # Round 3 T-003: later BLOCK round for a different HEAD mentioning our HEAD in Notes does not outrank us.
+  other_head="$(python3 -c 'print("f"*40)')"
+  seed_comments \
+    OWNER "$(round_body mixed)" \
+    OWNER "$(printf '<!-- tribunal-round:2 -->\n## Tribunal round 2 — BLOCK\n\n- **HEAD:** `%s`\n- **Decision:** BLOCK\n- **Critical/high remaining:** 1\n\n### Notes\nFollow-up from `%s`.\n' "$other_head" "$head")"
+  run_ensure
+  if [ "$ENSURE_EC" -eq 0 ] && printf '%s' "$ENSURE_OUT" | jq -e '.action=="posted" and .round==1' >/dev/null; then
+    mg_ok "different-HEAD BLOCK round mentioning our SHA does not outrank round 1"
+  else
+    mg_bad "different-HEAD BLOCK round mentioning our SHA does not outrank round 1" "ec=$ENSURE_EC out=$ENSURE_OUT err=$(cat "$work/ensure.err")"
+  fi
+
+  # Round 3 T-003: quoted mid-body tribunal-round marker does not outrank real round comment.
+  seed_comments \
+    OWNER "$(round_body mixed)" \
+    OWNER "$(printf 'Note referencing:\n<!-- tribunal-round:9 -->\n- **HEAD:** `%s`\n' "$head")"
+  run_ensure
+  if [ "$ENSURE_EC" -eq 0 ] && printf '%s' "$ENSURE_OUT" | jq -e '.action=="posted" and .round==1' >/dev/null; then
+    mg_ok "quoted mid-body round marker does not outrank round 1"
+  else
+    mg_bad "quoted mid-body round marker does not outrank round 1" "ec=$ENSURE_EC out=$ENSURE_OUT err=$(cat "$work/ensure.err")"
+  fi
+
+  # Round 3 T-005: nonzero blocker count with trailing text is rejected.
+  seed_comments \
+    OWNER "$(printf '<!-- tribunal-round:1 -->\n## Tribunal round 1 — APPROVE\n\n- **HEAD:** `%s`\n- **Decision:** APPROVE\n- **Critical/high remaining:** 1 (T-004)\n- **Scope blockers remaining:** 0\n' "$head")"
+  expect_quiet_fail "nonzero blocker count with trailing text is rejected"
+
+  # Round 3 T-004: clean round + untrusted OTT-REVIEW NEEDS_WORK reuses clean round (even at 999 comments).
+  python3 - "$state/comments.json" "$head" <<'PY'
+import json, sys
+path, head = sys.argv[1], sys.argv[2]
+comments = [{"id": 1, "author_association": "OWNER", "body": (
+    f"<!-- tribunal-round:1 -->\n## Tribunal round 1 — APPROVE\n\n"
+    f"- **HEAD:** `{head}`\n- **Decision:** APPROVE\n"
+    f"- **Critical/high remaining:** 0\n- **Scope blockers remaining:** 0\n"
+)}]
+for i in range(2, 999):
+    comments.append({"id": i, "author_association": "OWNER", "body": f"note {i}"})
+comments.append({"id": 999, "author_association": "NONE", "body": f"OTT-REVIEW {head}: NEEDS_WORK\n\nuntrusted\n"})
+with open(path, "w") as f:
+    json.dump(comments, f)
+PY
+  run_ensure
+  if [ "$ENSURE_EC" -eq 0 ] && printf '%s' "$ENSURE_OUT" | jq -e '.action=="none" and .status=="present" and .evidence=="tribunal-round"' >/dev/null; then
+    mg_ok "clean round reused when only untrusted OTT-REVIEW intervenes (999 comments)"
+  else
+    mg_bad "clean round reused when only untrusted OTT-REVIEW intervenes (999 comments)" "ec=$ENSURE_EC out=$ENSURE_OUT err=$(cat "$work/ensure.err")"
+  fi
 
   unset FIXTURE_STATE FIXTURE_BASE FIXTURE_HEAD FIXTURE_BODY_FILE FIXTURE_CI
 }
