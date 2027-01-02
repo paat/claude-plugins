@@ -122,7 +122,9 @@ if [ "$cmd" = pr ]; then
   done
   case "$sub" in
     view)
-      jq -nc --argjson number "${num:-7}" --arg base "$FIXTURE_BASE" \
+      live_base="$FIXTURE_BASE"
+      [ ! -f "$FIXTURE_STATE/base_override" ] || live_base="$(cat "$FIXTURE_STATE/base_override")"
+      jq -nc --argjson number "${num:-7}" --arg base "$live_base" \
         --arg head "${FIXTURE_LIVE_HEAD:-$FIXTURE_HEAD}" --arg state "${FIXTURE_PR_STATE:-OPEN}" \
         --rawfile body "$FIXTURE_BODY_FILE" \
         '{number:$number,url:("https://github.com/example/fixture/pull/"+($number|tostring)),state:$state,
@@ -184,6 +186,9 @@ if [ "$cmd" = api ]; then
       esac
       ;;
     repos/example/fixture/issues/*/comments)
+      if [ "${FIXTURE_MUTATE_BASE_ON_COMMENTS:-}" = 1 ]; then
+        printf '%s' "$(python3 -c 'print("d"*40)')" > "$FIXTURE_STATE/base_override"
+      fi
       jq --argjson s "$(( (page - 1) * per_page ))" --argjson n "$per_page" '.[$s:$s+$n]' "$FIXTURE_STATE/comments.json"
       ;;
     *) printf 'unexpected endpoint: %s\n' "$endpoint" >&2; exit 2 ;;
@@ -544,7 +549,56 @@ PY
   seed_comments OWNER "$(round_body mixed)"
   export FIXTURE_DROP_COMMENT=1
   expect_quiet_fail "read-back miss after a dropped comment fails closed"
-  unset FIXTURE_DROP_COMMENT FIXTURE_STATE FIXTURE_BASE FIXTURE_HEAD FIXTURE_BODY_FILE FIXTURE_CI
+  unset FIXTURE_DROP_COMMENT
+
+  # T-001: newest trusted OTT-REVIEW NEEDS_WORK must never be overridden by an older APPROVE proof.
+  seed_comments \
+    OWNER "$(round_body mixed)" \
+    OWNER "$(printf 'OTT-REVIEW %s: NEEDS_WORK\n\nblocking review\n' "$head")"
+  expect_quiet_fail "newest trusted OTT-REVIEW NEEDS_WORK is not overridden"
+  if [ "$(guard_value)" = False ]; then mg_ok "newest trusted NEEDS_WORK leaves the guard closed"; else mg_bad "newest trusted NEEDS_WORK leaves the guard closed"; fi
+
+  # T-002: baseRefOid retargeted during comment fetch while headRefOid stays constant.
+  seed_comments OWNER "$(round_body mixed)"
+  rm -f "$state/base_override"
+  export FIXTURE_MUTATE_BASE_ON_COMMENTS=1
+  expect_quiet_fail "base drift during comment fetch posts nothing"
+  unset FIXTURE_MUTATE_BASE_ON_COMMENTS
+  rm -f "$state/base_override"
+
+  # T-003: later BLOCK round comment on the same head blocks using round 1's APPROVE proof.
+  seed_comments \
+    OWNER "$(round_body mixed)" \
+    OWNER "$(printf '<!-- tribunal-round:2 -->\n## Tribunal round 2 — BLOCK\n\n- **HEAD:** `%s`\n- **Decision:** BLOCK\n- **Critical/high remaining:** 1\n- **Scope blockers remaining:** 0\n' "$head")"
+  expect_quiet_fail "later BLOCK round on same head posts nothing"
+
+  # T-005: 999 comments leaves no room for a read-back-safe OTT-REVIEW under the 1000-comment cap.
+  python3 - "$state/comments.json" "$head" <<'PY'
+import json, sys
+path, head = sys.argv[1], sys.argv[2]
+comments = [{"id": 1, "author_association": "OWNER", "body": (
+    f"<!-- tribunal-round:1 -->\n## Tribunal round 1 — APPROVE\n\n"
+    f"- **HEAD:** `{head}`\n- **Decision:** APPROVE\n"
+    f"- **Critical/high remaining:** 0\n- **Scope blockers remaining:** 0\n\n"
+    f"### Notes\nTwo providers returned NEEDS_WORK on medium findings.\n"
+)}]
+for i in range(2, 1000):
+    comments.append({"id": i, "author_association": "OWNER", "body": f"note {i}"})
+with open(path, "w") as f:
+    json.dump(comments, f)
+PY
+  expect_quiet_fail "999-comment PR refuses without consuming slot 1000"
+
+  # T-006: untrusted-author round comment produces a distinct author_association diagnostic.
+  seed_comments NONE "$(round_body mixed)"
+  expect_quiet_fail "untrusted-author round comment posts nothing"
+  if grep -q 'author_association' "$work/ensure.err"; then
+    mg_ok "untrusted-author round comment reports author_association"
+  else
+    mg_bad "untrusted-author round comment reports author_association" "$(cat "$work/ensure.err")"
+  fi
+
+  unset FIXTURE_STATE FIXTURE_BASE FIXTURE_HEAD FIXTURE_BODY_FILE FIXTURE_CI
 }
 
 test_merge_guard_evidence

@@ -59,9 +59,12 @@ trap 'exit 1' HUP INT TERM
 WORK="$(mktemp -d)"
 
 # Step 1: sealed proof and live PR/worktree binding.
-"$SCRIPT_DIR/collect-review-evidence.sh" verify-proof --collection "$COLLECTION" \
-  --expected-manifest-sha256 "$EXPECTED_MANIFEST" --expected-proof-sha256 "$EXPECTED_PROOF" >/dev/null \
-  || die "sealed proof verification failed"
+verify_sealed_proof() {
+  "$SCRIPT_DIR/collect-review-evidence.sh" verify-proof --collection "$COLLECTION" \
+    --expected-manifest-sha256 "$EXPECTED_MANIFEST" --expected-proof-sha256 "$EXPECTED_PROOF" >/dev/null \
+    || die "sealed proof verification failed"
+}
+verify_sealed_proof
 
 MANIFEST="$COLLECTION/manifest.json"
 PROOF="$COLLECTION/proof.json"
@@ -143,12 +146,20 @@ evaluate_comments() {
     def trusted: (.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR");
     def body: .body | if type == "string" then . else "" end;
     def has_head: body | test("(?<![0-9a-fA-F])" + $head + "(?![0-9a-fA-F])");
-    {
-      round: (
-        [ .[] | select(trusted and has_head)
-          | body | [match("<!-- tribunal-round:([0-9]+) -->"; "g").captures[0].string | tonumber][]
-        ] | if length == 0 then null else max end
-      ),
+    def round_entries($want_trusted):
+      [ .[]
+        | select((trusted == $want_trusted) and has_head)
+        | (body) as $b
+        | ($b | [match("<!-- tribunal-round:([0-9]+) -->"; "g").captures[0].string | tonumber]) as $rs
+        | select(($rs | length) > 0)
+        | {round: ($rs | max), id: (.id // 0), body: $b}
+      ];
+    (round_entries(true) | sort_by(.round, .id) | last) as $latest_round
+    | {
+      comment_count: length,
+      round: ($latest_round.round // null),
+      latest_round_body: ($latest_round.body // ""),
+      untrusted_round: ((round_entries(false) | length) > 0),
       newest_ott: (
         [ reverse[]
           | . as $c
@@ -163,6 +174,16 @@ evaluate_comments() {
       has_clean_tribunal: any(.[]; trusted and has_head
         and (body | contains("<!-- tribunal-round:") and test("\\bAPPROVE\\b") and (test("\\bNEEDS_WORK\\b") | not)))
     }' "$WORK/comments.json"
+}
+
+latest_round_approved() {
+  jq -e '
+    .latest_round_body as $b
+    | ($b | test("(?m)^(?:-[[:space:]]*)?(?:\\*\\*)?Decision:(?:\\*\\*)?[[:space:]]+APPROVE[[:space:]]*$"))
+      and ($b | test("(?m)^(?:-[[:space:]]*)?(?:\\*\\*)?Critical/high remaining:(?:\\*\\*)?[[:space:]]+[1-9][0-9]*[[:space:]]*$") | not)
+      and ($b | test("(?m)^(?:-[[:space:]]*)?(?:\\*\\*)?Scope blockers remaining:(?:\\*\\*)?[[:space:]]+[1-9][0-9]*[[:space:]]*$") | not)
+      and ($b | test("(?m)^##[[:space:]]+Tribunal round [0-9]+[[:space:]]+[—–-][[:space:]]+(?:NEEDS_WORK|BLOCK)\\b") | not)
+  ' <<< "$state" >/dev/null
 }
 
 ott_approved() {
@@ -182,30 +203,39 @@ result() {
 fetch_comments
 state="$(evaluate_comments)"
 round_num="$(jq -r '.round // empty' <<< "$state")"
-[ -n "$round_num" ] \
-  || die "no trusted <!-- tribunal-round:N --> comment for $HEAD_OID; post the numbered round comment first (never replace that audit trail)"
+if [ -z "$round_num" ]; then
+  if jq -e '.untrusted_round' <<< "$state" >/dev/null; then
+    die "found <!-- tribunal-round:N --> for $HEAD_OID only from untrusted author_association (expected OWNER, MEMBER, or COLLABORATOR)"
+  fi
+  die "no trusted <!-- tribunal-round:N --> comment for $HEAD_OID; post the numbered round comment first (never replace that audit trail)"
+fi
+latest_round_approved \
+  || die "latest trusted <!-- tribunal-round:$round_num --> comment for $HEAD_OID does not record APPROVE with zero blockers"
+
+# Never override a newer trusted OTT-REVIEW NEEDS_WORK with an older sealed proof.
+if jq -e '.newest_ott != null and .newest_ott.trusted == true and .newest_ott.verdict == "NEEDS_WORK"' <<< "$state" >/dev/null; then
+  die "refusing to override newest trusted OTT-REVIEW $HEAD_OID: NEEDS_WORK"
+fi
 
 if ott_approved; then
+  verify_sealed_proof
   result present none ott-review
   exit 0
 fi
 if jq -e '.has_clean_tribunal' <<< "$state" >/dev/null \
   && { [ "$comments_complete" = false ] || jq -e '.newest_ott == null' <<< "$state" >/dev/null; }; then
+  verify_sealed_proof
   result present none tribunal-round
   exit 0
 fi
 [ "$comments_complete" = true ] \
   || die "PR exceeds gh-merge-guard's 1000-comment cap; a new OTT-REVIEW comment would not be read"
+comment_count="$(jq -r '.comment_count' <<< "$state")"
+[ "$comment_count" -lt 999 ] \
+  || die "PR has $comment_count comments; posting would hit gh-merge-guard's 1000-comment cap and fail read-back"
 
-# Step 5: re-check the live PR, post, and read back.
-check_live_pr() {
-  GH_HOST="$HOST" gh pr view "$PR" --repo "$CANONICAL_REPO" --json state,headRefOid > "$WORK/pr.json" \
-    || die "cannot read live PR"
-  jq -e --arg head "$HEAD_OID" '.state == "OPEN" and .headRefOid == $head' "$WORK/pr.json" >/dev/null \
-    || die "PR is not open at $HEAD_OID"
-}
-
-check_live_pr
+# Step 5: re-verify full sealed binding (base/body/head/state), post, and read back.
+verify_sealed_proof
 cat > "$WORK/body.md" <<EOF
 OTT-REVIEW ${HEAD_OID}: APPROVE
 
@@ -226,6 +256,6 @@ GH_HOST="$HOST" gh pr comment "$PR" --repo "$CANONICAL_REPO" --body-file "$WORK/
 
 fetch_comments
 state="$(evaluate_comments)"
-check_live_pr
-ott_approved || die "read-back did not find the posted OTT-REVIEW $HEAD_OID: APPROVE"
+verify_sealed_proof
+ott_approved || die "read-back did not find trusted OTT-REVIEW $HEAD_OID: APPROVE (posting gh identity must have OWNER, MEMBER, or COLLABORATOR association)"
 result posted posted ott-review
